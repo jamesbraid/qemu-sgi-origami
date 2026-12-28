@@ -17,6 +17,7 @@
 #include "qemu/cutils.h"
 #include "qemu/error-report.h"
 #include "qemu/log.h"
+#include "qemu/units.h"
 #include "system/rtc.h"
 #include "system/runstate.h"
 #include "trace.h"
@@ -61,6 +62,10 @@ struct SGIL1SN2State {
     bool escaped;
     uint8_t command[L1_SN2_COMMAND_SIZE];
     uint32_t command_len;
+    /* Console text the chardev has not taken yet, and its write watch. */
+    GByteArray *out;
+    guint out_watch;
+    uint64_t out_dropped;
 };
 
 struct SGIL1SN2Link {
@@ -76,6 +81,83 @@ static void l1_sn2_request_action(bool shutdown)
         qemu_system_shutdown_request(SHUTDOWN_CAUSE_GUEST_SHUTDOWN);
     } else {
         qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    }
+}
+
+/* Console text waits here, not in the vCPU thread, for a slow reader. */
+#define L1_SN2_OUT_LIMIT (256 * KiB)
+
+static void l1_sn2_out_drop(SGIL1SN2State *s, uint64_t n)
+{
+    if (!s->out_dropped) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-l1-sn2: console reader is not "
+                      "draining output; dropping new console text\n");
+    }
+    s->out_dropped += n;
+}
+
+static gboolean l1_sn2_out_ready(void *do_not_use, GIOCondition cond,
+                                 void *opaque)
+{
+    SGIL1SN2State *s = opaque;
+    int n = 0;
+
+    if (!(cond & G_IO_HUP) && s->out->len) {
+        n = qemu_chr_fe_write(&s->chr, s->out->data, s->out->len);
+        if (n < 0 && errno == EAGAIN) {
+            return G_SOURCE_CONTINUE;
+        }
+    }
+    if (n > 0) {
+        g_byte_array_remove_range(s->out, 0, n);
+    }
+    if (n < 0 || (cond & G_IO_HUP)) {
+        l1_sn2_out_drop(s, s->out->len);
+        g_byte_array_set_size(s->out, 0);
+    }
+    if (s->out->len) {
+        return G_SOURCE_CONTINUE;
+    }
+    s->out_dropped = 0;
+    s->out_watch = 0;
+    return G_SOURCE_REMOVE;
+}
+
+/*
+ * Runs in the vCPU thread under the BQL, so never wait for the reader: queue,
+ * then drop past the limit. Dropping is assumed, not read from an L1.
+ */
+static void l1_sn2_console_out(SGIL1SN2State *s, const uint8_t *buf, int len)
+{
+    int n = 0;
+
+    if (!s->out->len) {
+        n = qemu_chr_fe_write(&s->chr, buf, len);
+        if (n < 0) {
+            n = errno == EAGAIN ? 0 : len;
+        }
+        if (n == len) {
+            s->out_dropped = 0;
+        }
+    }
+    if (n < len) {
+        uint64_t room = L1_SN2_OUT_LIMIT - s->out->len;
+        uint64_t rest = len - n;
+
+        if (rest > room) {
+            l1_sn2_out_drop(s, rest - room);
+            rest = room;
+        }
+        g_byte_array_append(s->out, buf + n, rest);
+        if (!s->out_watch && s->out->len) {
+            s->out_watch = qemu_chr_fe_add_watch(&s->chr,
+                                                 G_IO_OUT | G_IO_HUP,
+                                                 l1_sn2_out_ready, s);
+            if (!s->out_watch) {
+                l1_sn2_out_drop(s, s->out->len);
+                g_byte_array_set_size(s->out, 0);
+            }
+        }
     }
 }
 
@@ -578,7 +660,7 @@ static void l1_sn2_request_frame(SGIL1SN2State *s, unsigned link,
         l1_sn2_retarget(s, link);
         /* Several nodes share the console only in console mode. */
         if (s->links == 1 || !s->escaped) {
-            qemu_chr_fe_write_all(&s->chr, p + 1, length - 1);
+            l1_sn2_console_out(s, p + 1, length - 1);
         }
         return;
     }
@@ -821,6 +903,14 @@ static void l1_sn2_unrealize(DeviceState *dev)
 {
     SGIL1SN2State *s = SGI_L1_SN2(dev);
 
+    if (s->out_watch) {
+        g_source_remove(s->out_watch);
+        s->out_watch = 0;
+    }
+    if (s->out) {
+        g_byte_array_free(s->out, true);
+        s->out = NULL;
+    }
     for (unsigned i = 0; i < L1_SN2_MAX_LINKS; i++) {
         Chardev *link = s->slab[i].link;
 
@@ -848,6 +938,7 @@ static void l1_sn2_realize(DeviceState *dev, Error **errp)
             return;
         }
     }
+    s->out = g_byte_array_new();
     for (unsigned i = 0; i < s->links; i++) {
         /* The id is generated; the machine gets the chardev by accessor. */
         Chardev *link = qemu_chardev_new(NULL, TYPE_SGI_L1_SN2_LINK, NULL,
