@@ -127,7 +127,7 @@ impl GpuContext {
                 points: auto(&source, "setup")?,
                 args: auto(&source, "args")?,
                 gather: auto(&source, "gather")?,
-                vertex: vertex::VertexStage::new(&self.gpu.device, None)?,
+                vertex: vertex::VertexStage::new(&self.gpu.device)?,
                 triangles: Setup::counting(&self.gpu.device, NOTES)?,
                 shade: Default::default(),
             })
