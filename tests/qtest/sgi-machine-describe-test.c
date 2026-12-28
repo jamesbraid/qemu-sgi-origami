@@ -8,6 +8,7 @@
 #include "libqtest.h"
 #include "qapi/error.h"
 #include "qobject/qjson.h"
+#include "qemu/bswap.h"
 #include "qemu/units.h"
 #include "sgi-configurations.h"
 #include "sgi-launch.h"
@@ -1784,22 +1785,45 @@ static void number_sn2_node1(QTestState *qts, unsigned port)
                  (uint64_t)port << 1 | 1);
 }
 
+#define SHUB2_RX_DATA 0x10038100ULL
+#define SHUB2_RX_STATUS 0x10038180ULL
+
+/* Number a SHub 2 IRU as the PROM does: its I/O blade 1, the others 2, 4, 6. */
+static void number_shub2_nodes(QTestState *qts, unsigned int nodes)
+{
+    const uint64_t local = 0x210067000ULL;
+
+    for (unsigned int slot = 0; slot <= nodes; slot++) {
+        if (slot == 1) {
+            continue;
+        }
+        qtest_writeq(qts, local, slot ? (slot - 1ULL) << 33 :
+                     1ULL << 32 | 2ULL << 28);
+        qtest_writeq(qts, local + 0x100, 6 - slot);
+        qtest_writeq(qts, local + 0x80, 1ULL << 62 | 1 |
+                     (slot ? 0x10060f00ULL : 0x90060e80ULL));
+    }
+}
+
 /*
  * Type "a", the line's start-input and "b" at an SN2 L1, and expect the node
  * to receive "a" only on a line described as starting at the console. Then a
  * Ctrl-D, which the console passes on.
  */
 static void type_at_sn2_line(QTestState *qts, QDict *line, int fd,
-                             unsigned port)
+                             unsigned port, unsigned int shub2_nodes)
 {
     uint64_t uart = SN2_NASID(qdict_get_int(line, "node") * 2) + SN2_UART;
+    uint64_t shub2 = qdict_get_int(line, "node") << 41 | 0x300000000ULL;
     QList *start = qdict_get_qlist(line, "start-input");
     g_autoptr(GByteArray) sent = g_byte_array_new();
     g_autoptr(GByteArray) got = g_byte_array_new();
     gint64 deadline = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
     const QListEntry *e;
 
-    if (qdict_get_int(line, "node")) {
+    if (shub2_nodes) {
+        number_shub2_nodes(qts, shub2_nodes);
+    } else if (qdict_get_int(line, "node")) {
         number_sn2_node1(qts, port);
     }
     g_byte_array_append(sent, (const uint8_t *)"a", 1);
@@ -1814,7 +1838,16 @@ static void type_at_sn2_line(QTestState *qts, QDict *line, int fd,
     g_assert_cmpint(qemu_write_full(fd, sent->data, sent->len), ==, sent->len);
     while (!memmem(got->data, got->len, "\0z", 2)) {
         g_assert_cmpint(g_get_monotonic_time(), <, deadline);
-        if (qtest_readb(qts, uart + SN2_UART_LSR) & 1) {
+        if (shub2_nodes) {
+            /* It arrives eight bytes to a word. */
+            if (qtest_readq(qts, shub2 + SHUB2_RX_STATUS)) {
+                uint64_t word = cpu_to_le64(qtest_readq(qts, shub2 +
+                                                        SHUB2_RX_DATA));
+
+                g_byte_array_append(got, (const uint8_t *)&word, 8);
+                qtest_writeq(qts, shub2 + SHUB2_RX_STATUS, 0);
+            }
+        } else if (qtest_readb(qts, uart + SN2_UART_LSR) & 1) {
             uint8_t byte = qtest_readb(qts, uart);
 
             g_byte_array_append(got, &byte, 1);
@@ -1857,6 +1890,8 @@ static void check_start_input(QDict *c)
     unsigned int positions = 0;
     /* A Prism's node 0 reaches node 1 by NI1; its NI0 leads to a TIO. */
     unsigned int port = g_str_equal(qdict_get_str(c, "machine"), "prism");
+    /* The Altix 4700 and 450. */
+    bool shub2 = g_str_has_prefix(qdict_get_str(c, "machine"), "altix4");
     const QListEntry *e;
     QTestState *qts;
     int sv[32][2];
@@ -1898,7 +1933,8 @@ static void check_start_input(QDict *c)
             QDict *line = g_ptr_array_index(lines, i);
 
             if (sn2) {
-                type_at_sn2_line(qts, line, sv[i][0], port);
+                type_at_sn2_line(qts, line, sv[i][0], port,
+                                 shub2 ? qdict_get_int(c, "nodes") : 0);
             } else {
                 g_assert_false(qdict_haskey(line, "start-input"));
                 type_at_sn1_line(sv[i][0]);
@@ -1954,7 +1990,7 @@ static void test_shub2_parts(void)
     }
 }
 
-/* Every SHub 1 machine, and Origins with one brick and with partitions. */
+/* Every Altix and Prism, and Origins with one brick and with partitions. */
 static void test_start_input(void)
 {
     bool sn2 = g_str_equal(qtest_get_arch(), "ia64");
@@ -1968,10 +2004,9 @@ static void test_start_input(void)
         const char *name = qdict_get_str(c, "name");
         bool parts = strstr(qdict_get_str(c, "options"), ".partition=");
 
-        /* A SHub 2 has no UART to read; test_shub2_parts() checks its lines. */
-        if (g_str_equal(name, "altix4700") || g_str_equal(name, "altix450") ||
-            !qdict_get_bool(qdict_get_qdict(c, "processor"), "default") ||
-            (sn2 ? qdict_get_int(c, "nodes") > 2 :
+        if (!qdict_get_bool(qdict_get_qdict(c, "processor"), "default") ||
+            (sn2 ? qdict_get_int(c, "nodes") > 2 &&
+                   !g_str_has_prefix(name, "altix4") :
              !parts && (qdict_get_int(c, "nodes") > 1 ||
                         (!g_str_equal(name, "origin300") &&
                          !g_str_equal(name, "fuel"))))) {
