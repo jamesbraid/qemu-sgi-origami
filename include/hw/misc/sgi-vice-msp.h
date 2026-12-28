@@ -13,17 +13,26 @@ typedef enum SGIViceMspIssue {
     VICE_MSP_UNCLASSIFIED,
 } SGIViceMspIssue;
 
-static inline bool sgi_vice_msp_interlock_match(uint32_t word, unsigned dest)
+/* The registers a word waits for while a load is still on its way. */
+static inline uint32_t sgi_vice_msp_interlock_reads(uint32_t word)
 {
     unsigned op = word >> 26;
+    uint32_t reads;
 
     /* A vector arithmetic word reads no scalar register. */
     if (op == 0x12 && (word & (1u << 25))) {
-        return false;
+        return 0;
     }
-    return ((word >> 21) & 31) == dest ||
-           (!(op >= 8 && op <= 15) && op != 0x32 && op != 0x3a &&
-            ((word >> 16) & 31) == dest);
+    reads = 1u << ((word >> 21) & 31);
+    if (!(op >= 8 && op <= 15) && op != 0x32 && op != 0x3a) {
+        reads |= 1u << ((word >> 16) & 31);
+    }
+    return reads;
+}
+
+static inline bool sgi_vice_msp_interlock_match(uint32_t word, unsigned dest)
+{
+    return sgi_vice_msp_interlock_reads(word) & (1u << dest);
 }
 
 typedef struct SGIViceMspOps {
@@ -119,6 +128,8 @@ typedef struct SGIViceMsp {
     uint8_t issue_group;
     uint8_t shadow_reg;
     uint8_t shadow[16];
+    /* Loaded registers, by the issue cycle: the last and two before it. */
+    uint32_t loads[3];
     uint8_t penalty;
     uint8_t reserved_banks;
     int64_t reservation_start_ns;

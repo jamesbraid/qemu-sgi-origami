@@ -1123,7 +1123,8 @@ is an *approximation*.
 
 The model's scalar unit is a simplified version of the specification's
 five-stage pipeline (:src:`099-0123-003 p. 124-143`). It fetches two
-words at a time, issues one scalar instruction per device clock, and
+words at a time, issues one scalar instruction per device clock, with a
+vector computation beside it when the two pair, and
 models operand forwarding, load interlocks and a branch penalty. It
 executes the MIPS integer subset listed in
 :src:`099-0123-003 p. 122-124`: add, subtract, logic, shifts, set on less
@@ -1219,6 +1220,14 @@ results need (``vector-load-pairs``). That ``VSAW`` issues alone rests on
 three programs
 (:re:`crime devices/vice/microcode.md#vector-loads-read-early @99caab6be56a; inferred; software`).
 Only the register an ``LTV`` names, not the other seven, is read old.
+
+The two instructions of a pair take one MSP cycle between them, and a load's
+value is ready two cycles after the load's own, however many instructions
+those cycles hold (``pair-cycles``). That the chip issues pairs is
+*established* (:src:`099-0123-003 p. 117`); which instructions it pairs is
+*unknown*, so the cycle count is an *approximation* by the rule above. In
+particular the model pairs a computation with an instruction that reads or
+stores its result, and charges nothing for that.
 
 .. _sgi-vice-gl-differences:
 
