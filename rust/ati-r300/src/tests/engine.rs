@@ -1358,16 +1358,6 @@ fn a_release_uploads_the_whole_board_once_then_only_what_changed() {
 }
 
 #[test]
-fn a_draw_on_a_resident_back_end_faults() {
-    let mut b = Bench::new(Box::new(Mirrored::default()));
-    let mut s = Scene::new();
-    // A line the CPU engine draws.
-    s.extra = vec![(0x4234, vec![6 | 2 << 16])];
-    draw_with(&mut b, &s, &LOWER_LEFT, &[FLAT, FLAT, FLAT].concat(), 2);
-    assert!(b.eng.fault().unwrap().contains("primitive type 2 yet"));
-}
-
-#[test]
 fn a_2d_operation_on_a_resident_back_end_faults_and_stores_nothing() {
     use crate::twod::*;
     let mut b = Bench::new(Box::new(Mirrored::default()));

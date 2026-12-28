@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Triangles through the command stream: the resident engine against the CPU engine, board,
+//! Triangles and lines through the command stream: the resident engine against the CPU engine, board,
 //! counts and notes.
 
 use ati_r300::acceptance::{
@@ -79,7 +79,7 @@ fn vertex(r: &mut Rng, reach: u32) -> [f32; 4] {
     [x * w, y * w, z * w, w]
 }
 
-/// One random draw: lists, fans, strips and quads, with slivers, shared edges, culling,
+/// One random draw: lists, fans, strips, quads and polygons, with slivers, shared edges, culling,
 /// scissors, clip rectangles, clipping on or off and additive blending.
 fn random(b: &mut Bench, r: &mut Rng) {
     random_over(b, r, &[]);
@@ -87,7 +87,7 @@ fn random(b: &mut Bench, r: &mut Rng) {
 
 /// `random` with `over` written after the draw's own state.
 fn random_over(b: &mut Bench, r: &mut Rng, over: &[(u32, Vec<u32>)]) {
-    let prim = [4, 5, 6, 13, 14][r.below(5) as usize];
+    let prim = [4, 5, 6, 13, 14, 15][r.below(6) as usize];
     let n = 3 + r.below(22) as usize;
     let reach = r.below(3);
     let mut pos: Vec<[f32; 4]> = (0..n).map(|_| vertex(r, reach)).collect();
@@ -181,6 +181,60 @@ fn a_resident_engine_draws_triangles_as_the_cpu_engine_does() {
     }
 }
 
+/// One random line draw: lists, strips and loops of both end types, any width, with repeated
+/// vertices, clipping on or off, either sub-pixel grid and additive blending.
+fn random_lines(b: &mut Bench, r: &mut Rng) {
+    let prim = [2, 3, 12][r.below(3) as usize];
+    let n = 2 + r.below(20) as usize;
+    let reach = r.below(3);
+    let mut pos: Vec<[f32; 4]> = (0..n).map(|_| vertex(r, reach)).collect();
+    for i in 1..n {
+        if r.below(8) == 0 {
+            pos[i] = pos[i - 1];
+        }
+    }
+    let col: Vec<[f32; 4]> = (0..n)
+        .map(|_| [0.0; 4].map(|_| r.below(256) as f32 / 255.0))
+        .collect();
+    let mut s = scene();
+    // Half widths in subsamples: nothing, hairlines, a few pixels and wider than the target.
+    let half = [0, 6, 1 + r.below(16), 1 + r.below(100), 500 + r.below(4000)][r.below(5) as usize];
+    let end = 2 + r.below(2);
+    s.extra.push((0x4234, vec![half | end << 16]));
+    s.extra.push((0x4018, vec![r.below(2) << 16]));
+    // Lines are not culled, whatever the mode says.
+    s.cull = [0, 3, 7][r.below(3) as usize];
+    if r.bit() {
+        s.extra.push((0x4e04, vec![ADD]));
+    }
+    if r.below(3) == 0 {
+        s.extra.push((0x221c, vec![1 << 16]));
+    }
+    draw(b, &s, prim, &pos, &col);
+}
+
+#[test]
+fn a_resident_engine_draws_lines_as_the_cpu_engine_does() {
+    for ctx in contexts() {
+        let name = ctx.adapter();
+        let (mut triangles, mut fragments) = (0, 0);
+        for seed in 0..100 {
+            let [want, got] = both(&ctx, |b| {
+                let mut r = Rng(0x1d87_2b41 + seed);
+                (0..6).for_each(|_| random_lines(b, &mut r));
+            });
+            assert_eq!(got.1, want.1, "{name}: seed {seed}: counts");
+            assert!(got == want, "{name}: seed {seed}: {:?}", got.2);
+            triangles += want.1[1];
+            fragments += want.1[2];
+        }
+        assert!(fragments > 100_000, "the scenes stored {fragments} pixels");
+        println!(
+            "PARITY lines on {name}: 100 scenes, {triangles} triangles, {fragments} fragments"
+        );
+    }
+}
+
 /// The fill rule: a mesh whose edges run through pixel centres colours every pixel once.
 #[test]
 fn shared_edges_through_pixel_centres_are_drawn_once() {
@@ -214,19 +268,7 @@ fn shared_edges_through_pixel_centres_are_drawn_once() {
 
 #[test]
 fn a_resident_engine_faults_on_what_it_does_not_draw() {
-    let pos = [
-        [-1.0, -1.0, 0.0, 1.0],
-        [1.0, -1.0, 0.0, 1.0],
-        [-1.0, 1.0, 0.0, 1.0],
-    ];
     for ctx in contexts() {
-        let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
-        let mut b = Bench::new(Box::new(gpu));
-        let mut lines = scene();
-        lines.extra.push((0x4234, vec![6 | 2 << 16]));
-        draw(&mut b, &lines, 2, &pos, &pos);
-        assert!(b.fault().is_some(), "a line list");
-
         // Textures the sampler does not read: written by the draw and past board memory.
         for (size, at, why) in [
             ((64, 32), 0, "share pages"),

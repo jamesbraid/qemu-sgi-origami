@@ -59,6 +59,8 @@ struct Culling {
     front_cw: bool,
     rects: [(i32, i32, i32, i32); 4],
     rule: u32,
+    /// `TriDraw::line` of a line draw.
+    line: Option<(u32, bool)>,
 }
 
 /// Draws not yet recorded, one primitive list in draw order.
@@ -258,7 +260,7 @@ impl Batch {
                 Err(_) => over = mid,
             }
         }
-        let (Prims::Points(ids) | Prims::Triangles(ids)) = prims;
+        let (Prims::Points(ids) | Prims::Triangles(ids) | Prims::Lines(ids)) = prims;
         if ids.is_empty() {
             return Ok(());
         }
@@ -281,7 +283,7 @@ impl Batch {
             rop,
             limit,
             clip,
-            triangles: matches!(prims, Prims::Triangles(_)).then(|| Culling {
+            triangles: (!matches!(prims, Prims::Points(_))).then(|| Culling {
                 words: cfg.packet_words(),
                 vte: cfg.vte(),
                 vport: cfg.vport(),
@@ -292,6 +294,8 @@ impl Batch {
                 front_cw: cfg.front_cw,
                 rects: cfg.clip_rects,
                 rule: cfg.clip_rule,
+                line: matches!(prims, Prims::Lines(_))
+                    .then(|| (cfg.subpixels(cfg.line_half) as u32, cfg.line_end == 2)),
             }),
         };
 
@@ -299,10 +303,11 @@ impl Batch {
         let words = consts + shared.code.len() + program.words();
         let cost = match prims {
             Prims::Points(ids) => draw_bytes(states.len(), ids.len(), words),
-            Prims::Triangles(ids) => {
+            Prims::Triangles(ids) | Prims::Lines(ids) => {
                 let tiles =
                     ((clip.2 >> 4) - (clip.0 >> 4) + 1) * ((clip.3 >> 4) - (clip.1 >> 4) + 1);
-                let (primitives, packet) = (ids.len() / 3, cfg.packet_words() as usize);
+                let primitives = ids.len() / corners(prims);
+                let packet = cfg.packet_words() as usize;
                 triangle_bytes(states.len(), primitives, packet, tiles.max(0) as u64, words)
             }
         };
@@ -327,7 +332,7 @@ impl Batch {
             let i = shared.sampling as usize;
             let ready = match prims {
                 Prims::Points(_) => ctx.points[i].get(),
-                Prims::Triangles(_) => ctx.draw_pipes().map_err(Failure::Device)?.shade[i].get(),
+                _ => ctx.draw_pipes().map_err(Failure::Device)?.shade[i].get(),
             };
             // This draw builds its own, and the warm thread takes no more off its queue.
             if ready.is_none() {
@@ -335,7 +340,7 @@ impl Batch {
             }
             let shade = match prims {
                 Prims::Points(_) => &ctx.point_pipe(shared.sampling).map_err(Failure::Device)?.1,
-                Prims::Triangles(_) => &ctx.shade_pipe(shared.sampling).map_err(Failure::Device)?.1,
+                _ => &ctx.shade_pipe(shared.sampling).map_err(Failure::Device)?.1,
             };
             let buffers = ctx.rop_buffers(board, &shared.rop);
             let spare = buffers.spare.as_ref();
@@ -351,10 +356,7 @@ impl Batch {
         }
         let run = self.run.as_mut().expect("made above");
         run.ids.extend(ids.iter().map(|&i| run.vertices + i));
-        let primitives = match prims {
-            Prims::Points(_) => ids.len(),
-            Prims::Triangles(_) => ids.len() / 3,
-        };
+        let primitives = ids.len() / corners(prims);
         run.slots.resize(run.slots.len() + primitives, slot);
         if matches!(prims, Prims::Points(_)) {
             let (w, h) = cfg.point_half;
@@ -555,7 +557,10 @@ impl Recording<'_> {
 
         let boxed = self.boxed(0);
         let tri = TriDraw {
-            prim: crate::prim::TRI_LIST,
+            prim: match culling.line {
+                Some(_) => crate::prim::LINES,
+                None => crate::prim::TRI_LIST,
+            },
             indices: &self.run.ids,
             words,
             vte: culling.vte,
@@ -569,6 +574,7 @@ impl Recording<'_> {
             bounds: shared.clip,
             clip_rects: culling.rects,
             clip_rule: culling.rule,
+            line: culling.line.unwrap_or_default(),
         };
         let on = OnDevice {
             verts: &verts,
@@ -605,6 +611,15 @@ impl Recording<'_> {
             self.shade(pass, &boxed, shade, &own);
         }
         Ok(())
+    }
+}
+
+/// The corners a primitive lists.
+fn corners(prims: Prims) -> usize {
+    match prims {
+        Prims::Points(_) => 1,
+        Prims::Lines(_) => 2,
+        Prims::Triangles(_) => 3,
     }
 }
 

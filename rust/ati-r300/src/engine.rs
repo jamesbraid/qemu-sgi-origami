@@ -611,12 +611,6 @@ impl<M: HostMem> R300Engine<M> {
         }
         if self.backend.resident() {
             // After the refusals, so a draw no engine takes is refused rather than faulted.
-            if prim != prim::POINTS && prim::triangles(prim, 0).is_none() {
-                self.fail(&format!(
-                    "R300: the GPU pipeline does not draw primitive type {prim} yet; restart with x-gpu=off"
-                ));
-                return None;
-            }
             if prim == prim::POINTS && cfg.stuff & 1 != 0 {
                 self.fail(
                     "R300: the GPU pipeline does not draw point sprites yet; restart with x-gpu=off",
@@ -629,9 +623,19 @@ impl<M: HostMem> R300Engine<M> {
                 self.draw_on_device(&cfg, &states, Prims::Points(&order), clip);
                 return None;
             }
-            let tris = prim::triangles(prim, n).unwrap_or_default();
-            let order: Vec<u32> = tris.iter().flatten().map(|&i| of(i)).collect();
-            self.draw_on_device(&cfg, &states, Prims::Triangles(&order), clip);
+            let corners: Vec<u32> = match prim::segments(prim, n) {
+                Some(lines) => lines.iter().flatten().map(|&i| of(i)).collect(),
+                None => {
+                    let tris = prim::triangles(prim, n).unwrap_or_default();
+                    tris.iter().flatten().map(|&i| of(i)).collect()
+                }
+            };
+            let prims = if prim::is_line(prim) {
+                Prims::Lines(&corners)
+            } else {
+                Prims::Triangles(&corners)
+            };
+            self.draw_on_device(&cfg, &states, prims, clip);
             return None;
         }
         for chunk in states.chunks_mut(4096) {

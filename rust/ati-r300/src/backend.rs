@@ -34,6 +34,8 @@ pub enum Prims<'a> {
     Points(&'a [u32]),
     /// Three a triangle, before clip and cull.
     Triangles(&'a [u32]),
+    /// Two a line, before clip.
+    Lines(&'a [u32]),
 }
 
 /// What one draw did on the device.

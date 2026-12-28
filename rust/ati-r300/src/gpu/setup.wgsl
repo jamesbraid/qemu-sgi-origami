@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Assembly, clip (`clip::clip`), viewport (`pipeline::project`), cull, triangle setup
-// (`raster::Triangle::new`) and binning, one invocation per primitive or triangle.
+// Assembly, clip (`clip::clip`, `clip::clip_line`), viewport (`pipeline::project`), cull, line
+// widening (`prim::line`), triangle setup (`raster::Triangle::new`) and binning, one a primitive.
 
 const P_PRIM = 0u;
 const P_FIRST = 1u;
@@ -15,6 +15,10 @@ const P_MASK_WORDS = 20u;
 // Where the primitives' counter words start in `indices`; 0 when nothing counts them.
 const P_SLOT = 39u;
 const P_ROWS = 40u;
+const P_LINE_HALF = 41u;
+const P_LINE_SQUARE = 42u;
+// `prim::LINES`: the engine lists a strip's or a loop's segments as pairs.
+const LINES = 2u;
 
 const F_CLIP = 1u;
 const F_DX = 2u;
@@ -116,6 +120,100 @@ fn top_left(a: vec2<i32>, b: vec2<i32>) -> bool {
 
 fn screen(at: u32) -> vec2<i32> { return vec2<i32>(scr_x[at], scr_y[at]); }
 
+// `clip::clip_line` on the ends `poly[0]` and `poly[1]`; false when nothing of the line shows.
+fn clip_line(dx: bool, nodes: ptr<function, u32>) -> bool {
+    for (var plane = 0u; plane < 7u; plane = plane + 1u) {
+        let a = poly[0];
+        let b = poly[1];
+        let da = distance_to(plane, node_pos[a], dx);
+        let db = distance_to(plane, node_pos[b], dx);
+        let ia = !f32_is_neg(da);
+        let ib = !f32_is_neg(db);
+        if (ia && ib) { continue; }
+        if (!ia && !ib) { return false; }
+        let t = f32_mul(da, f32_rcp(f32_sub(da, db)));
+        let at = *nodes;
+        var cut: vec4<u32>;
+        for (var c = 0u; c < 4u; c = c + 1u) { cut[c] = lerp_word(node_pos[a][c], node_pos[b][c], t); }
+        node_pos[at] = cut;
+        node_a[at] = a;
+        node_b[at] = b;
+        node_t[at] = t;
+        if (ia) { poly[1] = at; } else { poly[0] = at; }
+        *nodes = at + 1u;
+    }
+    return true;
+}
+
+// 96-bit integers, low word first.
+fn mul96(x: vec3<u32>, y: u32) -> vec3<u32> {
+    let a = f32_mulwide(x.x, y);
+    let b = f32_mulwide(x.y, y);
+    let mid = a.x + b.y;
+    return vec3<u32>(a.y, mid, x.z * y + b.x + u32(mid < a.x));
+}
+
+fn add96(a: vec3<u32>, b: vec3<u32>) -> vec3<u32> {
+    let lo = a.x + b.x;
+    let carry = u32(lo < a.x);
+    let mid = a.y + b.y;
+    let out = mid + carry;
+    return vec3<u32>(lo, out, a.z + b.z + u32(mid < a.y) + u32(out < mid));
+}
+
+fn le96(a: vec3<u32>, b: vec3<u32>) -> bool {
+    if (a.z != b.z) { return a.z < b.z; }
+    if (a.y != b.y) { return a.y < b.y; }
+    return a.x <= b.x;
+}
+
+// `prim::along`: the largest q with q^2 n <= (2 h d)^2, found bit by bit; q is below 2^18.
+fn along(h: u32, d: u32, n: vec2<u32>) -> i32 {
+    let p = f32_mulwide(2u * h, d);
+    let a = vec3<u32>(p.y, p.x, 0u);
+    let high = mul96(a, p.x);
+    let square = add96(mul96(a, p.y), vec3<u32>(0u, high.x, high.y));
+    var q = 0u;
+    for (var bit = 17; bit >= 0; bit = bit - 1) {
+        let c = q | (1u << u32(bit));
+        if (le96(mul96(mul96(vec3<u32>(n, 0u), c), c), square)) { q = c; }
+    }
+    return i32((q + 1u) / 2u);
+}
+
+// `prim::line`: the parallelogram between the projected ends in screen slots 0 and 1, cut as a
+// quad is. False when the ends coincide.
+fn widen() -> bool {
+    let a = screen(0u);
+    let b = screen(1u);
+    let d = b - a;
+    if (d.x == 0 && d.y == 0) { return false; }
+    let h = P[P_LINE_HALF];
+    var o = vec2<i32>(0, i32(h));
+    if (P[P_LINE_SQUARE] != 0u) {
+        if (abs(d.x) < abs(d.y)) { o = o.yx; }
+    } else {
+        let xx = i64_mul(d.x, d.x);
+        let yy = i64_mul(d.y, d.y);
+        let low = xx.x + yy.x;
+        let n = vec2<u32>(low, xx.y + yy.y + u32(low < xx.x));
+        o = vec2<i32>(-sign(d.y) * along(h, u32(abs(d.y)), n), sign(d.x) * along(h, u32(abs(d.x)), n));
+    }
+    let z = vec2<u32>(scr_z[0], scr_z[1]);
+    let w = vec2<u32>(scr_w[0], scr_w[1]);
+    let ends = vec2<u32>(poly[0], poly[1]);
+    var at = array<vec2<i32>, 4>(a + o, a - o, b - o, b + o);
+    for (var k = 0u; k < 4u; k = k + 1u) {
+        let end = k >> 1u;
+        scr_x[k] = at[k].x;
+        scr_y[k] = at[k].y;
+        scr_z[k] = z[end];
+        scr_w[k] = w[end];
+        poly[k] = ends[end];
+    }
+    return true;
+}
+
 @compute @workgroup_size(64)
 fn setup(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
@@ -129,6 +227,8 @@ fn setup(@builtin(global_invocation_id) gid: vec3<u32>) {
     let flags = P[P_FLAGS];
     // `prim::triangles`: list, fan, strip.
     var ix = vec3<u32>(3u * prim, 3u * prim + 1u, 3u * prim + 2u);
+    let line = P[P_PRIM] == LINES;
+    if (line) { ix = vec3<u32>(2u * prim, 2u * prim + 1u, 2u * prim + 1u); }
     if (P[P_PRIM] == 5u) { ix = vec3<u32>(0u, prim + 1u, prim + 2u); }
     if (P[P_PRIM] == 6u) {
         ix = vec3<u32>(prim, prim + 1u, prim + 2u);
@@ -140,9 +240,11 @@ fn setup(@builtin(global_invocation_id) gid: vec3<u32>) {
         node_pos[c] = vec4<u32>(verts[at], verts[at + 1u], verts[at + 2u], verts[at + 3u]);
         poly[c] = c;
     }
-    var m = 3u;
+    var m = select(3u, 2u, line);
     var nodes = 3u;
-    if ((flags & F_CLIP) != 0u) {
+    if (line) {
+        if ((flags & F_CLIP) != 0u && !clip_line((flags & F_DX) != 0u, &nodes)) { return; }
+    } else if ((flags & F_CLIP) != 0u) {
         let dx = (flags & F_DX) != 0u;
         var outside = 127u;
         var crossed = 0u;
@@ -198,6 +300,10 @@ fn setup(@builtin(global_invocation_id) gid: vec3<u32>) {
             note_dropped();
             return;
         }
+    }
+    if (line) {
+        if (!widen()) { return; }
+        m = 4u;
     }
     let front_cw = (flags & F_FRONT_CW) != 0u;
     let size = R_PACKET + 3u * n;

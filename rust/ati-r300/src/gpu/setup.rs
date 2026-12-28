@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The triangle front of the GPU pipeline: assembly, clip, setup and binning (`setup.wgsl`).
+//! The triangle and line front of the GPU pipeline: assembly, clip, setup and binning (`setup.wgsl`).
 
 use super::{mutated, Mutant};
 use crate::shader::float::FP32;
@@ -20,12 +20,12 @@ pub(crate) fn pass_primitives(tiles: u64) -> u32 {
     (MASK_WORDS * 32 / (tiles.max(1) * u64::from(SLOTS))).clamp(1, CHUNK.into()) as u32
 }
 
-pub(crate) const PARAMS: usize = 41;
+pub(crate) const PARAMS: usize = 43;
 
 /// A triangle draw as the clipper takes it.
 #[derive(Clone, Debug)]
 pub struct TriDraw<'a> {
-    /// `prim::TRI_LIST`, `TRI_FAN` or `TRI_STRIP`.
+    /// `prim::TRI_LIST`, `TRI_FAN`, `TRI_STRIP` or `LINES`.
     pub prim: u32,
     /// The vertex of each of the draw's corners, in draw order.
     pub indices: &'a [u32],
@@ -43,6 +43,8 @@ pub struct TriDraw<'a> {
     pub bounds: (i32, i32, i32, i32),
     pub clip_rects: [(i32, i32, i32, i32); 4],
     pub clip_rule: u32,
+    /// A line's half width in 28.4 units and whether its ends are square; unused for triangles.
+    pub line: (u32, bool),
 }
 
 impl TriDraw<'_> {
@@ -50,6 +52,7 @@ impl TriDraw<'_> {
         let n = self.indices.len() as u32;
         match self.prim {
             crate::prim::TRI_LIST => n / 3,
+            crate::prim::LINES => n / 2,
             _ => n.saturating_sub(2),
         }
     }
@@ -188,8 +191,12 @@ impl Setup {
         d: &TriDraw,
         on: &OnDevice,
     ) -> Result<Frame, String> {
-        if !matches!(d.prim, crate::prim::TRI_LIST..=crate::prim::TRI_STRIP) {
-            return Err(format!("primitive type {} is not a triangle one", d.prim));
+        use crate::prim::{LINES, TRI_LIST, TRI_STRIP};
+        if !matches!(d.prim, LINES | TRI_LIST..=TRI_STRIP) {
+            return Err(format!(
+                "primitive type {} is not a triangle or line one",
+                d.prim
+            ));
         }
         if d.words > MAX_WORDS {
             return Err(format!("a packet of {} words", d.words));
@@ -247,7 +254,7 @@ impl Setup {
                 for r in d.clip_rects {
                     p.extend([r.0, r.1, r.2, r.3].map(|v| v as u32));
                 }
-                p.extend([0, slots_at, on.rows]);
+                p.extend([0, slots_at, on.rows, d.line.0, u32::from(d.line.1)]);
                 debug_assert_eq!(p.len(), PARAMS);
                 let params = buffer(device, PARAMS as u64);
                 upload(queue, &params, &p);

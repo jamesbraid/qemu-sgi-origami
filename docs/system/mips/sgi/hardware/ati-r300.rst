@@ -767,6 +767,24 @@ polygons, points and lines (as the rectangle or parallelogram they cover), with
 test, blending, stencil, clip rectangles and the scissors (:ref:`sgi-ati-r300-clip`), on
 linear and tiled surfaces (:ref:`sgi-ati-r300-tiled-3d`).
 
+A line's half width is ``GA_LINE_CNTL`` ``WIDTH``, in subpixels, and its
+``END_TYPE`` shapes the ends: 2 is square (horizontal or vertical by the slope)
+and 3 computed (perpendicular to the slope)
+(:src:`amd-r3xx-3d-registers-1.0 pp. 20-21`), *established*. The model refuses
+``END_TYPE`` 0 (horizontal) and 1 (vertical), and lines with texture stuffing:
+the draw is dropped with a "R300: draw refused:" note.
+
+Rounding the corners is the model's own, an *approximation*. A computed end is
+offset by ``h (-dy, dx) / sqrt(dx^2 + dy^2)``, each component rounded to the
+nearest sixteenth of a pixel, halves away from zero, in integers, and the
+resulting quad is filled as two triangles under the triangle edge rule. No
+source says how a chip rounds, so pixels along a line's edges may differ from
+hardware; a chip's readback of a thin diagonal line would settle it. The ``f64``
+evaluation this replaced gave the same words on every case compared: a grid of
+small and coordinate-limit directions and 200,000 seeded ones at five half
+widths (``the_integer_line_offset_matches_the_f64_one``). The back ends are
+compared by ``a_resident_engine_draws_lines_as_the_cpu_engine_does``.
+
 Anything else a draw reads is refused by name with a note, and the draw is
 dropped: fixed-function fog (neither guide gives its equations; fog done in the
 fragment program works), alpha to mask, Hyper-Z, multisampling, dithering,
@@ -2185,11 +2203,12 @@ unless the qtest-only ``x-test-gpu=on`` is also set. This section is the contrac
 for it.
 
 Only part of the mode is built. Under ``x-test-gpu=on`` these draws run on the
-GPU: points without sprite coordinate stuffing, and triangle and quad
-primitives. A draw the model cannot take from the register state, such as one
+GPU: points without sprite coordinate stuffing, lines, triangles, quads and
+polygons. A draw the model cannot take from the register state, such as one
 with a LODBIAS lookup of a mipmapped texture, is refused on both engines: it is
 logged as "R300: draw refused: <why>" and nothing is drawn. A draw the CPU
-engine does and the GPU pipeline does not, such as a line, is a device fault.
+engine does and the GPU pipeline does not, such as a point sprite, is a device
+fault.
 Neither is drawn on the CPU instead. Texture lookups, mipmaps included, run
 from board or system memory; a texture past the end of board memory or of the
 AGP window, and one the draw writes over, are device faults. The vertex program,
@@ -2289,8 +2308,9 @@ on the sets that the comparisons with the CPU engine run, all in
   ``a_resident_engine_sets_points_up_as_the_cpu_engine_does``,
   ``a_resident_back_end_bounds_the_expanded_vertex_programs`` and
   ``a_run_keeps_each_draws_point_size``.
-- ``draws.rs``, triangle draws and runs of draws:
+- ``draws.rs``, triangle and line draws and runs of draws:
   ``a_resident_engine_draws_triangles_as_the_cpu_engine_does``,
+  ``a_resident_engine_draws_lines_as_the_cpu_engine_does``,
   ``shared_edges_through_pixel_centres_are_drawn_once``,
   ``colours_round_as_the_engines_interpolation_does``,
   ``a_resident_engine_shades_gradients_as_the_cpu_engine_does``,
