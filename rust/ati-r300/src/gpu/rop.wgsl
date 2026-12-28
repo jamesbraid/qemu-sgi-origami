@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// The end of the pipe for one fragment; `rop::store` and `blend::Blend` are the references.
-// A library: concatenate it in front of a kernel that calls `rop_visible` and `rop_fragment`.
-// Board memory is bound once, as atomics; textures and other loads use `rop_word`.
+// The ROP (`rop::store`, `blend::Blend`), put in front of a kernel calling `rop_fragment`.
+// Board memory is bound once, as atomics; other loads use `rop_word`.
 @group(1) @binding(0) var<storage, read_write> rop_low: array<atomic<u32>>;
 @group(1) @binding(1) var<storage, read_write> rop_high: array<atomic<u32>>;
 @group(1) @binding(2) var<storage, read> rs: array<u32>;

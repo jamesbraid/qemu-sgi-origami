@@ -51,10 +51,7 @@ IrisEngine *ati_r300_new(const AtiR300Config *cfg, const IrisEngineHost *host);
 /* Make the next GPU engine fail to build a kernel. For qtests only. */
 void ati_r300_test_break_kernels(void);
 
-/*
- * Why the last GPU engine was refused a kernel; clears it. 1 if @buf was
- * filled, else 0.
- */
+/* Why the last GPU engine was refused a kernel, cleared; 1 if @buf holds it. */
 int ati_r300_take_kernel_error(char *buf, size_t len);
 
 /* Bring the pixels of a box (corners included) current for a CPU reader. */
@@ -109,11 +106,8 @@ int ati_r300_collect_wanted(IrisEngine *h);
 /* The guest stored into board memory here; call before ati_r300_release. */
 int ati_r300_guest_stores(IrisEngine *h, uint64_t off, uint64_t len);
 
-/*
- * The range of BAR 0 draws may have made stale, out[0] to out[1] (exclusive),
- * both 0 when none. Trap it and serve it with ati_r300_aperture, which brings
- * it current. out holds 2 values.
- */
+/* BAR 0 range draws may have made stale, [out[0], out[1]), 0 0 when none: */
+/* trap it and serve it with ati_r300_aperture. out holds 2 values. */
 int ati_r300_owned_span(IrisEngine *h, uint64_t *out);
 
 /* The shell has collected: end the hold, so the next pump parses the stream. */
