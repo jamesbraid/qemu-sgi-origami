@@ -1735,29 +1735,31 @@ static void audio_skip(MACEAudio *s, int64_t now)
 static const uint8_t audio_stage_cycles[6] = { 1, 16, 16, 32, 32, 159 };
 
 /*
- * With only playback DMA watching, a ring fetch is the first visible event,
- * and a staged block of k slots takes k passes to run out: wake for that.
+ * With only DMA watching, the first visible event is a ring block moving: a
+ * staged one runs out in k passes, a capture one fills in 4 - k.
  */
 static int64_t audio_visible(MACEAudio *s, int64_t next)
 {
     int64_t due = MIN(s->init_deadline, s->power_deadline);
 
     if (s->tick_all || s->next_serial == NEVER || s->mask ||
-        (s->ttl_wired && s->ttl_wired(s->opaque)) ||
-        audio_channel_moves(s, 0)) {
+        (s->ttl_wired && s->ttl_wired(s->opaque))) {
         return next;
     }
     if (s->next_host != NEVER) {
         due = MIN(due, s->next_host + AUDIO_HOST_BATCH_NS);
     }
-    for (unsigned i = 1; i < 3; i++) {
+    for (unsigned i = 0; i < 3; i++) {
         MACEAudioChannel *c = &s->channel[i];
-        unsigned cycles = 256 * c->count;
+        unsigned cycles, passes;
 
         if (!audio_channel_moves(s, i)) {
             continue;
         }
-        for (unsigned stage = s->serial_stage; stage != 2 + i;
+        /* The last capture slot and its DMA share a pass. */
+        passes = i ? c->count : c->count < 3 ? 3 - c->count : 0;
+        cycles = 256 * passes;
+        for (unsigned stage = s->serial_stage; stage != (i ? 2 + i : 3);
              stage = (stage + 1) % 6) {
             cycles += audio_stage_cycles[stage];
         }
