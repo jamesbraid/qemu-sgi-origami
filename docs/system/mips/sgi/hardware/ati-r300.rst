@@ -2359,6 +2359,9 @@ restart with ``x-gpu=off``. The causes include:
   the order of those reads and writes within a tile is not fixed;
 - colour and depth surfaces whose pages overlap;
 - any 2D engine launch;
+- a fragment program that names a temporary above 31, which the R420's R390
+  mode allows and the CPU engine runs; the kernels hold 32
+  (``a_resident_engine_faults_on_an_r390_mode_program``);
 - a lost device, a failed dispatch, or a wait that takes more than 30 seconds
   of host time. The 30 s bound is untested.
 
@@ -2369,8 +2372,8 @@ choice of the model; the seven planes are those of the CPU engine's clipper
 (``rust/ati-r300/src/clip.rs``). Whether a guest can exceed the kernels' limit
 of fragments for one pixel is *unknown*.
 ``draws_a_tile_walk_cannot_order_are_refused`` covers a depth buffer in the
-colour buffer's rows and a surface in system memory; the other faults are
-untested.
+colour buffer's rows and a surface in system memory; the faults with no test
+named here are untested.
 
 A draw the CPU engine refuses with a note, such as one that needs a feature
 under `Limits`_ or whose vertex fetch reaches no memory, is refused with the

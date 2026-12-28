@@ -8,6 +8,7 @@ use ati_r300::acceptance::{
 };
 use ati_r300::backend::{Backend, Cpu};
 use ati_r300::gpu::{GpuContext, WgpuBackend};
+use ati_r300::state::Chip;
 use ati_r300_gpu_parity::common::Rng;
 use ati_r300_gpu_parity::contexts;
 use std::sync::Arc;
@@ -227,6 +228,28 @@ fn a_resident_engine_faults_on_what_it_does_not_draw() {
             let fault = b.fault().unwrap_or_default();
             assert!(fault.contains(why), "{why}: {fault:?}");
         }
+    }
+}
+
+/// The R390 mode's extension words reach a 33rd temporary; the kernels hold 32.
+#[test]
+fn a_resident_engine_faults_on_an_r390_mode_program() {
+    let pos = [
+        [-1.0, -1.0, 0.0, 1.0],
+        [1.0, -1.0, 0.0, 1.0],
+        [-1.0, 1.0, 0.0, 1.0],
+    ];
+    for ctx in contexts() {
+        let gpu = WgpuBackend::resident(ctx, VRAM_BYTES as u64).unwrap();
+        let mut b = Bench::with_chip(Box::new(gpu), VRAM_BYTES, Chip::R420);
+        let mut s = scene();
+        // US_CODE_BANK with the R390 mode on, then a high destination bit.
+        s.extra.push((0x46b8, vec![0x10]));
+        s.extra.push((0x4ac0, vec![1 << 3 | 1 << 7]));
+        draw(&mut b, &s, 4, &pos, &pos);
+        let fault = b.fault().unwrap_or_default();
+        let why = "a temporary above 31; restart with x-gpu=off";
+        assert!(fault.ends_with(why), "{fault:?}");
     }
 }
 
