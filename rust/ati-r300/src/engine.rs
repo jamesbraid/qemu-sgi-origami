@@ -1488,7 +1488,10 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         self.advance(0);
         self.yield_owned = yields;
         self.owned_grew = false;
-        self.resolve();
+        // A faulted device is never saved, so nothing is copied home.
+        if self.cp.fault().is_none() {
+            self.resolve();
+        }
         if let Some(f) = self.cp.fault() {
             return Err(Refused::Faulted(f));
         }

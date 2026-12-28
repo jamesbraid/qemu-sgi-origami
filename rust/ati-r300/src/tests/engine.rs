@@ -1747,6 +1747,19 @@ fn a_reset_keeps_the_fault_of_a_failed_resolve() {
 }
 
 #[test]
+fn a_quiesce_of_a_faulted_device_copies_nothing_home() {
+    let (mut b, dev) = drawn();
+    dev.0.lock().unwrap().lose = true;
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x421c, vec![point_size(3, 3)])];
+    draw_with(&mut b, &sc, &window(&[(4.5, 4.5)]), &FLAT, 1);
+    assert!(b.eng.fault().is_some());
+    assert!(b.eng.quiesce(u64::MAX).is_err());
+    assert_eq!(b.pixel(4, 4), 0);
+    assert!(b.eng.owned_span().is_some());
+}
+
+#[test]
 fn a_quiesce_leaves_board_memory_whole() {
     let (mut b, _) = drawn();
     b.eng.quiesce(u64::MAX).unwrap();
