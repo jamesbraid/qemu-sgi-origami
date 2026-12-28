@@ -25,7 +25,8 @@ a description of this part, and several values the guest can read differ from
 the real controller (see :ref:`sgi-mptsas1064-departures`). A subtype, ``sgi-mptsas1068``, is the Altix
 4700's controller: the same model with device id ``0x0054``, revision 1 and
 subsystem ``1000:1000``, as a real 4700's ``lspci`` listing prints them
-(*inferred*). No LSI data
+(*inferred*; the listing is its owner's unpublished read and no primary source
+is held, see :ref:`altix4700`). No LSI data
 sheet or MPI specification for the part is held. Facts are rated as
 described in :ref:`sgi-ratings`.
 
@@ -311,9 +312,13 @@ the BAR sizes and every other register are the parent's.
        this, so it is a total cap (*software expectation*). The PROM run
        published its one disk with 8 (in a model run); it was not run with another
        value, so that the cap is needed is not shown. 8 is
-       ``MPTSAS_NUM_PORTS``, the bus's capacity for ``-drive if=scsi`` disks
-       (the 330's description lists targets 0 to 3): an *approximation*, the real
-       value *unknown*.
+       ``MPTSAS_NUM_PORTS`` (the 330's description lists targets 0 to 3): an
+       *approximation*, the real value *unknown*. The bus is not limited to
+       eight disks: it takes target ids 0 to 8, because its largest id is set to
+       ``MPTSAS_NUM_PORTS``, so a ninth disk binds at id 8, which is also the id
+       ``PORT_FACTS`` reports for the controller itself (*approximation*; the
+       real ids are *unknown*). A bus that refuses id 8 would need a change in
+       this shared device; the 4700's test places disks at 0 and 7 only.
    * - The four I/O timeouts (``+0x18`` to ``+0x1e``)
      - 10 each
      - *approximation*: the driver's own default.
@@ -329,10 +334,8 @@ What the PROM did with the controller
 One session of the stock 5.04 :term:`PROM` on :ref:`altix330` with a
 SAS disk on the controller (in a model run). A second, PROM-only run with the
 CONFIG page types read through a debugger agreed on the request sequence.
-Both ran a build of ``f7e5a21e35e9`` plus a draft of the catalogue change
-that lists this controller as the 330's disk adapter; ``hw/ia64``,
-``hw/scsi``, ``include``, ``target``, ``accel`` and ``system`` equal
-``f7e5a21e35e9``'s. The disk was a SLES 9 / ProPack image.
+Both ran a build with a draft of the catalogue change that lists this
+controller as the 330's disk adapter. The disk was a SLES 9 / ProPack image.
 
 - The shell's ``map -r`` lists ``fs0:`` on this controller's disk, and ``fs0:``
   and ``ls`` work. ``devices`` lists handle ``1F`` as "LSI Logic SAS
