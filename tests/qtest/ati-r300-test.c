@@ -1773,9 +1773,32 @@ static void test_draw_adds_no_pages_to_the_next_collect(void)
     store_doorbell_draw_order(false, true);
 }
 
+#ifndef _WIN32
+static char *migrate_error(QTestState *qts, const char *uri)
+{
+    QDict *rsp;
+    const QDict *err;
+    char *desc;
+
+    rsp = qtest_qmp(qts, "{'execute': 'migrate', 'arguments': {'uri': %s}}",
+                    uri);
+    err = qdict_get_qdict(rsp, "error");
+    if (err) {
+        desc = g_strdup(qdict_get_str(err, "desc"));
+    } else {
+        qobject_unref(rsp);
+        sgi_wait_migration(qts, "failed");
+        rsp = qtest_qmp_assert_success_ref(qts,
+                                           "{'execute': 'query-migrate'}");
+        desc = g_strdup(qdict_get_str(rsp, "error-desc"));
+    }
+    qobject_unref(rsp);
+    return desc;
+}
+
 /*
- * A draw whose depth buffer is its colour buffer faults when the batch
- * retires: the VM stops.
+ * A depth buffer over its colour buffer faults when the batch retires: the
+ * VM stops, nothing may save board memory, and a reset lifts both.
  */
 static void test_gpu_draw_faults(void)
 {
@@ -1788,11 +1811,16 @@ static void test_gpu_draw_faults(void)
     const uint32_t ring[] = { 1 << 16 | R_CP_IB_BASE >> 2, ORDER_IB,
                               ARRAY_SIZE(order_draw) };
     g_autofree uint32_t *draw = g_memdup2(order_draw, sizeof(order_draw));
+    g_autofree char *desc = NULL;
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-fault-XXXXXX", NULL);
+    g_autofree char *file = g_build_filename(dir, "migrate.bin", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", file);
     QTestState *qts;
     QDict *reply;
 
     if (!qtest_gpu_opens(NULL)) {
         qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        rmdir(dir);
         return;
     }
     /* ZB_DEPTHOFFSET, the value after its packet header, onto the colour. */
@@ -1823,8 +1851,21 @@ static void test_gpu_draw_faults(void)
     g_assert_cmpstr(qdict_get_str(qdict_get_qdict(reply, "return"), "status"),
                     ==, "internal-error");
     qobject_unref(reply);
+
+    desc = migrate_error(qts, uri);
+    g_assert_nonnull(strstr(desc,
+                            "the GPU faulted; board memory is incomplete"));
+
+    qtest_system_reset(qts);
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'migrate', 'arguments': {'uri': %s}}", uri);
+    sgi_wait_migration(qts, "completed");
     qtest_quit(qts);
+    unlink(file);
+    rmdir(dir);
 }
+#endif
+
 #ifndef _WIN32
 #define CUR_LOCK        (1u << 31)
 #define CRTC_CUR_EN     (1u << 16)
@@ -2014,7 +2055,9 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/gpu-refused", test_gpu_refused);
     qtest_add_func("ati-r300/gpu-start", test_gpu_start);
     qtest_add_func("ati-r300/gpu-2d-faults", test_gpu_2d_faults);
+#ifndef _WIN32
     qtest_add_func("ati-r300/gpu-draw-faults", test_gpu_draw_faults);
+#endif
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
     qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);
     qtest_add_func("ati-r300/gpu-drawn-reads", test_gpu_drawn_reads);

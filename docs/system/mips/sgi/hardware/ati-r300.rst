@@ -2642,13 +2642,15 @@ loads with it off and the reverse. The contract refuses postcopy and background
 snapshot; the model has no such refusal. None of this is tested with the option
 on.
 
-After a device fault BAR 0 holds an incomplete copy of board memory: it lacks
-the unfinished batch and everything drawn into surfaces that were not copied
-back. The VM stop does not try to copy board memory back. The contract blocks
-save, snapshot and migration with "the GPU faulted; board memory is
-incomplete"; the model registers no such blocker. The chip has no such state:
-it is an *approximation* that follows from keeping board memory on the host
-GPU. This is untested.
+After a device fault BAR 0 can hold an incomplete copy of board memory: it can
+lack the unfinished batch and what was drawn into surfaces not yet copied back.
+The model then blocks save, snapshot and migration with "the GPU faulted; board
+memory is incomplete". A device reset that clears the fault (`Resets`_) lifts
+the block. A fault raised while a migration is already running cannot add the
+block, and the card refuses to save its state instead. The VM stop still tries
+the copy and nothing relies on it. The chip has no such state: it is an
+*approximation* that follows from keeping board memory on the host GPU. The
+qtest ``ati-r300/gpu-draw-faults`` checks the stop, the refusal and the reset.
 
 .. _sgi-ati-r300-limits:
 

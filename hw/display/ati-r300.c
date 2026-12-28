@@ -21,6 +21,7 @@
 #include "hw/pci/pci_ids.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
+#include "migration/blocker.h"
 #include "migration/vmstate.h"
 #include "system/physmem.h"
 #include "system/qtest.h"
@@ -153,6 +154,7 @@ struct ATIR300State {
     uint64_t test_collect_delay_ns;
     bool test_gpu;
     bool fault_reported;
+    Error *fault_blocker;   /* set while a fault leaves board memory torn */
     uint32_t io_index;
     uint32_t device_id;
     R300Head head[R300_HEADS];
@@ -169,12 +171,29 @@ struct ATIR300State {
 static void r300_fb_remap(ATIR300State *s);
 static void r300_own_remap(ATIR300State *s);
 
+/* A faulted GPU leaves board memory incomplete, so nothing may save it. */
+static void r300_block_migration(ATIR300State *s)
+{
+    Error *err = NULL;
+
+    if (!s->gpu_enabled || s->fault_blocker) {
+        return;
+    }
+    error_setg(&s->fault_blocker,
+               "ati-r300: the GPU faulted; board memory is incomplete");
+    /* A migration already running cannot be blocked: its pre_save fails. */
+    if (migrate_add_blocker(&s->fault_blocker, &err) < 0) {
+        error_report_err(err);
+    }
+}
+
 static void r300_fault(ATIR300State *s, const char *why)
 {
     if (s->fault_reported) {
         return;
     }
     s->fault_reported = true;
+    r300_block_migration(s);
     error_report("ati-r300: %s; stopping the machine", why);
     qemu_system_vmstop_request_prepare();
     qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
@@ -1372,6 +1391,7 @@ static void r300_exit(PCIDevice *dev)
     pci_unregister_vga(dev);
     sgi_gpu_remove_release(&s->release);
     qemu_del_vm_change_state_handler(s->vm_state);
+    migrate_del_blocker(&s->fault_blocker);
     for (unsigned i = 0; i < R300_HEADS; i++) {
         if (s->head[i].sc.con) {
             sgi_scanout_cleanup(&s->head[i].sc);
@@ -1418,6 +1438,10 @@ static void r300_reset_hold(Object *obj, ResetType type)
     iris_engine_reset(s->engine);
     iris_engine_resume(s->engine);
     s->fault_reported = false;
+    /* A fault the engine kept is found again by the pump below. */
+    if (!iris_engine_fault(s->engine)) {
+        migrate_del_blocker(&s->fault_blocker);
+    }
     for (unsigned i = 0; i < R300_HEADS; i++) {
         if (s->head[i].sc.con) {
             sgi_scanout_reset(&s->head[i].sc);
