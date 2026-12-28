@@ -101,6 +101,8 @@
 #include "hw/mips/sgi/initial-flash.h"
 #include "hw/mips/sgi/prom-image.h"
 #include "hw/mips/sgi/sn-machine.h"
+#include "hw/mips/sgi/sn0-open-prom.h"
+#include "hw/mips/sgi/sn1-open-prom.h"
 #include "hw/mips/sgi/sgi-synthetic-serial.h"
 #include "hw/mips/sgi/sn1-node.h"
 #include "hw/mips/sgi/net-cable.h"
@@ -282,6 +284,7 @@ struct SGIMachineState {
     DeviceState *vbrick_bridge;
 
     bool debug_leds;
+    bool open_prom;
     bool junk_uart_present;
     /* x-restart-entry: where an x-cpu-byte-order change starts the CPUs. */
     uint64_t restart_entry;
@@ -7727,14 +7730,21 @@ static bool sgi_machine_load_bedrock_flash(MachineState *machine,
     size_t length = 0;
     unsigned int node_index, bound = 0;
 
+    g_autofree uint8_t *open_prom = NULL;
+
     for (node_index = 0; node_index < s->num_nodes; node_index++) {
         SN1NodeState *node = SN1_NODE(s->bedrock_nodes[node_index]);
 
         bound += node->flash_node || drive_get(IF_PFLASH, 0, node_index);
     }
-    if (!sgi_storage_check_boot_prom(MACHINE_GET_CLASS(machine)->name,
-                                     machine->firmware, bound, s->num_nodes,
-                                     false, errp)) {
+    if (!machine->firmware && bound == 0 &&
+        (machine->kernel_filename || s->open_prom)) {
+        length = first->model_node->flash->size;
+        open_prom = sgi_sn1_open_prom_build(length);
+        contents = open_prom;
+    } else if (!sgi_storage_check_boot_prom(MACHINE_GET_CLASS(machine)->name,
+                                            machine->firmware, bound,
+                                            s->num_nodes, false, errp)) {
         return false;
     }
     /*
@@ -7848,6 +7858,9 @@ static bool sgi_machine_load_flash(MachineState *machine,
     };
     flash = g_malloc(flash_size);
     sgi_ip27_initial_flash(flash, flash_size, &values, payload, length);
+    if (!machine->firmware && (machine->kernel_filename || s->open_prom)) {
+        sgi_sn0_open_prom_install(flash, flash_size);
+    }
     for (node_index = 0; node_index < s->num_nodes; node_index++) {
         SN0NodeState *node = s->nodes[node_index];
         MemoryRegion *chip;
@@ -8369,7 +8382,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             exit(EXIT_FAILURE);
         }
     }
-    if (machine->kernel_filename) {
+    if (machine->kernel_filename && !t) {
         error_setg(errp, "%s: stock-PROM boot only; boot a kernel through "
                   "the PROM's own TFTP netboot or a disk image, not -kernel",
                   mc->name);
@@ -9098,9 +9111,13 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             flash_count++;
         }
     }
-    /* A qtest of the Hub's registers may start with no PROM at all. */
+    /* A qtest or open-PROM boot may start with no stock PROM image. */
     if (!sgi_storage_check_boot_prom(mc->name, machine->firmware, flash_count,
-                                     node_count, qtest_enabled(), errp)) {
+                                     node_count,
+                                     qtest_enabled() ||
+                                     machine->kernel_filename != NULL ||
+                                     s->open_prom,
+                                     errp)) {
         return false;
     }
 
@@ -10499,6 +10516,19 @@ void sgi_machine_init(MachineState *machine)
     qemu_add_machine_init_done_notifier(&s->machine_done_begin);
     s->machine_done.notify = sgi_machine_done;
     qemu_add_machine_init_done_notifier(&s->machine_done);
+    if ((machine->kernel_filename || s->open_prom) && s->bedrock_nodes) {
+        sgi_sn1_open_prom_init(machine, s->bedrock_nodes, s->num_nodes);
+    } else if ((machine->kernel_filename || s->open_prom) && s->nodes) {
+        const SGIModelTopology *t = sgi_machine_topology(machine);
+        bool is_sn00 = t && t->ip27_firmware &&
+                       t->ip27_firmware->machine_type == 1;
+
+        sgi_sn0_open_prom_init(machine, s->nodes, s->num_nodes,
+                               s->routers, s->router_count, s->node_links,
+                               s->io_boards,
+                               sgi_machine_topology_io_board_count(t),
+                               is_sn00);
+    }
 }
 
 static void sgi_machine_reset(MachineState *machine, ResetType type)
@@ -10568,6 +10598,9 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
         for (i = 0; i < s->num_nodes; i++) {
             sn1_node_release_cpus(SN1_NODE(s->bedrock_nodes[i]));
         }
+        if ((machine->kernel_filename || s->open_prom) && s->bedrock_nodes) {
+            sgi_sn1_open_prom_reset(machine);
+        }
         if (resume) {
             replay_bh_schedule_oneshot_event(qemu_get_aio_context(),
                                              sgi_machine_power_resume_bh, s);
@@ -10621,6 +10654,9 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
         for (slice = 0; slice < node_state->nr_cpus; slice++) {
             sgi_hub_set_cpu_enable(&node_state->hub, slice, powered, true);
         }
+    }
+    if ((machine->kernel_filename || s->open_prom) && s->nodes) {
+        sgi_sn0_open_prom_reset(machine);
     }
 }
 
@@ -10705,6 +10741,16 @@ static bool sgi_machine_get_debug_leds(Object *obj, Error **errp)
 static void sgi_machine_set_debug_leds(Object *obj, bool value, Error **errp)
 {
     SGI_MACHINE(obj)->debug_leds = value;
+}
+
+static bool sgi_machine_get_open_prom(Object *obj, Error **errp)
+{
+    return SGI_MACHINE(obj)->open_prom;
+}
+
+static void sgi_machine_set_open_prom(Object *obj, bool value, Error **errp)
+{
+    SGI_MACHINE(obj)->open_prom = value;
 }
 
 static bool sgi_machine_get_junk_uart(Object *obj, Error **errp)
@@ -11392,6 +11438,12 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "debug-leds",
         "Show the firmware's boot-progress indicator, decoded; the codes go "
         "to the log destination. On by default except on the Origin 200.");
+
+    object_class_property_add_bool(oc, "open-prom", sgi_machine_get_open_prom,
+                                   sgi_machine_set_open_prom);
+    object_class_property_set_description(oc, "open-prom",
+        "Use the built-in open-source ARCS PROM to boot an IRIX kernel from "
+        "an attached SCSI disk/CD-ROM or -kernel without a stock PROM image.");
 
     object_class_property_add_bool(oc, "junk-uart", sgi_machine_get_junk_uart,
                                    sgi_machine_set_junk_uart);

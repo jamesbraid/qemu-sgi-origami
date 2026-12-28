@@ -26,4 +26,6 @@ mips_ss.add(when: 'CONFIG_SGI_SCSI_HD_INQUIRY',
             if_true: files('scsi-hd-inquiry.c'))
 mips_ss.add(when: 'CONFIG_SGI_CATALOGUE',
             if_true: files('sgi-graphics.c', 'sgi-graphics-host.c',
-                           'machine-storage.c', 'sgi-cpu.c'))
+                           'machine-storage.c', 'sgi-cpu.c',
+                           'sn-open-disk.c', 'sn0-open-prom.c',
+                           'sn1-open-prom.c'))
