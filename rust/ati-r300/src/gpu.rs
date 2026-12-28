@@ -16,7 +16,6 @@ use crate::pipeline::Config;
 use crate::scanout::Mode;
 use crate::shader::fragment::{FragmentProgram, TexOp};
 use crate::shader::vertex::{VertexProgram, VertexState};
-use crate::shader::wgsl::KernelCache;
 
 mod batch;
 mod clear;
@@ -184,6 +183,9 @@ fn built(
     };
     done.as_ref().map_err(Clone::clone)
 }
+
+/// Expanded vertex programs a back end holds.
+pub const PROGRAMS: usize = 64;
 
 /// A device, shared by the backends that use it, with the kernels compiled
 /// for it. The first device error (or loss) is remembered and fails every
@@ -374,7 +376,7 @@ pub(crate) static KERNEL_ERROR: Mutex<Option<String>> = Mutex::new(None);
 pub struct WgpuBackend {
     ctx: Arc<GpuContext>,
     batch: batch::Batch,
-    /// Expanded vertex programs by their words; no more than `KernelCache::CAPACITY`.
+    /// Expanded vertex programs by their words; no more than [`PROGRAMS`].
     programs: HashMap<Vec<u32>, Arc<vertex::Program>>,
     board: Resident,
 }
@@ -423,7 +425,7 @@ impl WgpuBackend {
             return p.clone();
         }
         // The guest writes these, so the map is bounded.
-        if programs.len() >= KernelCache::CAPACITY {
+        if programs.len() >= PROGRAMS {
             programs.clear();
         }
         let made = Arc::new(vertex::Program::expand(prog));
