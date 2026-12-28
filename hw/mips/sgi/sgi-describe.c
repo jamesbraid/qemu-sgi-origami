@@ -1066,7 +1066,10 @@ static void describe_console(Describe *d)
     }
 }
 
-/* An L1 links to each node of its module, and an XG2N's to the TIO as well. */
+/*
+ * A SHub 1 module's L1 links to each of its nodes, and an XG2N's to the TIO
+ * too. A SHub 2 blade has an L1 of its own.
+ */
 static void describe_ia64_start_input(Describe *d)
 {
     for (SGISerialLineList *e = d->parts->serial_lines; e; e = e->next) {
@@ -1074,7 +1077,8 @@ static void describe_ia64_start_input(Describe *d)
         SGISerialLine *line = e->value;
         uint32_t links = 1;
 
-        if (d->t->modules) {
+        if (d->t->modules &&
+            d->t->nodes->value->asic_kind != SGI_MODEL_ASIC_KIND_SHUB2) {
             module = describe_module(d, describe_node_module(d, line->node));
             links = QAPI_LIST_LENGTH(module->nodes);
         }
@@ -1086,6 +1090,19 @@ static void describe_ia64_start_input(Describe *d)
             QAPI_LIST_PREPEND(line->start_input, SGI_L1_SN2_CONSOLE_KEY);
         }
     }
+}
+
+/* Listed lines are the largest size's, in node order: drop absent nodes'. */
+static void describe_fitted_lines(Describe *d)
+{
+    SGISerialLineList **e = &d->parts->serial_lines;
+    unsigned int nodes = QAPI_LIST_LENGTH(d->t->nodes);
+
+    while (*e && (*e)->value->node < nodes) {
+        e = &(*e)->next;
+    }
+    qapi_free_SGISerialLineList(*e);
+    *e = NULL;
 }
 
 /* ---- Slots for other boards ---- */
@@ -1553,6 +1570,7 @@ SGIMachineParts *sgi_describe_parts(const SGIMachineBuild *build)
     }
     d.property = &d.parts->properties;
     if (build->parts) {
+        describe_fitted_lines(&d);
         if (d.t->generation == SGI_MODEL_GENERATION_IA64) {
             describe_ia64_start_input(&d);
         }
