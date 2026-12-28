@@ -2461,7 +2461,8 @@ restart with ``x-gpu=off``. The causes include:
   it;
 - a draw whose texture memory overlaps a colour or depth buffer it writes, since
   the order of those reads and writes within a tile is not fixed;
-- colour and depth surfaces whose pages overlap;
+- colour and depth surfaces whose pages overlap (the qtest
+  ``ati-r300/gpu-draw-faults``);
 - a draw that reaches more system memory than one storage binding holds
   (128 MiB on lavapipe), and a page the bus lets the host read but not write.
   Both are untested;

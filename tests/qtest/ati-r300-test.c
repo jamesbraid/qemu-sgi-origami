@@ -1773,6 +1773,58 @@ static void test_draw_adds_no_pages_to_the_next_collect(void)
     store_doorbell_draw_order(false, true);
 }
 
+/*
+ * A draw whose depth buffer is its colour buffer faults when the batch
+ * retires: the VM stops.
+ */
+static void test_gpu_draw_faults(void)
+{
+    static const uint32_t verts[] = {
+        0xbf800000, 0xbf800000, 0, 0x40400000, 0xbf800000, 0, 0xbf800000,
+        0x40400000, 0,
+        0x3f800000, 0, 0, 0x3f800000, 0x3f800000, 0, 0, 0x3f800000,
+        0x3f800000, 0, 0, 0x3f800000,
+    };
+    const uint32_t ring[] = { 1 << 16 | R_CP_IB_BASE >> 2, ORDER_IB,
+                              ARRAY_SIZE(order_draw) };
+    g_autofree uint32_t *draw = g_memdup2(order_draw, sizeof(order_draw));
+    QTestState *qts;
+    QDict *reply;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    /* ZB_DEPTHOFFSET, the value after its packet header, onto the colour. */
+    for (unsigned i = 0; i + 1 < ARRAY_SIZE(order_draw); i++) {
+        if (draw[i] == 0x000013c8) {
+            draw[i + 1] = 0;
+        }
+    }
+    qts = start("x-gpu=on,x-test-gpu=on", NULL);
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
+    enable(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_writeq(qts, HEAD(0) + 0x80, 0);           /* direct map: widget 0 */
+    qtest_writeq(qts, DEVICE_REG(SLOT), 0);         /* the PIC swaps dwords */
+    put_dwords(qts, TARGET + 0x1000, ring, ARRAY_SIZE(ring));
+    put_dwords(qts, TARGET + (ORDER_IB & 0xffff), draw,
+               ARRAY_SIZE(order_draw));
+    put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff), verts, 9);
+    put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff) + 0x100, verts + 9, 12);
+    reg_write(qts, R_CP_RB_BASE, 0x80001000);
+    reg_write(qts, R_CP_RB_CNTL, 7 | 0x3f << 8);
+    reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002f00);
+    reg_write(qts, R_CP_CSQ_CNTL, 8u << 28);        /* bus-master mode */
+    reg_write(qts, R_CP_RB_WPTR, ARRAY_SIZE(ring));
+
+    qtest_qmp_eventwait(qts, "STOP");
+    reply = qtest_qmp(qts, "{'execute': 'query-status'}");
+    g_assert_cmpstr(qdict_get_str(qdict_get_qdict(reply, "return"), "status"),
+                    ==, "internal-error");
+    qobject_unref(reply);
+    qtest_quit(qts);
+}
 #ifndef _WIN32
 #define CUR_LOCK        (1u << 31)
 #define CRTC_CUR_EN     (1u << 16)
@@ -1962,6 +2014,7 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/gpu-refused", test_gpu_refused);
     qtest_add_func("ati-r300/gpu-start", test_gpu_start);
     qtest_add_func("ati-r300/gpu-2d-faults", test_gpu_2d_faults);
+    qtest_add_func("ati-r300/gpu-draw-faults", test_gpu_draw_faults);
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
     qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);
     qtest_add_func("ati-r300/gpu-drawn-reads", test_gpu_drawn_reads);
