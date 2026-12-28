@@ -2268,6 +2268,8 @@ on the sets that the comparisons with the CPU engine run, all in
   ``compose_matches_the_cpu_on_every_format_and_tiling``.
 - ``resident.rs``, board memory:
   ``a_whole_board_is_written_and_read_across_its_slices``.
+- ``mutants.rs``, that the comparisons notice a wrong kernel:
+  ``a_wrong_fragment_result_and_a_wrong_setup_edge_are_caught``.
 - ``refusal.rs``:
   ``a_kernel_that_does_not_build_refuses_the_back_end_by_name``.
 - ``textured_refusal.rs``:
