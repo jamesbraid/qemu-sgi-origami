@@ -161,6 +161,10 @@ impl Batch {
         let recorded = self.record(ctx);
         self.pass = None;
         if let Some(enc) = self.open.take() {
+            #[cfg(any(test, feature = "acceptance"))]
+            if let Some(allocated) = ctx.allocated() {
+                *ctx.memory.lock() = (self.bytes, allocated);
+            }
             ctx.gpu.submit(enc);
         }
         recorded
