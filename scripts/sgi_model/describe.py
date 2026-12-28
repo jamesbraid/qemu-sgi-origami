@@ -309,7 +309,9 @@ def _shub2_parts(topology: dict) -> dict:
     return {
         "stores": [],
         "scsi-buses": _SHUB2_BUSES,
-        "networks": [],
+        "networks": [
+            _nic("bcm5701-ethernet", "bcm570x", "eth0",
+                 {**_DEFAULT_MAC, "default-provenance": "approximated"})],
         "serial-lines": [_line("l1", "console", 0)] + [
             _line(f"l1-node{node}", "system-controller", node, node)
             for node in range(1, len(topology["nodes"]))],

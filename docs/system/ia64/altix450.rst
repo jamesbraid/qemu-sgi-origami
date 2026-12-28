@@ -66,7 +66,7 @@ when nothing is asked for.
 - The build record leaves out the base I/O blade in slot 0, as the
   :ref:`altix4700` entry does.
 - The board name, the router's part and revision, the processor, the memory, the
-  PROM and the disk bus are the 4700 entry's, with its ratings
+  PROM, the disk bus and the network card are the 4700 entry's, with its ratings
   (:ref:`altix4700-catalogue`).
 - The record has one L1 for the IRU. The machine gives each compute blade an L1
   with a console of its own, so a size lists one serial line for each blade: the

@@ -257,6 +257,8 @@ IRU has one L1 and four NUMAlink 4 routers.
   bus takes no others. Every disk needs a ``wwn``, because Linux skips a SAS disk
   without an address. Boot target 1 is the family's convention for a disk the
   PROM boots, an *approximation*.
+- The network card is listed as the BCM570x card of the other Altixes. It is a
+  dual-port BCM5704, and only its first port can be connected.
 
 Neither the machine nor the entry has a 4700 layout of more than one compute
 blade or of more than one IRU. The :ref:`altix450` has an entry of its own.
