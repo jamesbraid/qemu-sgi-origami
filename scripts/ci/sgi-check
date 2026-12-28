@@ -50,6 +50,8 @@ CONFIGURE_ARGS = [
     '--gdb=/usr/bin/gdb-multiarch',
     # Devices with a Rust implementation use it, so the C copy goes unbuilt.
     '--enable-rust',
+    # Fail at configure, naming the cause, rather than at the device check.
+    '--enable-sgi-gpu',
 ]
 
 # The full run adds this target, so the pull-request check does not build it.
@@ -105,8 +107,8 @@ IA64_QTESTS_EXCLUDED = {
 
 # The qtests of those devices. A pull request that edits nothing under
 # tests/qtest still runs them, since they are the only check of the Rust code.
-# The GPU back end builds only with rustc 1.94 or newer, which configure
-# otherwise skips quietly, so its test device must show up too.
+# The GPU back end needs rustc 1.95 or newer, so its test device must show
+# up too.
 RUST_DEVICE_QTESTS = ['qtest-mips64/sgi-bic-board-interface-test',
                       'qtest-mips64/dp8573a-test',
                       'qtest-mips64/sgi-hpc1-dsp-test',
