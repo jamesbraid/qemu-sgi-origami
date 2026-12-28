@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Kernels compiled off the caller's thread.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -49,8 +50,13 @@ pub(super) struct Warming {
 }
 
 impl Warming {
-    /// Run `jobs` in order on a thread of their own, the first time only.
-    pub fn start(&self, jobs: impl FnOnce() -> Vec<Box<dyn FnOnce() + Send>>) {
+    /// Run `jobs` in order on a thread of their own, the first time only. A job's panic
+    /// drops the rest and goes to `failed`.
+    pub fn start(
+        &self,
+        failed: impl FnOnce(&str) + Send + 'static,
+        jobs: impl FnOnce() -> Vec<Box<dyn FnOnce() + Send>>,
+    ) {
         if self.started.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -63,7 +69,12 @@ impl Warming {
                 if worker.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                job();
+                if let Err(why) = catch_unwind(AssertUnwindSafe(job)) {
+                    let text = why.downcast_ref::<String>().map(String::as_str);
+                    let text = text.or_else(|| why.downcast_ref::<&str>().copied());
+                    failed(text.unwrap_or("no message"));
+                    break;
+                }
             }
         }));
         WORKERS.lock().push(self.worker.clone());
@@ -90,15 +101,18 @@ mod tests {
         let (release, wait) = channel::<()>();
         let later = Arc::new(AtomicBool::new(false));
         let (ran, warming) = (later.clone(), Warming::default());
-        warming.start(|| {
-            vec![
-                Box::new(move || {
-                    entered.send(()).unwrap();
-                    wait.recv().unwrap();
-                }),
-                Box::new(move || ran.store(true, Ordering::Relaxed)),
-            ]
-        });
+        warming.start(
+            |_| {},
+            || {
+                vec![
+                    Box::new(move || {
+                        entered.send(()).unwrap();
+                        wait.recv().unwrap();
+                    }),
+                    Box::new(move || ran.store(true, Ordering::Relaxed)),
+                ]
+            },
+        );
         held.recv().unwrap();
         warming.cancel();
         release.send(()).unwrap();
