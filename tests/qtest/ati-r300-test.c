@@ -1527,6 +1527,8 @@ static const uint32_t order_draw[] = {
 #define ORDER_DEPTH     0x40000u
 #define ORDER_PIXEL     (4 * (2 * 64 + 3))     /* the one pixel a store frees */
 #define R_CP_RB_RPTR    0x710
+#define R_SCRATCH_UMSK  0x770
+#define R_SCRATCH_ADDR  0x774
 #define R_CP_IB_BASE    0x738
 #define R_MM_INDEX      0x0
 #define R_MM_DATA       0x4
@@ -1795,6 +1797,65 @@ static void test_gpu_screendump_collects(void)
         g_assert_cmphex(mode_pixel(qts, "card", 0, 1024, 768), ==, pixels[i]);
         g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, i + 1);
     }
+    qtest_quit(qts);
+}
+
+/*
+ * A draw traps its target; the fence after it waits for the collect bottom
+ * half, which waits for every vCPU to have flushed its TLB.
+ */
+static void test_gpu_fence_waits_for_flush(void)
+{
+    static const uint32_t verts[] = {
+        0xbf800000, 0xbf800000, 0, 0x40400000, 0xbf800000, 0, 0xbf800000,
+        0x40400000, 0,
+        0x3f800000, 0, 0, 0x3f800000, 0x3f800000, 0, 0, 0x3f800000,
+        0x3f800000, 0, 0, 0x3f800000,
+    };
+    const uint32_t ring[] = { 1 << 16 | R_CP_IB_BASE >> 2, ORDER_IB,
+                              ARRAY_SIZE(order_draw) + 2 };
+    const uint32_t scratch[] = { R_SCRATCH_REG0 >> 2, 0xcafe0001 };
+    const uint64_t back = TARGET + 0x2e00;
+    QTestState *qts;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = start("id=card,x-gpu=on,x-test-gpu=on,"
+                "x-test-collect-delay-ns=1000000", NULL);
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
+    enable(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_writeq(qts, HEAD(0) + 0x80, 0);           /* direct map: widget 0 */
+    qtest_writeq(qts, DEVICE_REG(SLOT), 0);         /* the PIC swaps dwords */
+    put_dwords(qts, TARGET + 0x1000, ring, ARRAY_SIZE(ring));
+    put_dwords(qts, TARGET + (ORDER_IB & 0xffff), order_draw,
+               ARRAY_SIZE(order_draw));
+    put_dwords(qts, TARGET + (ORDER_IB & 0xffff) + 4 * ARRAY_SIZE(order_draw),
+               scratch, ARRAY_SIZE(scratch));
+    put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff), verts, 9);
+    put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff) + 0x100, verts + 9, 12);
+    reg_write(qts, R_SCRATCH_ADDR, 0x80002e00);
+    reg_write(qts, R_SCRATCH_UMSK, 1);
+    reg_write(qts, R_CP_RB_BASE, 0x80001000);
+    reg_write(qts, R_CP_RB_CNTL, 7 | 0x3f << 8);
+    reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002f00);
+    reg_write(qts, R_CP_CSQ_CNTL, 8u << 28);        /* bus-master mode */
+    reg_write(qts, R_CP_RB_WPTR, ARRAY_SIZE(ring));
+
+    /* The doorbell's collect; the draw then traps its target. */
+    qtest_clock_step(qts, 1000 * 1000);
+    g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, back), ==, 0);
+    /* The trap's collect. */
+    qtest_clock_step(qts, 1000 * 1000);
+    g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 2);
+    /* The fence is behind the draw, so it lands when the draw's batch retires. */
+    for (int ms = 0; ms < 30000 && !qtest_readl(qts, back); ms++) {
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, back), ==, 0xcafe0001);
     qtest_quit(qts);
 }
 
@@ -2130,6 +2191,8 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/gpu-drawn-reads", test_gpu_drawn_reads);
     qtest_add_func("ati-r300/gpu-screendump-collects",
                    test_gpu_screendump_collects);
+    qtest_add_func("ati-r300/gpu-fence-waits-for-flush",
+                   test_gpu_fence_waits_for_flush);
     qtest_add_func("ati-r300/2d-dp-cntl-tiling", test_2d_dp_cntl_tiles_source);
     qtest_add_func("ati-r300/2d-default-at-gmc-write",
                    test_2d_default_at_gmc_write);

@@ -308,7 +308,7 @@ static void r300_collect_bh(void *opaque)
     }
     r300_collect(s);
     if (gen != s->collect_gen) {
-        /* A doorbell rang during the sync: its own collect is scheduled. */
+        /* A doorbell or a new trap came during the sync: it has its own. */
         return;
     }
     s->collect_pending = false;
@@ -454,6 +454,11 @@ static void r300_pump(ATIR300State *s)
     iris_engine_wait_idle(s->engine, now, R300_SLICE_NS, &idle);
     /* Before advance: it can write the fence that tells the guest to look. */
     r300_own_remap(s);
+    if (s->collect_pending && idle.state != IRIS_ENGINE_FAULTED) {
+        /* A new trap: its flush has to reach every vCPU first. */
+        s->in_pump = false;
+        return;
+    }
     iris_engine_advance(s->engine, now, &pump);
     r300_fb_remap(s);
     r300_drain(s);
@@ -668,11 +673,14 @@ static const MemoryRegionOps r300_fb_ops = {
 static void r300_own_remap(ATIR300State *s)
 {
     uint64_t span[2];
+    bool grew;
 
     if (!s->engine || ati_r300_owned_span(s->engine, span) != IRIS_ENGINE_OK ||
         !memcmp(span, s->own_span, sizeof(span))) {
         return;
     }
+    grew = span[1] > span[0] &&
+           (span[0] < s->own_span[0] || span[1] > s->own_span[1]);
     memcpy(s->own_span, span, sizeof(span));
     memory_region_transaction_begin();
     if (span[1] > span[0]) {
@@ -682,6 +690,11 @@ static void r300_own_remap(ATIR300State *s)
     }
     memory_region_set_enabled(&s->fb_own, span[1] > span[0]);
     memory_region_transaction_commit();
+    /* The TLB flush is only queued; a collect waits for every vCPU. */
+    if (grew) {
+        s->collect_gen++;
+        r300_collect_schedule(s);
+    }
 }
 
 /* The first access to drawn memory brings all of it home and lifts the trap. */

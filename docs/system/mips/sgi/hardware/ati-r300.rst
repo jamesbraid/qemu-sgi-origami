@@ -2528,6 +2528,17 @@ Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
   no collect and show stores as of the last doorbell or console update, and a
   frame tap's picture is composed before the collect it asks for, so it shows
   them one retrace later. Each is an *approximation*.
+- **Fences wait for the trap.** When a draw adds pages to what the GPU owns,
+  the model traps them, and QEMU only queues the flush of each vCPU's TLB. The
+  command processor therefore parses no further packet, writes nothing back and
+  raises no interrupt until another collect has run, which waits for every vCPU
+  to leave its translation block and take the flush. The qtest
+  ``ati-r300/gpu-fence-waits-for-flush`` checks that a ``SCRATCH_REG``
+  write-back after a draw lands only after that collect. A qtest runs no vCPU,
+  so that the wait covers the flush is *inferred* from QEMU running each vCPU's
+  queued work in order. The cost is one collect for each draw that widens the
+  trap: median 0.33 ms, worst 10 ms, over 20 qtest runs on a loaded host with no
+  vCPU (*observed*); its cost in a running guest is not measured.
 
 A guest fence in the stream does not end a batch: the command processor goes on
 parsing, and several draws can share one batch. The guest fence's effects are
@@ -2639,10 +2650,6 @@ A VM stop retires everything and copies the surfaces the GPU owns back to BAR 0
 before RAM is saved, and after a load or a restore all board memory is copied to
 the GPU again. A hot unplug copies nothing back: board memory goes with the
 device.
-
-One open limit blocks ``x-gpu=on``. When a drawn surface is remapped, the flush
-of the other vCPUs' TLBs is only queued, so a vCPU still inside a translation
-block could read stale memory after it has seen the fence. No test covers it.
 
 The saved stream is the CPU engine's, so a stream saved with the option on
 loads with it off and the reverse; loading one saved with it on is untested.
