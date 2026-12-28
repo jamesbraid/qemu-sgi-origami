@@ -1426,6 +1426,8 @@ struct Device {
     ram: Option<Ram>,
     /// Fail the wait for the draws.
     lose: bool,
+    /// Fail the resolve.
+    torn: bool,
 }
 
 /// A device that draws each point as the white 3 by 3 pixels about (4, 4) of a 64 wide buffer.
@@ -1494,6 +1496,9 @@ impl Backend for Drawn {
         sink: &mut dyn FnMut(u64, &[u8]),
     ) -> Result<(), Failure> {
         let mut d = self.0.lock().unwrap();
+        if d.torn {
+            return Err(Failure::Device("torn".into()));
+        }
         for at in std::mem::take(&mut d.written) {
             assert!((off..end).contains(&(at as u64)));
             sink(at as u64, &d.board[at..][..4]);
@@ -1592,6 +1597,20 @@ fn a_failed_batch_posts_no_fence() {
     assert!(b.eng.fault().unwrap().contains("planted"));
     assert_eq!(b.ram.get(SCRATCH_WB), 0);
     assert_eq!(b.eng.advance(0).irq_levels, 0, "a software interrupt");
+}
+
+#[test]
+fn a_reset_keeps_the_fault_of_a_failed_resolve() {
+    for quiesce_first in [false, true] {
+        let (mut b, dev) = drawn();
+        dev.0.lock().unwrap().torn = true;
+        if quiesce_first {
+            assert!(b.eng.quiesce(u64::MAX).is_err());
+        }
+        b.eng.reset().unwrap();
+        let fault = b.eng.fault().unwrap_or_default();
+        assert!(fault.contains("torn"), "{quiesce_first}: {fault:?}");
+    }
 }
 
 #[test]

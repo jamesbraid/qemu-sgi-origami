@@ -76,6 +76,8 @@ pub struct R300Engine<M: HostMem> {
     /// Stop a run when `owned` grows, so the shell can trap it before the stream goes on.
     yield_owned: bool,
     owned_grew: bool,
+    /// The back end failed to bring home what it drew, so board memory is short of it.
+    torn: bool,
     /// Bumped by a load, a reset or a CPU write of lent memory: the picture may have changed.
     epoch: u64,
     /// The info word of each surface whose unmodelled parts have been noted.
@@ -136,6 +138,7 @@ impl<M: HostMem> R300Engine<M> {
             owned: None,
             yield_owned: false,
             owned_grew: false,
+            torn: false,
             epoch: 0,
             noted: [0; regs::SURFACES as usize],
         }
@@ -220,6 +223,7 @@ impl<M: HostMem> R300Engine<M> {
     /// Bring everything drawn into board memory; false if the back end failed.
     fn resolve(&mut self) -> bool {
         if !self.sync() {
+            self.torn = true;
             return false;
         }
         let Some((lo, hi)) = self.owned.take() else {
@@ -229,7 +233,9 @@ impl<M: HostMem> R300Engine<M> {
         let done = self
             .backend
             .resolve(lo, hi, &mut |off, data| vram.resolved(off, data));
-        self.check(done, "a resolve")
+        let done = self.check(done, "a resolve");
+        self.torn |= !done;
+        done
     }
 
     /// Wait for the draws the back end holds and take their counts, before anything that could
@@ -1311,7 +1317,14 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
         if self.cp.fault().is_none() {
             self.resolve();
         }
+        // A reset clears a fault, but not the loss of drawn pixels.
+        let lost = std::mem::take(&mut self.torn)
+            .then(|| self.cp.fault())
+            .flatten();
         self.cp.reset();
+        if let Some(why) = lost {
+            self.fail(&why);
+        }
         self.cp.set_ops_cap(1);
         self.job = None;
         (self.arrays, self.indexed, self.clip_2d) = (Vec::new(), None, [0, 0x1fff_1fff]);
