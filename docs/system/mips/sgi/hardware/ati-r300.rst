@@ -2276,10 +2276,9 @@ on the sets that the comparisons with the CPU engine run, all in
 - ``acceptance.rs``, the acceptance scenes, each drawn as the CPU engine draws
   it or faulting:
   ``every_scene_is_drawn_as_the_cpu_engine_draws_it_or_faults``.
-- ``gpu_parity.rs``, the soft-float and translated shader code:
-  ``soft_float_ops_match_on_gpu``,
-  ``fp32_floor_of_a_small_positive_is_plus_zero``,
-  ``fragment_programs_match_on_gpu`` and ``vertex_programs_match_on_gpu``.
+- ``gpu_parity.rs``, the soft-float:
+  ``soft_float_ops_match_on_gpu`` and
+  ``fp32_floor_of_a_small_positive_is_plus_zero``.
 
 Most compare one stage. ``points.rs`` and ``draws.rs`` run whole draws through
 the engine, and the qtest ``ati-r300/gpu-drawn-reads`` runs a point draw.

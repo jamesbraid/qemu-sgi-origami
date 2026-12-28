@@ -8,7 +8,7 @@ use ati_r300::acceptance::{
 };
 use ati_r300::backend::{Backend, Cpu, RopCounters};
 use ati_r300::blend::Blend;
-use ati_r300::gpu::{PointQuad, Resident, RopState, WgpuBackend};
+use ati_r300::gpu::{PointQuad, Resident, RopState, WgpuBackend, PROGRAMS};
 use ati_r300::mc::Surfaces;
 use ati_r300::packet::op::LOAD_VBPNTR;
 use ati_r300::pipeline::{Config, Depth, Stencil, StencilFace, ZFunc};
@@ -17,7 +17,6 @@ use ati_r300::rop;
 use ati_r300::scanout::Head;
 use ati_r300::shader::fragment::{FragmentProgram, FragmentState, CONSTS, TEMPS};
 use ati_r300::shader::vertex::VertexProgram;
-use ati_r300::shader::wgsl::KernelCache;
 use ati_r300::state::{Chip, State};
 use ati_r300::tiling::{Layout, Micro};
 use ati_r300::vram::Vram;
@@ -458,12 +457,12 @@ fn a_resident_engine_sets_points_up_as_the_cpu_engine_does() {
 fn a_resident_back_end_bounds_the_expanded_vertex_programs() {
     for ctx in contexts() {
         let mut be = WgpuBackend::resident(ctx, 1 << 20).unwrap();
-        for i in 0..KernelCache::CAPACITY as u32 + 8 {
+        for i in 0..PROGRAMS as u32 + 8 {
             // A distinct output register and write mask, so each program differs.
             let zero = vsrc(2, 0, [4, 4, 4, 4]);
             let inst = vinst(V_ADD, false, 2, i % 8, 1 + i / 8, [zero; 3]);
             be.expand_vertex(&VertexProgram::decode(&[inst]).unwrap());
-            assert!(be.programs_held() <= KernelCache::CAPACITY);
+            assert!(be.programs_held() <= PROGRAMS);
         }
         assert_eq!(be.programs_held(), 8);
     }

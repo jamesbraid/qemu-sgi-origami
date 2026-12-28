@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Run a translated kernel on every Vulkan adapter the process can see (set
+//! Run a test kernel on every Vulkan adapter the process can see (set
 //! VK_DRIVER_FILES to add lavapipe next to a hardware driver).
 //!
 //! ATI_R300_ADAPTER=substring keeps adapters whose name contains it;

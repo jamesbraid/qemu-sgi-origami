@@ -1838,7 +1838,6 @@ rust/ati-r300/src/shader/fragment.rs
 rust/ati-r300/src/shader/vertex.rs
 rust/ati-r300/gpu-parity/Cargo.toml
 rust/ati-r300/gpu-parity/tests/gpu_parity.rs
-rust/ati-r300/src/shader/wgsl.rs
 rust/ati-r300/src/shader/wgsl_lib.rs
 rust/ati-r300/src/snap.rs
 rust/ati-r300/src/backend.rs

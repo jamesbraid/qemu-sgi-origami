@@ -195,10 +195,6 @@ pub struct FragmentProgram {
     pub levels: Vec<Level>,
     /// Whether an instruction names a temporary above 31, which the GPU kernels do not hold.
     pub high_temps: bool,
-    /// The executed words, level by level: what the translation depends on.
-    pub key: Vec<u32>,
-    /// FNV-1a of `key`; the translation cache is keyed on it.
-    pub hash: u64,
 }
 
 fn decode_rgb(addr: u32, inst: u32, index: usize, x: u32) -> Result<RgbInst, DecodeError> {
@@ -323,20 +319,6 @@ fn decode_tex(word: u32, index: usize, extended: bool) -> Result<TexInst, Decode
     })
 }
 
-const FNV_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x100_0000_01b3;
-
-pub(crate) fn fnv_words(words: &[u32]) -> u64 {
-    let mut h = FNV_BASIS;
-    for w in words {
-        for i in 0..4 {
-            h ^= ((w >> (8 * i)) & 0xff) as u64;
-            h = h.wrapping_mul(FNV_PRIME);
-        }
-    }
-    h
-}
-
 /// The `US_CODE_EXT` group of slot `l` in an `nlevel + 1` node program, as Mesa pairs them
 /// (an *approximation*: the chip's pairing is *unknown*). The one place to change it.
 fn ext_group(l: usize, nlevel: usize) -> usize {
@@ -365,10 +347,6 @@ impl FragmentProgram {
         };
         let alu_off = (r.code_offset & 63) as usize | ((ext & 7) as usize) << 6;
         let tex_off = ((r.code_offset >> 13) & 31) as usize | tex_hi(r.code_offset, 24) << 5;
-        let mut key = vec![r.config & 15];
-        if r.extended && (ext != 0 || r.code_offset >> 24 != 0) {
-            key.extend([0xB2B2_0000 | ext & 0xffff, ext >> 16, r.code_offset >> 24]);
-        }
         let mut levels = Vec::new();
         let mut high_temps = false;
         for (n, l) in ((3 - nlevel as usize)..4).enumerate() {
@@ -382,13 +360,11 @@ impl FragmentProgram {
                 return err("ALU segment past the code store", l, ca);
             }
             let mut level = Level::default();
-            key.push(0xA1A1_0000 | l as u32);
             if n > 0 || first_tex {
                 if tex_start + tex_n > tex_max {
                     return err("texture segment past the code store", l, ca);
                 }
                 for (i, &w) in r.tex_inst.iter().enumerate().skip(tex_start).take(tex_n) {
-                    key.push(w & if r.extended { 0x1f_ffff } else { 0x7_ffff });
                     let t = decode_tex(w, i, r.extended)?;
                     high_temps |= t.src > 31 || t.dst > 31;
                     level.tex.push(t);
@@ -403,15 +379,11 @@ impl FragmentProgram {
                 ];
                 // Bit 31 of the colour word only asks for a NOP slot.
                 let masked = [words[0], words[1], words[2] & 0x7fff_ffff, words[3]];
-                key.extend_from_slice(&masked);
                 let x = if r.extended && r.r390 {
                     r.alu_ext_addr[i]
                 } else {
                     0
                 };
-                if x != 0 {
-                    key.push(0xE0E0_0000 | x);
-                }
                 let (rgb, alpha) = (
                     decode_rgb(words[0], words[2], i, x & 15)?,
                     decode_alpha(words[1], words[3], i, x >> 4 & 15)?,
@@ -427,13 +399,7 @@ impl FragmentProgram {
             }
             levels.push(level);
         }
-        let hash = fnv_words(&key);
-        Ok(FragmentProgram {
-            levels,
-            high_temps,
-            key,
-            hash,
-        })
+        Ok(FragmentProgram { levels, high_temps })
     }
 }
 
@@ -1199,18 +1165,5 @@ mod tests {
         r.config = 0;
         r.code_addr[3] = 63 << 6 | 1;
         assert!(FragmentProgram::decode(&r).is_err());
-    }
-
-    #[test]
-    fn hash_follows_the_program() {
-        let mut r = FragmentRegs::default();
-        let h0 = FragmentProgram::decode(&r).unwrap().hash;
-        assert_eq!(FragmentProgram::decode(&r).unwrap().hash, h0);
-        // Words outside the executed segment do not matter; the NOP bit does not.
-        r.alu_rgb_inst[5] = 1;
-        r.alu_rgb_inst[0] = 1 << 31;
-        assert_eq!(FragmentProgram::decode(&r).unwrap().hash, h0);
-        r.alu_rgb_inst[0] = 1;
-        assert_ne!(FragmentProgram::decode(&r).unwrap().hash, h0);
     }
 }

@@ -168,9 +168,8 @@ pub struct Inst {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VertexProgram {
     pub insts: Vec<Inst>,
-    /// The program's words, and FNV-1a of them; the translation cache key.
+    /// The program's words: what expansions are cached by.
     pub key: Vec<u32>,
-    pub hash: u64,
 }
 
 fn decode_vec_op(code: u32, index: usize) -> Result<VecOp, DecodeError> {
@@ -370,8 +369,7 @@ impl VertexProgram {
             key.extend_from_slice(w);
             insts.push(decode_inst(*w, i)?);
         }
-        let hash = super::fragment::fnv_words(&key);
-        Ok(VertexProgram { insts, key, hash })
+        Ok(VertexProgram { insts, key })
     }
 }
 
@@ -1022,13 +1020,5 @@ mod tests {
             reserved([dst(3, false, 3, 0, 2), x7, z, z]),
             "reserved swizzle select"
         );
-    }
-
-    #[test]
-    fn hash_follows_the_program() {
-        let a = src(2, 0, XYZW, 0);
-        let p = |op| VertexProgram::decode(&[vec1(op, [a, a, a])]).unwrap().hash;
-        assert_eq!(p(3), p(3));
-        assert_ne!(p(3), p(2));
     }
 }
