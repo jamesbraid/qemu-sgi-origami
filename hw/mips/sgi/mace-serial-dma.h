@@ -23,6 +23,7 @@ typedef struct MACESerialChannel {
     bool staged;
     bool fault;
     bool event;
+    /* TX: a delay command. RX: the current character's time on the wire. */
     int64_t delay_remaining;
     int64_t delay_deadline;
     bool delaying;
@@ -41,7 +42,12 @@ struct MACESerialDMA {
     bool servicing;
     bool loading;
     bool modem_pause[2];
+    /* The TI UART's clock prescaler per port, in half steps. */
+    uint8_t prescale[2];
 };
+
+/* 12: its 22.1184 MHz input becomes the 1.8432 MHz the UART core assumes. */
+#define MACE_SERIAL_PRESCALE_DEFAULT 24
 
 void mace_serial_dma_init(MACESerialDMA *s, SerialState *uart,
                           AddressSpace *as, uint32_t *ring_base,

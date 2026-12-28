@@ -1286,6 +1286,8 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
             if (assert_reset) {
                 serial_reset_device(&s->uart[0]);
                 serial_reset_device(&s->uart[1]);
+                s->serial_dma.prescale[0] = s->serial_dma.prescale[1] =
+                    MACE_SERIAL_PRESCALE_DEFAULT;
                 mace_parallel_isa_reset(&s->parallel);
             }
             serial_set_rx_discard(&s->uart[0], s->ring_base & 1);
@@ -1350,8 +1352,11 @@ static void mace_uart_write(void *opaque, hwaddr offset, uint64_t value,
         return;
     }
     if (reg == 7 && (s->uart[port->index].lcr & 0x80)) {
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-mace: TI UART IR/clock register is unsupported\n");
+        s->serial_dma.prescale[port->index] = value & 0x3f;
+        if (value & 0xc0) {
+            qemu_log_mask(LOG_UNIMP,
+                          "sgi-mace: TI UART infrared select is unsupported\n");
+        }
         return;
     }
     serial_io_ops.write(&s->uart[port->index], reg, value, 1);
