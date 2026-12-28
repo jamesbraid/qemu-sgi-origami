@@ -3191,6 +3191,8 @@ PCIDevice *sgi_pic_add_io9(SGIPICState *pic, MemoryRegion *tod,
     isp = pci_new(PCI_DEVFN(scsi, 0), TYPE_QLOGIC_ISP12160);
     /* The EFI driver stores bit 3 and requires it to read back. */
     qdev_prop_set_bit(DEVICE(isp), "cfg1-sxp-select", true);
+    /* The EFI driver sets initiator ID 0, so no disk can take it. */
+    qdev_prop_set_int32(DEVICE(isp), "initiator-id", 0);
     if (!pci_realize_and_unref(isp, bus, errp)) {
         return NULL;
     }

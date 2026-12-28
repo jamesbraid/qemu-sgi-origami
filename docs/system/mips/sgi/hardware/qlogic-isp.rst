@@ -442,6 +442,15 @@ is that the same offset holds different values under different selections.
   part is not known, so it only stores and selects no bank. The model logs a
   note when the bit is stored. The property is not part of the migration
   stream, so both ends of a migration must set it alike.
+- With the ``initiator-id`` property (default -1, none) set to an id, that id
+  is the adapter's own on every channel: plugging a disk at it is refused, and
+  a disk with no ``scsi-id`` takes the lowest free id of 0 to 15 other than it.
+  The Altix 350's riser and IO9 set it to 0, which the EFI driver sends in the
+  set-initiator-ID mailbox command (*software expectation*, see the Altix 350
+  page, :ref:`altix350`; that the chip accepts 0 is *inferred*). The mailbox
+  command is accepted and ignored: the id is fixed at realize and does not
+  follow a driver that sets another (*approximation*). The property is not
+  part of the migration stream.
 - Every microcode download command (opcode ``0x0001``, ``0x0009`` or the
   word-at-a-time ``0x0004`` the EFI driver uses) logs a note, whatever the
   property says, that the firmware is not executed: the download is accepted

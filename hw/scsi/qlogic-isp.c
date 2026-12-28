@@ -447,6 +447,7 @@ struct QLogicISPState {
 
     uint16_t bus_cfg1;
     bool cfg1_sxp_select;   /* bit 3 stores, as the EFI driver expects */
+    int32_t initiator_id;   /* target no device may take, or -1 for none */
     bool download_noted;    /* the not-executed note was logged since reset */
     uint16_t bus_ctrl;
     uint16_t bus_status;
@@ -2018,9 +2019,42 @@ static void qlogic_isp_channel_pre_plug(const HotplugHandler *hotplug_dev,
 {
     SCSIBus *bus = SCSI_BUS(qdev_get_parent_bus(dev));
     QLogicISPChannel *chan = container_of(bus, QLogicISPChannel, bus);
+    QLogicISPState *s = QLOGIC_ISP(hotplug_dev);
     SCSIDevice *sdev = SCSI_DEVICE(dev);
 
     sdev->channel = chan->index;
+
+    if (sdev->id != -1 && sdev->id == s->initiator_id) {
+        error_setg(errp, "target %d is the adapter's initiator ID", sdev->id);
+        return;
+    }
+
+    /* The bus would pick the lowest free id, which may be the adapter's. */
+    if (sdev->id == -1 && s->initiator_id >= 0) {
+        int lun = sdev->lun == -1 ? 0 : sdev->lun;
+        int id;
+
+        for (id = 0; id <= ISP_MAX_TARGET_ID; id++) {
+            BusChild *kid;
+            bool used = id == s->initiator_id;
+
+            QTAILQ_FOREACH(kid, &bus->qbus.children, sibling) {
+                SCSIDevice *other = SCSI_DEVICE(kid->child);
+
+                used |= other != sdev && other->channel == sdev->channel &&
+                        other->id == id && other->lun == lun;
+            }
+            if (!used) {
+                break;
+            }
+        }
+        if (id > ISP_MAX_TARGET_ID) {
+            error_setg(errp, "no free target");
+            return;
+        }
+        sdev->id = id;
+        sdev->lun = lun;
+    }
 
     /*
      * The bus checked the address before the stamp moved the channel under
@@ -3538,6 +3572,7 @@ static const VMStateDescription vmstate_qlogic_isp = {
 static const Property qlogic_isp_properties[] = {
     DEFINE_PROP_BOOL("cfg1-sxp-select", QLogicISPState, cfg1_sxp_select,
                      false),
+    DEFINE_PROP_INT32("initiator-id", QLogicISPState, initiator_id, -1),
 };
 
 static void qlogic_isp_class_init(ObjectClass *oc, const void *data)
