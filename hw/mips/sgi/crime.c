@@ -951,8 +951,7 @@ void sgi_crime_mace_dma_result(MemTxResult result, uint8_t mace_id)
     }
 }
 
-/* A monitor or debugger read must leave no error for the guest to find. */
-static bool crime_guest_access(MemTxAttrs attrs)
+bool sgi_crime_guest_access(MemTxAttrs attrs)
 {
     if (attrs.debug) {
         return false;
@@ -969,7 +968,7 @@ static bool crime_guest_access(MemTxAttrs attrs)
 static MemTxResult crime_invalid_ram_access(SGICrimeState *s, hwaddr address,
                                             bool write, MemTxAttrs attrs)
 {
-    s->miss_recorded = crime_guest_access(attrs);
+    s->miss_recorded = sgi_crime_guest_access(attrs);
     if (s->miss_recorded) {
         sgi_crime_memory_address_error(s, address, CRIME_ERROR_CPU |
             (write ? CRIME_ERROR_WRITE : CRIME_ERROR_READ));
@@ -1017,7 +1016,7 @@ static MemTxResult crime_unclaimed_access(CrimeUnclaimed *u, hwaddr offset,
     hwaddr address = u->base + offset;
 
     /* A CPU error: a device master has its own error path. */
-    if (crime_guest_access(attrs) && (current_cpu || qtest_driver())) {
+    if (sgi_crime_guest_access(attrs) && (current_cpu || qtest_driver())) {
         s->cpu_error_status |= CRIME_CPU_ERROR_ADDRESS;
         s->cpu_error_address = extract64(address, 2, 32);
         crime_update_hardware(s);

@@ -439,7 +439,7 @@ static void test_migration(void)
 static void test_debug_read(void)
 {
     Video t = video_start("");
-    g_autofree char *seen = NULL;
+    g_autofree char *seen = NULL, *physical = NULL;
 
     output_raster(&t);
     wr(&t, VOUT + CONFIG, OUT_YUV8);
@@ -451,6 +451,9 @@ static void test_debug_read(void)
     seen = qtest_hmp(t.qts, "x /1gx 0x%" PRIx64,
                      (uint64_t)(0xffffffffa0000000ULL + VIN1 + STATUS));
     g_assert_nonnull(strstr(seen, ": 0x"));
+    physical = qtest_hmp(t.qts, "xp /1gx 0x%" PRIx64,
+                         (uint64_t)(VIN1 + STATUS));
+    g_assert_nonnull(strstr(physical, ": 0x"));
     g_assert_true(qtest_get_irq(t.qts, 0));
     g_assert_cmphex(rd(&t, VIN1 + STATUS) & CAUSE_VSYNC, ==, CAUSE_VSYNC);
     video_stop(&t);

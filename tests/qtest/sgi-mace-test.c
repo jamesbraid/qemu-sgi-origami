@@ -1137,6 +1137,46 @@ static void parallel_drain(QTestState *s, int fd, void *got, size_t len)
     }
 }
 
+static void audio_codec_write(QTestState *s, unsigned reg, uint16_t value)
+{
+    qtest_writeq(s, MACE_BASE + 0x300008, reg << 17 | value);
+    qtest_clock_step(s, 80000);
+}
+
+/* A debugger read of an audio register does not run the codec. */
+static void test_audio_timestamp_debug_read(void)
+{
+    QTestState *s = mace_start_parallel_full(NULL, false, "");
+    uint64_t pair = MACE_BASE + 0x340028;
+    uint64_t before, seen;
+    g_autofree char *reply = NULL, *control = NULL;
+    const char *value;
+
+    qtest_clock_step(s, 100);
+    qtest_writeq(s, MACE_BASE + 0x300000, 0);
+    qtest_clock_step(s, 400000);
+    audio_codec_write(s, 28, 0x4400);
+    qtest_clock_step(s, 474000000);
+    audio_codec_write(s, 26, 0x555);
+    audio_codec_write(s, 27, 0x303);
+    qtest_writeq(s, MACE_BASE + 0x300040, 0);   /* output 1 out of reset */
+    qtest_clock_step(s, 1000000);
+    before = qtest_readq(s, pair);
+    g_assert_cmpuint(before >> 32, >, 0);
+    /* Short of the idle tick, so only an access catches the codec up. */
+    qtest_clock_step(s, 10000000);
+    control = qtest_hmp(s, "xp /1gx 0x%" PRIx64,
+                        (uint64_t)(MACE_BASE + 0x300000));
+    g_assert_nonnull(strstr(control, ": 0x"));
+    reply = qtest_hmp(s, "xp /1gx 0x%" PRIx64, pair);
+    value = strstr(reply, ": 0x");
+    g_assert_nonnull(value);
+    seen = g_ascii_strtoull(value + 2, NULL, 16);
+    g_assert_cmphex(seen, ==, before);
+    g_assert_cmpuint(qtest_readq(s, pair) >> 32, >, before >> 32);
+    qtest_quit(s);
+}
+
 /* A debugger's reads leave the done bits unseen and the FIFO as it was. */
 static void test_parallel_debug_read(void)
 {
@@ -1144,6 +1184,7 @@ static void test_parallel_debug_read(void)
     QTestState *s = mace_start_parallel(&fd);
     g_autofree char *status = NULL;
     g_autofree char *fifo = NULL;
+    g_autofree char *physical = NULL;
 
     qtest_memwrite(s, RAM_FULL + 0x1000, "hello", 5);
     qtest_writeq(s, PAR_CONTROL, 0);
@@ -1164,6 +1205,8 @@ static void test_parallel_debug_read(void)
     qtest_writeb(s, PAR_FIFO, 'Z');
     fifo = qtest_hmp(s, "x /1bx 0x%" PRIx64, (uint64_t)(KSEG1 + PAR_FIFO));
     g_assert_nonnull(strstr(fifo, ": 0x00"));
+    physical = qtest_hmp(s, "xp /1bx 0x%" PRIx64, (uint64_t)PAR_FIFO);
+    g_assert_nonnull(strstr(physical, ": 0x00"));
     g_assert_cmphex(qtest_readb(s, PAR_FIFO), ==, 'Z');
     close(fd);
     qtest_quit(s);
@@ -2463,6 +2506,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace/parallel-unused-context",
                    test_parallel_unused_context);
     qtest_add_func("/sgi/mace/parallel-debug-read", test_parallel_debug_read);
+    qtest_add_func("/sgi/mace/audio-timestamp-debug-read",
+                   test_audio_timestamp_debug_read);
     qtest_add_func("/sgi/mace/parallel-overrun", test_parallel_overrun);
     qtest_add_func("/sgi/mace/parallel-bad-stream", test_parallel_bad_stream);
     qtest_add_func("/sgi/mace/parallel-status-write",

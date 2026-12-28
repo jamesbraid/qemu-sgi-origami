@@ -425,6 +425,43 @@ static void test_rx_packet(void)
     fixture_stop(&t);
 }
 
+/* A debugger read of the UART takes no byte and clears nothing. */
+static void test_uart_debug_read(void)
+{
+    static const unsigned regs[] = { 0, 2, 5, 6 };
+
+    if (!qtest_has_machine("o2")) {
+        g_test_skip("O2 test machine is unavailable");
+        return;
+    }
+    SerialFixture t = fixture_start_config("", SERIAL_O2_LEGACY);
+    uint64_t uart = uart_address(0);
+
+    qtest_writeb(t.qts, uart + 0x100, 2);       /* transmit empty interrupt */
+    peer_set(&t, 0, "modem-status", 0xb1);
+    peer_set(&t, 0, "line-errors", 0x02);
+    peer_set(&t, 0, "receive", 0x5a);
+    qtest_writeb(t.qts, uart + 0x100, 2);
+    for (unsigned view = 0; view < 2; view++) {
+        for (unsigned i = 0; i < G_N_ELEMENTS(regs); i++) {
+            uint64_t address = uart + regs[i] * 0x100;
+            uint64_t seen = view ? 0xffffffffa0000000ULL + address : address;
+            g_autofree char *reply = qtest_hmp(t.qts, "%s /1bx 0x%" PRIx64,
+                                               view ? "x" : "xp", seen);
+
+            g_assert_nonnull(strstr(reply, ": 0x"));
+        }
+    }
+    /* Line status keeps data ready and overrun. */
+    g_assert_cmphex(qtest_readb(t.qts, uart + 0x500) & 0x03, ==, 0x03);
+    g_assert_cmphex(qtest_readb(t.qts, uart), ==, 0x5a);
+    g_assert_cmphex(qtest_readb(t.qts, uart + 0x600), ==, 0xb1);
+    /* The transmit empty interrupt is still the pending one. */
+    qtest_writeb(t.qts, uart + 0x100, 2);
+    g_assert_cmphex(qtest_readb(t.qts, uart + 0x200) & 0x0f, ==, 0x02);
+    fixture_stop(&t);
+}
+
 static void test_dma_faults(void)
 {
     SerialFixture t = fixture_start();
@@ -1733,6 +1770,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace-serial-dma/delay-freeze", test_delay_freeze);
     qtest_add_func("/sgi/mace-serial-dma/rx-packet", test_rx_packet);
     qtest_add_func("/sgi/mace-serial-dma/dma-faults", test_dma_faults);
+    qtest_add_func("/sgi/mace-serial-dma/uart-debug-read",
+                   test_uart_debug_read);
     qtest_add_func("/sgi/mace-serial-dma/rx-errors", test_rx_errors);
     qtest_add_func("/sgi/mace-serial-dma/modem-pause", test_modem_pause);
     qtest_add_func("/sgi/mace-serial-dma/rx-full-wrap", test_rx_full_wrap);

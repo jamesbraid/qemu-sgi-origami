@@ -1178,7 +1178,7 @@ static uint64_t mace_read(void *opaque, hwaddr offset, unsigned size,
     if (mace_audio_timer_access(offset, size)) {
         return mace_audio_timestamp_read(&s->audio,
                                          (offset - MACE_AUDIO_TIMER) / 8,
-                                         (offset & 4) != 0, size);
+                                         (offset & 4) != 0, size, debug);
     }
     if (mace_dp_ram_access(offset, size)) {
         return s->dp_ram[(offset - MACE_DP_RAM) / 8];
@@ -1222,7 +1222,7 @@ static MemTxResult mace_read_with_attrs(void *opaque, hwaddr offset,
                                         uint64_t *data, unsigned size,
                                         MemTxAttrs attrs)
 {
-    *data = mace_read(opaque, offset, size, attrs.debug);
+    *data = mace_read(opaque, offset, size, !sgi_crime_guest_access(attrs));
     return MEMTX_OK;
 }
 
@@ -1320,7 +1320,41 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
                   " size %u value 0x%" PRIx64 "\n", offset, size, value);
 }
 
-static uint64_t mace_uart_read(void *opaque, hwaddr offset, unsigned size)
+/* The register as it stands: nothing is taken, cleared or polled. */
+static uint8_t mace_uart_peek(const SerialState *u, unsigned reg)
+{
+    bool dlab = u->lcr & 0x80;
+
+    switch (reg) {
+    case 0:
+        if (dlab) {
+            return u->divider;
+        }
+        if (!(u->fcr & 0x01)) {
+            return u->rbr;
+        }
+        return fifo8_is_empty(&u->recv_fifo) ? 0 : fifo8_peek(&u->recv_fifo);
+    case 1:
+        return dlab ? u->divider >> 8 : u->ier;
+    case 2:
+        return u->iir;
+    case 3:
+        return u->lcr;
+    case 4:
+        return u->mcr;
+    case 5:
+        return u->lsr;
+    case 6:
+        /* Loopback wires the modem outputs to the inputs. */
+        return u->mcr & 0x10 ? (u->mcr & 0x0c) << 4 | (u->mcr & 0x02) << 3 |
+                               (u->mcr & 0x01) << 5 : u->msr;
+    default:
+        return u->scr;
+    }
+}
+
+static MemTxResult mace_uart_read(void *opaque, hwaddr offset, uint64_t *data,
+                                  unsigned size, MemTxAttrs attrs)
 {
     MACEUARTPort *port = opaque;
     SGIMACEState *s = port->mace;
@@ -1329,14 +1363,19 @@ static uint64_t mace_uart_read(void *opaque, hwaddr offset, unsigned size)
     if (s->ring_base & 1) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace: UART read while external reset is asserted\n");
-        return 0;
+        *data = 0;
+        return MEMTX_OK;
     }
     if (reg == 7 && (s->uart[port->index].lcr & 0x80)) {
         qemu_log_mask(LOG_UNIMP,
                       "sgi-mace: TI UART IR/clock register is unsupported\n");
-        return 0;
+        *data = 0;
+        return MEMTX_OK;
     }
-    return serial_io_ops.read(&s->uart[port->index], reg, 1);
+    *data = sgi_crime_guest_access(attrs) ?
+            serial_io_ops.read(&s->uart[port->index], reg, 1) :
+            mace_uart_peek(&s->uart[port->index], reg);
+    return MEMTX_OK;
 }
 
 static void mace_uart_write(void *opaque, hwaddr offset, uint64_t value,
@@ -1390,7 +1429,7 @@ static const MemoryRegionOps mace_serial_ops = {
 };
 
 static const MemoryRegionOps mace_uart_ops = {
-    .read = mace_uart_read,
+    .read_with_attrs = mace_uart_read,
     .write = mace_uart_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid.min_access_size = 1,

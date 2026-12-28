@@ -1822,12 +1822,16 @@ static bool audio_access_valid(hwaddr offset, unsigned size)
     return true;
 }
 
-uint64_t mace_audio_read(MACEAudio *s, hwaddr offset, unsigned size)
+uint64_t mace_audio_read(MACEAudio *s, hwaddr offset, unsigned size,
+                         bool debug)
 {
     uint32_t value = 0;
     unsigned reg = (offset & 0x78) / 8;
 
-    mace_audio_sync(s);
+    /* A debugger sees the stored state: the codec does not run. */
+    if (!debug) {
+        mace_audio_sync(s);
+    }
     if (!audio_access_valid(offset, size)) {
         return 0;
     }
@@ -1956,9 +1960,12 @@ void mace_audio_write(MACEAudio *s, hwaddr offset, uint64_t value,
     audio_schedule(s);
 }
 
-static uint64_t audio_mmio_read(void *opaque, hwaddr offset, unsigned size)
+static MemTxResult audio_mmio_read(void *opaque, hwaddr offset, uint64_t *data,
+                                   unsigned size, MemTxAttrs attrs)
 {
-    return mace_audio_read(opaque, offset, size);
+    *data = mace_audio_read(opaque, offset, size,
+                            !sgi_crime_guest_access(attrs));
+    return MEMTX_OK;
 }
 
 static void audio_mmio_write(void *opaque, hwaddr offset, uint64_t value,
@@ -1968,7 +1975,7 @@ static void audio_mmio_write(void *opaque, hwaddr offset, uint64_t value,
 }
 
 const MemoryRegionOps mace_audio_ops = {
-    .read = audio_mmio_read,
+    .read_with_attrs = audio_mmio_read,
     .write = audio_mmio_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid.min_access_size = 1,
@@ -1980,11 +1987,14 @@ const MemoryRegionOps mace_audio_ops = {
 };
 
 uint64_t mace_audio_timestamp_read(MACEAudio *s, unsigned channel,
-                                   unsigned half, unsigned size)
+                                   unsigned half, unsigned size, bool debug)
 {
     MACEAudioChannel *c = &s->channel[channel];
 
-    mace_audio_sync(s);
+    /* A debugger sees the stored pair: the codec does not run. */
+    if (!debug) {
+        mace_audio_sync(s);
+    }
     /* MSC in the high word, UST in the low, as the drivers read them. */
     if (size == 8) {
         return ((uint64_t)c->msc << 32) | c->ust;

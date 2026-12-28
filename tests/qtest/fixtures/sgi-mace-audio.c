@@ -103,7 +103,7 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
     }
     if (offset >= 0x400 && offset < 0x418) {
         return mace_audio_timestamp_read(a, (offset - 0x400) / 8,
-                                         (offset & 4) != 0, size);
+                                         (offset & 4) != 0, size, false);
     }
     switch (offset) {
     case 0x100:
