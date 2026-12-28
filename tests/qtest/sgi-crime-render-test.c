@@ -13528,6 +13528,41 @@ static void sz_initialize(QTestState *s, const Shape *c, uint32_t value)
     tile_words_rw(s, 2, c->x, c->y, c->width, c->height, 4, values, true);
 }
 
+/* Address space the child may add during a start; 0 sets no limit. */
+#ifdef CONFIG_LINUX
+static uint64_t start_headroom;
+#endif
+
+/* Limit only the start: snapshots and long replies allocate as well. */
+static MemTxResult start_write(QTestState *s, uint64_t address,
+                               uint64_t value, unsigned width)
+{
+#ifdef CONFIG_LINUX
+    if (start_headroom) {
+        g_autofree char *path =
+            g_strdup_printf("/proc/%ld/statm", (long)qtest_pid(s));
+        g_autofree char *stat = NULL;
+        struct rlimit before, limited;
+        unsigned long long pages;
+        MemTxResult result;
+
+        g_assert_true(g_file_get_contents(path, &stat, NULL, NULL));
+        g_assert_cmpint(sscanf(stat, "%llu", &pages), ==, 1);
+        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, NULL, &before), ==, 0);
+        limited = before;
+        limited.rlim_cur = pages * (uint64_t)qemu_real_host_page_size() +
+                           start_headroom;
+        g_assert_cmpuint(limited.rlim_cur, <=, before.rlim_max);
+        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &limited, NULL),
+                        ==, 0);
+        result = memtx_write(s, address, value, width);
+        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &before, NULL), ==, 0);
+        return result;
+    }
+#endif
+    return memtx_write(s, address, value, width);
+}
+
 static void sz_atomic_check(QTestState *s, const Shape *c, const char *path,
                               uint64_t address, uint64_t value,
                               unsigned width, bool stops)
@@ -13552,7 +13587,7 @@ static void sz_atomic_check(QTestState *s, const Shape *c, const char *path,
     }
     g_autofree char *running = run_status(s);
 
-    g_assert_cmpint(memtx_write(s, address, value, width), ==,
+    g_assert_cmpint(start_write(s, address, value, width), ==,
                     stops ? MEMTX_ERROR : MEMTX_OK);
     g_autofree char *now = run_status(s);
 
@@ -19221,7 +19256,7 @@ static void gl_transfer_stop(QTestState *s, const char *path,
         gl_transfer_ram(s, old);
     }
     start_before_failure(s);
-    g_assert_cmpint(memtx_write(s, address, value, width), ==, MEMTX_ERROR);
+    g_assert_cmpint(start_write(s, address, value, width), ==, MEMTX_ERROR);
     g_autofree char *now = run_status(s);
 
     g_assert_cmpstr(now, ==, "internal-error");
@@ -19779,30 +19814,17 @@ static void test_gl_transfer_allocation(void)
         QTestState *s = start_profile_ram("legacy-software", false,
                                           true, false, args);
         GLTransferCase t = gl_transfer_case();
-        g_autofree char *stat_path =
-            g_strdup_printf("/proc/%ld/statm", (long)qtest_pid(s));
-        g_autofree char *stat = NULL, *errors = NULL;
-        struct rlimit before, limited;
-        unsigned long long pages;
+        g_autofree char *errors = NULL;
 
-        /* Limit this disposable child and restore its original allowance. */
         qtest_irq_intercept_out_named(s, "/machine/peripheral/crime", "cpu-ip");
         triangle_irq_baseline(s);
         t.source_mode = 0x628;
         t.width = t.height = 2048;
         t.x = t.y = t.sx = t.sy = 0;
         gl_transfer_stage(s, &t);
-        g_assert_true(g_file_get_contents(stat_path, &stat, NULL, NULL));
-        g_assert_cmpint(sscanf(stat, "%llu", &pages), ==, 1);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, NULL, &before), ==, 0);
-        limited = before;
-        limited.rlim_cur = pages * (uint64_t)qemu_real_host_page_size() +
-                           headroom[n];
-        g_assert_cmpuint(limited.rlim_cur, <=, before.rlim_max);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &limited, NULL),
-                        ==, 0);
+        start_headroom = headroom[n];
         gl_transfer_stop(s, path, DE + 0x8d0, 0x12345678, 4, true);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &before, NULL), ==, 0);
+        start_headroom = 0;
         qtest_quit(s);
         g_assert_true(g_file_get_contents(log, &errors, NULL, NULL));
         crime_assert_log(strstr(errors, "GL transfer plan allocation failed"));
@@ -20601,25 +20623,15 @@ static void test_gl_rectangle_allocation(void)
     QTestState *s = start_profile_ram("legacy-software", false, true, false,
                                       args);
     Shape c = gl_rectangle_prepare(s, 0x227, 0);
-    g_autofree char *stat_path =
-        g_strdup_printf("/proc/%ld/statm", (long)qtest_pid(s));
-    g_autofree char *stat = NULL, *errors = NULL;
-    struct rlimit before, limited;
-    unsigned long long pages;
+    g_autofree char *errors = NULL;
 
     sz_initialize(s, &c, 0x53000011);
     sz_rectangle(s, 2, 0, 0, 2047, 2047);
     qtest_writel(s, DE + 0x18, 0x411578);
     qtest_writel(s, DE + 0x1a8, 0x45);
-    g_assert_true(g_file_get_contents(stat_path, &stat, NULL, NULL));
-    g_assert_cmpint(sscanf(stat, "%llu", &pages), ==, 1);
-    g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, NULL, &before), ==, 0);
-    limited = before;
-    limited.rlim_cur = pages * (uint64_t)qemu_real_host_page_size() + 16 * MiB;
-    g_assert_cmpuint(limited.rlim_cur, <=, before.rlim_max);
-    g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &limited, NULL), ==, 0);
+    start_headroom = 16 * MiB;
     sz_atomic_stop(s, &c, path, DE + 0x8d0, 0xf13579bd, 4);
-    g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &before, NULL), ==, 0);
+    start_headroom = 0;
     qtest_quit(s);
     g_assert_true(g_file_get_contents(log, &errors, NULL, NULL));
     crime_assert_log(strstr(errors, "primitive allocation failed"));
@@ -22937,11 +22949,7 @@ static void test_gl_line_composed_allocation(void)
                                           true, false, args);
         Shape c = gl_line_prepare(s, false);
         SZCase v = sz_case();
-        g_autofree char *stat_path = g_strdup_printf("/proc/%ld/statm",
-                                                     (long)qtest_pid(s));
-        g_autofree char *stat = NULL, *errors = NULL;
-        struct rlimit before, limited;
-        unsigned long long pages;
+        g_autofree char *errors = NULL;
 
         sz_initialize(s, &c, v.old);
         v.draw |= 0x180000;
@@ -22950,17 +22958,9 @@ static void test_gl_line_composed_allocation(void)
         qtest_writel(s, DE + 0x60, 0x0100ffff);
         qtest_writeq(s, DE + 0xc0, UINT64_C(0x02040102) << 32 | UINT32_MAX);
         qtest_writeq(s, DE + 0x48, bounds(0, 0, 4, 4));
-        g_assert_true(g_file_get_contents(stat_path, &stat, NULL, NULL));
-        g_assert_cmpint(sscanf(stat, "%llu", &pages), ==, 1);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, NULL, &before), ==, 0);
-        limited = before;
-        limited.rlim_cur = pages * (uint64_t)qemu_real_host_page_size() +
-                           headroom[n];
-        g_assert_cmpuint(limited.rlim_cur, <=, before.rlim_max);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &limited, NULL),
-                        ==, 0);
+        start_headroom = headroom[n];
         sz_atomic_stop(s, &c, path, DE + 0x8d0, 0xf13579bd, 4);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &before, NULL), ==, 0);
+        start_headroom = 0;
         qtest_quit(s);
         g_assert_true(g_file_get_contents(log, &errors, NULL, NULL));
         g_test_message("allocation %u diagnostic: %s", n, errors);
@@ -25406,11 +25406,7 @@ static void test_gl_transfer_coordinate_allocation(gconstpointer selection)
         QTestState *s = start_profile_ram("legacy-software", false,
                                           true, false, args);
         GLTransferCase t = gl_transfer_case();
-        g_autofree char *stat_path =
-            g_strdup_printf("/proc/%ld/statm", (long)qtest_pid(s));
-        g_autofree char *stat = NULL, *errors = NULL;
-        struct rlimit before, limited;
-        unsigned long long pages;
+        g_autofree char *errors = NULL;
         uint64_t value;
 
         qtest_irq_intercept_out_named(s, "/machine/peripheral/crime", "cpu-ip");
@@ -25422,18 +25418,10 @@ static void test_gl_transfer_coordinate_allocation(gconstpointer selection)
         t.x = t.y = 0;
         gl_transfer_stage(s, &t);
         value = gl_transfer_staged_coordinate(&t, r, 0, 0);
-        g_assert_true(g_file_get_contents(stat_path, &stat, NULL, NULL));
-        g_assert_cmpint(sscanf(stat, "%llu", &pages), ==, 1);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, NULL, &before), ==, 0);
-        limited = before;
-        limited.rlim_cur = pages * (uint64_t)qemu_real_host_page_size() +
-                           headroom[selected];
-        g_assert_cmpuint(limited.rlim_cur, <=, before.rlim_max);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &limited, NULL),
-                        ==, 0);
+        start_headroom = headroom[selected];
         gl_transfer_stop(s, NULL, DE + 0x800 + r->offset,
                          value, r->width, false);
-        g_assert_cmpint(prlimit(qtest_pid(s), RLIMIT_AS, &before, NULL), ==, 0);
+        start_headroom = 0;
         qtest_quit(s);
         g_assert_true(g_file_get_contents(log, &errors, NULL, NULL));
         crime_assert_log(strstr(errors, "GL transfer plan allocation failed"));
