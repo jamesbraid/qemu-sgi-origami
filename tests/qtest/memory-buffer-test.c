@@ -41,8 +41,9 @@ static const struct {
 } cpu_for_arch[] = {
     { "aarch64", "cortex-a57" },
     { "arm", "cortex-a15" },
-    { "i386", "qemu32" },
-    { "x86_64", "qemu64" },
+    /* No x86 machine assigns an APIC ID here, and realize needs one. */
+    { "i386", "qemu32,apic-id=0" },
+    { "x86_64", "qemu64,apic-id=0" },
     { "mips", "4Kc" },
     { "mipsel", "I7200" },
     { "mips64", "20Kc" },
