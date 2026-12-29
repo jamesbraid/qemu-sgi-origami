@@ -1041,6 +1041,9 @@ static void r300_mode_bh(void *opaque)
         /* Size only: a refresh also loads the palette and may collect. */
         r = iris_engine_scanout(s->engine, i, NULL, 0, &w, &hgt);
         r300_fb_remap(s);
+        if (s->collect_pending) {
+            r300_write_back(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        }
         if (r == IRIS_ENGINE_FAULT) {
             r300_check_fault(s);
         } else if (r == IRIS_ENGINE_ERROR && w && hgt &&
