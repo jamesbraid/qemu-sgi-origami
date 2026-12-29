@@ -43,6 +43,7 @@
 #include "qapi/error.h"
 #include "qemu/event_notifier.h"
 #include "qemu/module.h"
+#include "qemu/target-info.h"
 #include "system/address-spaces.h"
 #include "system/memory.h"
 #include "system/ramblock.h"
@@ -65,6 +66,7 @@ struct MemoryBufferTestState {
     SysBusDevice parent_obj;
 
     MemoryRegionOps ops;
+    MemoryRegionOps status_ops;
     MemoryRegion store;
     MemoryRegion status;
     MemoryRegion ram;
@@ -362,7 +364,12 @@ static void memory_buffer_testdev_realize(DeviceState *dev, Error **errp)
     }
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->store);
 
-    memory_region_init_io(&s->status, OBJECT(s), &status_ops, s,
+    /* The qtest reads the counters in the target's byte order. */
+    s->status_ops = status_ops;
+    if (!target_big_endian()) {
+        s->status_ops.endianness = DEVICE_LITTLE_ENDIAN;
+    }
+    memory_region_init_io(&s->status, OBJECT(s), &s->status_ops, s,
                           "memory-buffer-testdev.status", 0x80);
     /* Control writes start their own transactions into region 0. */
     s->status.disable_reentrancy_guard = true;

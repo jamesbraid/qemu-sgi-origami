@@ -1096,7 +1096,7 @@ static void test_host_dma_address_endpoint(void)
     };
 
     for (unsigned c = 0; c < G_N_ELEMENTS(cases); c++) {
-        uint8_t calls[16];
+        uint64_t calls;
         QTestState *qts = qtest_init(
             "-M pc -m 128M -nodefaults "
             "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
@@ -1111,16 +1111,16 @@ static void test_host_dma_address_endpoint(void)
         host_dma_program(qts, cases[c].address, cases[c].count);
         qtest_writeb(qts, REG_BASE + 0x93, 5);
         qtest_writeb(qts, REG_BASE + 0x93, 0x0c);
-        qtest_memread(qts, 0x50000000, calls, sizeof(calls));
+        calls = qtest_readq(qts, 0x50000000) + qtest_readq(qts, 0x50000008);
         if (cases[c].accepted) {
-            g_assert_cmpuint(ldq_be_p(calls) + ldq_be_p(calls + 8), >, 0);
+            g_assert_cmpuint(calls, >, 0);
             g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
             g_assert_cmphex(host_dma_read_bytes(qts, 0x88, 4), ==,
                             UINT32_MAX);
             g_assert_cmphex(host_dma_read_bytes(qts, 0x8c, 3), ==, 0);
             g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x94) & 8, ==, 8);
         } else {
-            g_assert_cmpuint(ldq_be_p(calls) + ldq_be_p(calls + 8), ==, 0);
+            g_assert_cmpuint(calls, ==, 0);
             g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92) & 0x40,
                             ==, 0);
             g_assert_cmphex(host_dma_read_bytes(qts, 0x88, 4), ==,
