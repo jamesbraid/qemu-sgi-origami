@@ -2661,7 +2661,11 @@ loads with it off and the reverse; loading one saved with it on is untested.
 With ``x-gpu=on`` a migration that has the ``postcopy-ram`` or
 ``background-snapshot`` capability fails at its start, since both follow guest
 writes by page protection (the qtest ``ati-r300/gpu-migration-refused``, whose
-second half needs a host kernel with userfaultfd write protection).
+second half needs a host kernel with userfaultfd write protection). A
+destination with ``x-gpu=on`` refuses a postcopy when the source announces it,
+while the source still runs the guest
+(``ati-r300/gpu-incoming-postcopy-refused``, whose refusing half cannot run on a
+host without userfaultfd).
 
 After a device fault BAR 0 can hold an incomplete copy of board memory: it can
 lack the unfinished batch and what was drawn into surfaces not yet copied back.

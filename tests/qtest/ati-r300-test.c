@@ -1865,6 +1865,66 @@ static void test_gpu_fence_waits_for_flush(void)
 }
 
 #ifndef _WIN32
+static bool set_capability(QTestState *qts, const char *name)
+{
+    QDict *rsp = qtest_qmp(qts, "{'execute': 'migrate-set-capabilities',"
+                           " 'arguments': {'capabilities': [{'capability': %s,"
+                           " 'state': true}]}}", name);
+    bool ok = !qdict_haskey(rsp, "error");
+
+    if (!ok) {
+        g_test_message("%s: %s", name,
+                       qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"));
+    }
+    qobject_unref(rsp);
+    return ok;
+}
+
+/*
+ * A postcopy into the card is refused at its start; a plain migration loads.
+ * The destination needs userfaultfd to set the capability, so a host without
+ * it runs only the plain half.
+ */
+static void test_gpu_incoming_postcopy_refused(void)
+{
+    g_autofree char *dir = NULL, *sock = NULL, *uri = NULL;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    dir = g_dir_make_tmp("ati-r300-incoming-XXXXXX", NULL);
+    sock = g_build_filename(dir, "migrate.sock", NULL);
+    uri = g_strdup_printf("unix:%s", sock);
+
+    for (int postcopy = 0; postcopy < 2; postcopy++) {
+        QTestState *from = start(NULL, NULL);
+        QTestState *to = start_with("-incoming defer", "x-gpu=on,x-test-gpu=on",
+                                    NULL);
+
+        if (postcopy && !set_capability(to, "postcopy-ram")) {
+            qtest_quit(to);
+            qtest_quit(from);
+            break;
+        }
+        g_assert_true(!postcopy || set_capability(from, "postcopy-ram"));
+        qtest_qmp_assert_success(to, "{'execute': 'migrate-incoming', "
+            "'arguments': {'uri': %s, 'exit-on-error': false}}", uri);
+        qtest_qmp_assert_success(from, "{'execute': 'stop'}");
+        qtest_qmp_assert_success(from, "{'execute': 'migrate', "
+                                 "'arguments': {'uri': %s}}", uri);
+        if (postcopy) {
+            sgi_wait_migration_failed(to);
+        } else {
+            sgi_wait_migration(to, "completed");
+        }
+        qtest_quit(to);
+        qtest_quit(from);
+        unlink(sock);
+    }
+    rmdir(dir);
+}
+
 static char *migrate_error(QTestState *qts, const char *uri)
 {
     QDict *rsp;
@@ -1885,21 +1945,6 @@ static char *migrate_error(QTestState *qts, const char *uri)
     }
     qobject_unref(rsp);
     return desc;
-}
-
-static bool set_capability(QTestState *qts, const char *name)
-{
-    QDict *rsp = qtest_qmp(qts, "{'execute': 'migrate-set-capabilities',"
-                           " 'arguments': {'capabilities': [{'capability': %s,"
-                           " 'state': true}]}}", name);
-    bool ok = !qdict_haskey(rsp, "error");
-
-    if (!ok) {
-        g_test_message("%s: %s", name,
-                       qdict_get_str(qdict_get_qdict(rsp, "error"), "desc"));
-    }
-    qobject_unref(rsp);
-    return ok;
 }
 
 /*
@@ -2190,6 +2235,8 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/gpu-draw-faults", test_gpu_draw_faults);
     qtest_add_func("ati-r300/gpu-migration-refused",
                    test_gpu_migration_refused);
+    qtest_add_func("ati-r300/gpu-incoming-postcopy-refused",
+                   test_gpu_incoming_postcopy_refused);
 #endif
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
     qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);

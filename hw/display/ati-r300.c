@@ -24,6 +24,7 @@
 #include "migration/blocker.h"
 #include "migration/client-options.h"
 #include "migration/misc.h"
+#include "migration/postcopy-ram.h"
 #include "migration/vmstate.h"
 #include "system/physmem.h"
 #include "system/qtest.h"
@@ -160,6 +161,7 @@ struct ATIR300State {
     bool fault_reported;
     Error *fault_blocker;   /* set while a fault leaves board memory torn */
     NotifierWithReturn migration;
+    NotifierWithReturn postcopy;
     uint32_t io_index;
     uint32_t device_id;
     R300Head head[R300_HEADS];
@@ -1251,6 +1253,19 @@ static int r300_migration_notify(NotifierWithReturn *n, MigrationEvent *e,
     return 0;
 }
 
+/* Incoming postcopy is refused while the source still runs the guest. */
+static int r300_postcopy_notify(NotifierWithReturn *n, void *data,
+                                Error **errp)
+{
+    struct PostcopyNotifyData *pnd = data;
+
+    if (pnd->reason == POSTCOPY_NOTIFY_INBOUND_ADVISE) {
+        error_setg(errp, "ati-r300: x-gpu=on refuses incoming postcopy");
+        return -EINVAL;
+    }
+    return 0;
+}
+
 static void r300_realize(PCIDevice *dev, Error **errp)
 {
     ATIR300State *s = ATI_R300(dev);
@@ -1465,6 +1480,8 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     s->vm_state = qemu_add_vm_change_state_handler(r300_vm_state, s);
     if (s->gpu_enabled) {
         migration_add_notifier(&s->migration, r300_migration_notify);
+        s->postcopy.notify = r300_postcopy_notify;
+        postcopy_add_notifier(&s->postcopy);
         sgi_gpu_add_release(&s->release, r300_gpu_release, s);
     }
     r300_pump(s);
@@ -1482,6 +1499,10 @@ static void r300_exit(PCIDevice *dev)
     sgi_gpu_remove_release(&s->release);
     qemu_del_vm_change_state_handler(s->vm_state);
     migration_remove_notifier(&s->migration);
+    if (s->postcopy.notify) {
+        postcopy_remove_notifier(&s->postcopy);
+        s->postcopy.notify = NULL;
+    }
     migrate_del_blocker(&s->fault_blocker);
     for (unsigned i = 0; i < R300_HEADS; i++) {
         if (s->head[i].sc.con) {
