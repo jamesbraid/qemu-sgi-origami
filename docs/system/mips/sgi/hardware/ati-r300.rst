@@ -2539,7 +2539,10 @@ Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
   so that the wait covers the flush is *inferred* from QEMU running each vCPU's
   queued work in order. The cost is one collect for each draw that widens the
   trap: median 0.33 ms, worst 10 ms, over 20 qtest runs on a loaded host with no
-  vCPU (*observed*); its cost in a running guest is not measured.
+  vCPU (*observed*); its cost in a running guest is not measured. Under record
+  or replay QEMU skips the wait, so a vCPU inside a translation block can see
+  the fence before it takes the flush: an *approximation*, read from the code
+  and untested.
 
 A guest fence in the stream does not end a batch: the command processor goes on
 parsing, and several draws can share one batch. The guest fence's effects are
