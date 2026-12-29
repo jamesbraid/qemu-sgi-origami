@@ -2527,7 +2527,10 @@ Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
   qtest ``ati-r300/gpu-screendump-collects``). The signature registers ask for
   no collect and show stores as of the last doorbell or console update, and a
   frame tap's picture is composed before the collect it asks for, so it shows
-  them one retrace later. Each is an *approximation*.
+  them one retrace later. Each is an *approximation*: the qtests
+  ``ati-r300/gpu-dac-crc-waits-for-a-collect`` and
+  ``ati-r300/gpu-tap-is-a-retrace-behind`` fail if a store shows sooner or is
+  still missing afterwards.
 - **Fences wait for the trap.** When a draw adds pages to what the GPU owns,
   the model traps them, and QEMU only queues the flush of each vCPU's TLB. The
   command processor therefore parses no further packet, on a register write

@@ -13,7 +13,9 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qemu/sockets.h"
 #include "qemu/units.h"
+#include "qapi/error.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "hw/pci/pci_regs.h"
@@ -1527,6 +1529,7 @@ static const uint32_t order_draw[] = {
 #define ORDER_DEPTH     0x40000u
 #define ORDER_PIXEL     (4 * (2 * 64 + 3))     /* the one pixel a store frees */
 #define R_CP_RB_RPTR    0x710
+#define R_DAC_CRC_BG    0xd18
 #define R_SCRATCH_UMSK  0x770
 #define R_SCRATCH_ADDR  0x774
 #define R_CP_IB_BASE    0x738
@@ -1775,7 +1778,82 @@ static void test_draw_adds_no_pages_to_the_next_collect(void)
     store_doorbell_draw_order(false, true);
 }
 
-/* Dump head 0, check its first pixel and let the refresh's collect run. */
+/* Head 0 at 1024x768, 32 bits a pixel, from the start of board memory. */
+static void xga_mode(QTestState *qts)
+{
+    reg_write(qts, 0x22c, 0x80 << 16 | 0x80);       /* CRTC_PITCH */
+    reg_write(qts, 0x200, (1344 / 8 - 1) | (1024 / 8 - 1) << 16);
+    reg_write(qts, 0x208, (806 - 1) | (768 - 1) << 16);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8);
+}
+
+/* The hash of the picture the tap is handed at the next retrace. */
+static uint64_t next_tap_frame(QTestState *qts)
+{
+    uint64_t frames = card_prop(qts, "x-test-tap-frames");
+
+    for (int i = 0; i < 100 &&
+         card_prop(qts, "x-test-tap-frames") == frames; i++) {
+        qtest_clock_step(qts, 1000 * 1000);
+    }
+    g_assert_cmpuint(card_prop(qts, "x-test-tap-frames"), ==, frames + 1);
+    return card_prop(qts, "x-test-tap-hash");
+}
+
+/* A tap is handed a store one retrace later than the first after it. */
+static void test_gpu_tap_is_a_retrace_behind(void)
+{
+    QTestState *qts;
+    uint64_t before = 0;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = start("id=card,monitor=vga,x-gpu=on,x-test-gpu=on", NULL);
+    enable(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    /* A 65 MHz dot clock, without which the head has no retrace. */
+    reg_write(qts, 0x8, 3 << 8 | 0x80 | 3);
+    reg_write(qts, 0xc, 27 << 18);
+    reg_write(qts, 0x8, 3 << 8 | 0x80 | 7);
+    reg_write(qts, 0xc, 2 << 16 | 260);
+    xga_mode(qts);
+    qtest_clock_step(qts, 50 * 1000 * 1000);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': 'card', 'property': 'x-test-tap', 'value': true}}");
+    for (int i = 0; i < 3; i++) {
+        before = next_tap_frame(qts);
+    }
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00ffffff);
+    g_assert_cmphex(next_tap_frame(qts), ==, before);
+    g_assert_cmphex(next_tap_frame(qts), !=, before);
+    qtest_quit(qts);
+}
+
+/* A signature register asks for no collect: it sees a store after one. */
+static void test_gpu_dac_crc_waits_for_a_collect(void)
+{
+    QTestState *qts;
+    uint32_t before;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = start("id=card,monitor=vga,x-gpu=on,x-test-gpu=on", NULL);
+    enable(qts);
+    xga_mode(qts);
+    reg_write(qts, R_DAC_CNTL, 3 << 19);
+    g_assert_cmphex(mode_pixel(qts, "card", 0, 1024, 768), ==, 0);
+    before = reg_read(qts, R_DAC_CRC_BG);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00ffffff);
+    g_assert_cmphex(reg_read(qts, R_DAC_CRC_BG), ==, before);
+    g_assert_cmphex(mode_pixel(qts, "card", 0, 1024, 768), ==, 0x00ffffff);
+    g_assert_cmphex(reg_read(qts, R_DAC_CRC_BG), !=, before);
+    qtest_quit(qts);
+}
+
 /* A screendump collects first: it shows every store made before it. */
 static void test_gpu_screendump_collects(void)
 {
@@ -1788,10 +1866,7 @@ static void test_gpu_screendump_collects(void)
     }
     qts = start("id=card,monitor=vga,x-gpu=on,x-test-gpu=on", NULL);
     enable(qts);
-    reg_write(qts, 0x22c, 0x80 << 16 | 0x80);       /* CRTC_PITCH */
-    reg_write(qts, 0x200, (1344 / 8 - 1) | (1024 / 8 - 1) << 16);
-    reg_write(qts, 0x208, (806 - 1) | (768 - 1) << 16);
-    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8);
+    xga_mode(qts);
     for (unsigned i = 0; i < ARRAY_SIZE(pixels); i++) {
         qtest_writel(qts, PCI_MEMORY(BAR0_PCI), pixels[i]);
         g_assert_cmphex(mode_pixel(qts, "card", 0, 1024, 768), ==, pixels[i]);
@@ -1878,6 +1953,47 @@ static bool set_capability(QTestState *qts, const char *name)
     }
     qobject_unref(rsp);
     return ok;
+}
+
+/* A reset drops the collect a screendump waits for; it must still end. */
+static void test_gpu_reset_under_a_screendump(void)
+{
+    g_autofree char *dir = NULL, *file = NULL, *sock = NULL, *arg = NULL;
+    QTestState *qts;
+    QDict *rsp;
+    int fd;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    dir = g_dir_make_tmp("ati-r300-reset-XXXXXX", NULL);
+    file = g_build_filename(dir, "d.ppm", NULL);
+    sock = g_build_filename(dir, "mon.sock", NULL);
+    arg = g_strdup_printf("-monitor unix:%s,server=on,wait=off", sock);
+    /* The machine is stopped, so the delayed collect never comes due. */
+    qts = start_with(arg, "id=card,monitor=vga,x-gpu=on,x-test-gpu=on,"
+                     "x-test-collect-delay-ns=1000000000", NULL);
+    enable(qts);
+    xga_mode(qts);
+    fd = unix_connect(sock, &error_abort);
+    qtest_qmp_send(qts, "{'execute': 'screendump', 'arguments': "
+                   "{'filename': %s, 'device': 'card'}}", file);
+    /* QMP is busy with the dump, so the reset comes from a second monitor. */
+    g_usleep(500 * 1000);
+    g_assert_cmpint(write(fd, "system_reset\n", 13), ==, 13);
+    rsp = qtest_qmp_receive(qts);
+    while (qdict_haskey(rsp, "event")) {
+        qobject_unref(rsp);
+        rsp = qtest_qmp_receive(qts);
+    }
+    g_assert_true(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    close(fd);
+    qtest_quit(qts);
+    unlink(file);
+    unlink(sock);
+    rmdir(dir);
 }
 
 /*
@@ -2237,6 +2353,8 @@ int main(int argc, char **argv)
                    test_gpu_migration_refused);
     qtest_add_func("ati-r300/gpu-incoming-postcopy-refused",
                    test_gpu_incoming_postcopy_refused);
+    qtest_add_func("ati-r300/gpu-reset-under-a-screendump",
+                   test_gpu_reset_under_a_screendump);
 #endif
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
     qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);
@@ -2245,6 +2363,10 @@ int main(int argc, char **argv)
                    test_gpu_screendump_collects);
     qtest_add_func("ati-r300/gpu-fence-waits-for-flush",
                    test_gpu_fence_waits_for_flush);
+    qtest_add_func("ati-r300/gpu-tap-is-a-retrace-behind",
+                   test_gpu_tap_is_a_retrace_behind);
+    qtest_add_func("ati-r300/gpu-dac-crc-waits-for-a-collect",
+                   test_gpu_dac_crc_waits_for_a_collect);
     qtest_add_func("ati-r300/2d-dp-cntl-tiling", test_2d_dp_cntl_tiles_source);
     qtest_add_func("ati-r300/2d-default-at-gmc-write",
                    test_2d_default_at_gmc_write);
