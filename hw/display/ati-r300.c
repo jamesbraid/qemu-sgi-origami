@@ -1658,11 +1658,19 @@ static const Property r300_properties[] = {
                      false),
 };
 
+/* qtests only: a console update is waiting for its collect. */
+static bool r300_get_update_waits(Object *obj, Error **errp)
+{
+    return r300_update_waits(ATI_R300(obj));
+}
+
 static void r300_instance_init(Object *obj)
 {
     ATIR300State *s = ATI_R300(obj);
 
     s->product = g_strdup("x1");
+    object_property_add_bool(obj, "x-test-update-waits",
+                             r300_get_update_waits, NULL);
     object_property_add_uint64_ptr(obj, "x-test-collects", &s->collects,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-collect-dirty-pages",

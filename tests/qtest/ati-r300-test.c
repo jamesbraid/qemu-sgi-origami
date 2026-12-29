@@ -1955,6 +1955,32 @@ static bool set_capability(QTestState *qts, const char *name)
     return ok;
 }
 
+/* Ask over a second monitor until a screendump is waiting for its collect. */
+static void wait_for_waiting_update(int fd)
+{
+    static const char cmd[] =
+        "qom-get /machine/peripheral/card x-test-update-waits\n";
+
+    for (int i = 0; i < 1000; i++) {
+        g_autoptr(GString) out = g_string_new(NULL);
+
+        g_assert_cmpint(write(fd, cmd, strlen(cmd)), ==, strlen(cmd));
+        while (!strstr(out->str, "true\r\n") &&
+               !strstr(out->str, "false\r\n")) {
+            char buf[256];
+            ssize_t n = read(fd, buf, sizeof(buf));
+
+            g_assert_cmpint(n, >, 0);
+            g_string_append_len(out, buf, n);
+        }
+        if (strstr(out->str, "true\r\n")) {
+            return;
+        }
+        g_usleep(10 * 1000);
+    }
+    g_error("no screendump is waiting");
+}
+
 /* A reset drops the collect a screendump waits for; it must still end. */
 static void test_gpu_reset_under_a_screendump(void)
 {
@@ -1980,7 +2006,7 @@ static void test_gpu_reset_under_a_screendump(void)
     qtest_qmp_send(qts, "{'execute': 'screendump', 'arguments': "
                    "{'filename': %s, 'device': 'card'}}", file);
     /* QMP is busy with the dump, so the reset comes from a second monitor. */
-    g_usleep(500 * 1000);
+    wait_for_waiting_update(fd);
     g_assert_cmpint(write(fd, "system_reset\n", 13), ==, 13);
     rsp = qtest_qmp_receive(qts);
     while (qdict_haskey(rsp, "event")) {
@@ -1996,11 +2022,7 @@ static void test_gpu_reset_under_a_screendump(void)
     rmdir(dir);
 }
 
-/*
- * A postcopy into the card is refused at its start; a plain migration loads.
- * The destination needs userfaultfd to set the capability, so a host without
- * it runs only the plain half.
- */
+/* A plain migration into the card loads; a postcopy is refused at its start. */
 static void test_gpu_incoming_postcopy_refused(void)
 {
     g_autofree char *dir = NULL, *sock = NULL, *uri = NULL;
@@ -2019,6 +2041,8 @@ static void test_gpu_incoming_postcopy_refused(void)
                                     NULL);
 
         if (postcopy && !set_capability(to, "postcopy-ram")) {
+            qtest_prereq_missing("USERFAULTFD",
+                                 "the destination refuses postcopy-ram");
             qtest_quit(to);
             qtest_quit(from);
             break;
