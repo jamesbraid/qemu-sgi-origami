@@ -717,7 +717,7 @@ impl<M: HostMem> Cp<M> {
     }
 
     /// The register a write at `off` lands in: `MM_DATA` stands for the one `MM_INDEX` names.
-    fn reach(&mut self, off: u32) -> Option<u32> {
+    pub(crate) fn reach(&mut self, off: u32) -> Option<u32> {
         if off == monitor::MM_DATA && self.mon.attached() {
             self.mm_target()
         } else {

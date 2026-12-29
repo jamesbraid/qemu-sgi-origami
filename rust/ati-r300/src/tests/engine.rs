@@ -349,6 +349,9 @@ fn the_dac_crc_changes_with_the_picture_and_reads_zero_unless_enabled() {
     assert_eq!(crc(&mut b), (0, 0), "both enable bits are needed");
     b.wr(DAC_CNTL, DAC_CRC_EN);
     let a = crc(&mut b);
+    b.eng.attach_monitor(crate::monitor::ON_VGA);
+    b.wr(crate::monitor::MM_INDEX, DAC_CRC_BG);
+    assert_eq!(b.rd(crate::monitor::MM_DATA), a.0, "through MM_DATA");
     assert_ne!(a, (0, 0));
     assert_eq!(crc(&mut b), a, "the same picture, the same signature");
     assert_eq!(

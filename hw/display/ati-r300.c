@@ -68,6 +68,7 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_VBLANK_REG(a) \
     ((a) == 0x40 || (a) == 0x50 || (a) == 0x208 || (a) == 0x224 || \
      (a) == 0x308 || (a) == 0x324 || (a) == 0x3f8)
+#define R300_MM_DATA            0x4
 #define R300_PALETTE_INDEX      0xb0
 #define R300_PALETTE_DATA       0xb4
 
@@ -510,15 +511,24 @@ static bool r300_access(ATIR300State *s, bool write, uint32_t off,
     return false;
 }
 
+/* The register the checks below are about, MM_DATA's target included. */
+static hwaddr r300_reg(ATIR300State *s, hwaddr addr)
+{
+    if ((addr & ~3) != R300_MM_DATA) {
+        return addr & ~3;
+    }
+    return ati_r300_reach(s->engine, R300_MM_DATA);
+}
+
 static uint64_t r300_regs_read(void *opaque, hwaddr addr, unsigned size)
 {
     ATIR300State *s = opaque;
     uint64_t val = 0;
 
-    if (s->agp && (addr & ~3) == R300_AGP_STATUS_MIRROR) {
+    if (s->agp && (r300_reg(s, addr) & ~3) == R300_AGP_STATUS_MIRROR) {
         return extract32(R300_AGP_STATUS, (addr & 3) * 8, size * 8);
     }
-    if (R300_TIMING_REG(addr & ~3)) {
+    if (R300_TIMING_REG(r300_reg(s, addr))) {
         /* These read device time. Not a pump, which can wait on the GPU. */
         ati_r300_set_time(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
     }
@@ -535,13 +545,15 @@ static void r300_regs_write(void *opaque, hwaddr addr, uint64_t val,
     ATIR300State *s = opaque;
 
     if (!s->fault_reported) {
-        if (R300_VBLANK_REG(addr & ~3)) {
+        hwaddr reg = r300_reg(s, addr);
+
+        if (R300_VBLANK_REG(reg)) {
             r300_pump(s);
         }
         r300_access(s, true, addr, size * 8, &val);
         r300_update_irq(s);
         /* SURFACE_CNTL and the eight surfaces' bounds and info words. */
-        if (addr >= 0xb00 && addr < 0xb80) {
+        if (reg >= 0xb00 && reg < 0xb80) {
             r300_fb_remap(s);
         }
     }

@@ -425,6 +425,11 @@ impl<M: HostMem> R300Engine<M> {
         self.cp.set_time(now_ns);
     }
 
+    /// The register an access at `off` reaches: `MM_DATA` stands for the one `MM_INDEX` names.
+    pub fn reach(&mut self, off: u32) -> u32 {
+        self.cp.reach(off).unwrap_or(off)
+    }
+
     pub fn cp(&self) -> &Cp<M> {
         &self.cp
     }
@@ -1389,9 +1394,10 @@ impl<M: HostMem> BoardEngine for R300Engine<M> {
     }
 
     fn read(&mut self, off: u32, bits: u32) -> Read {
-        let crc = bits == 32 && matches!(off, regs::DAC_CRC_BG | regs::DAC_CRC_R);
+        let at = self.reach(off);
+        let crc = bits == 32 && matches!(at, regs::DAC_CRC_BG | regs::DAC_CRC_R);
         if crc && self.cp.fault().is_none() {
-            return Read::Value(u64::from(self.dac_crc(off)));
+            return Read::Value(u64::from(self.dac_crc(at)));
         }
         // Takes what has retired and never waits.
         self.collect(None);

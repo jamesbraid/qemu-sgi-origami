@@ -426,6 +426,15 @@ pub unsafe extern "C" fn ati_r300_owned_span(h: *mut IrisEngine, out: *mut u64) 
     }
 }
 
+/// The register an access at `off` reaches, `off` itself unless it is `MM_DATA`.
+///
+/// # Safety
+/// `h` is a live R300 handle.
+#[no_mangle]
+pub unsafe extern "C" fn ati_r300_reach(h: *mut IrisEngine, off: u32) -> u32 {
+    unsafe { call::<Engine, _>(h, Point::Flags, off, |e| e.reach(off)) }
+}
+
 /// Move device time, for a read of a head timing register.
 ///
 /// # Safety

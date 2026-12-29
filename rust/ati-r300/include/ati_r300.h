@@ -103,6 +103,9 @@ int ati_r300_cursor(IrisEngine *h, uint32_t head, int32_t *x, int32_t *y,
 /* Hold the stream at each doorbell until ati_r300_release; 0 turns it off. */
 int ati_r300_set_collect_gate(IrisEngine *h, int on);
 
+/* The register an access at off reaches: MM_DATA stands for MM_INDEX's. */
+uint32_t ati_r300_reach(IrisEngine *h, uint32_t off);
+
 /* Move device time for a read of a head timing register; runs nothing. */
 int ati_r300_set_time(IrisEngine *h, uint64_t now_ns);
 

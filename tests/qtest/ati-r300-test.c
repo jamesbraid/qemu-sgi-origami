@@ -33,6 +33,8 @@
 #define SHORT_WINDOW(w) (HEAD(0) + (w == 0 ? 0x200000 : 0x400000))
 #define SHORT_DEVICE(w) (HEAD(0) + 0x200 + (w) * 8)
 #define SLOT            1
+#define R_MM_INDEX      0x0
+#define R_MM_DATA       0x4
 
 /* Where the test puts the BARs. */
 #define BAR0_PCI        0x08000000u     /* 128 MiB, aligned to its size */
@@ -297,7 +299,8 @@ static void test_r420(void)
 /* The AGP capability the Prism PROM gates on, only where the card asks. */
 static void test_agp(void)
 {
-    QTestState *qts = start("agp=on", NULL);
+    /* MM_INDEX and MM_DATA are decoded only with a monitor. */
+    QTestState *qts = start("agp=on,monitor=vga", NULL);
     unsigned cap = cfg_read(qts, PCI_CAPABILITY_LIST) & 0xff;
 
     g_assert_cmphex(cfg_read(qts, PCI_COMMAND) >> 16, &, PCI_STATUS_CAP_LIST);
@@ -310,6 +313,8 @@ static void test_agp(void)
     g_assert_cmphex(reg_read(qts, 0xf5c), ==, 0xff00021b);
     reg_write(qts, 0xf5c, 0);
     g_assert_cmphex(reg_read(qts, 0xf5c), ==, 0xff00021b);
+    reg_write(qts, R_MM_INDEX, 0xf5c);
+    g_assert_cmphex(reg_read(qts, R_MM_DATA), ==, 0xff00021b);
     /* The 64-bit addressing bit (5) does not stay, as on a Prism's card. */
     cfg_write(qts, cap + PCI_AGP_COMMAND, 0x7d006322);
     g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_COMMAND), ==, 0x7d006302);
@@ -1177,6 +1182,25 @@ static void test_head_timing(void)
     qtest_quit(qts);
 }
 
+#define R_CRTC_GEN_CNTL 0x50
+
+/* A head timing register read through MM_DATA sees device time now. */
+static void test_indexed_head_timing(void)
+{
+    QTestState *qts = start("monitor=vga", NULL);
+    uint32_t frames;
+
+    enable(qts);
+    reg_write(qts, 0x208, 79u << 16 | 99);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1u << 25);
+    reg_write(qts, R_MM_INDEX, 0x214);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    frames = reg_read(qts, R_MM_DATA);
+    g_assert_cmpuint(frames, >, 0);
+    g_assert_cmpuint(reg_read(qts, 0x214), ==, frames);
+    qtest_quit(qts);
+}
+
 /* Surface registers lay a macro-tiled surface out linearly for BAR 0 stores. */
 static void test_aperture_surface(void)
 {
@@ -1361,9 +1385,6 @@ static void test_monitor_pad(void)
  * monitor=vga: the primary DAC's comparator, and BAR 2's own MM_INDEX and
  * MM_DATA, which a card without a monitor leaves undefined.
  */
-#define R_MM_INDEX      0x0
-#define R_MM_DATA       0x4
-
 static void test_monitor_registers(void)
 {
     QTestState *qts = start("monitor=vga", NULL);
@@ -1955,6 +1976,7 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/romfile", test_romfile);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     qtest_add_func("ati-r300/head-timing", test_head_timing);
+    qtest_add_func("ati-r300/indexed-head-timing", test_indexed_head_timing);
     qtest_add_func("ati-r300/aperture-surface", test_aperture_surface);
     qtest_add_func("ati-r300/macro-switch", test_macro_switch);
     qtest_add_func("ati-r300/monitor-pad", test_monitor_pad);
