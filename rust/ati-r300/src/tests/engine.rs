@@ -1747,6 +1747,22 @@ fn a_reset_keeps_the_fault_of_a_failed_resolve() {
 }
 
 #[test]
+fn a_reset_keeps_the_fault_of_a_draw_lost_before_a_failed_copy() {
+    let (mut b, dev) = drawn();
+    {
+        let mut d = dev.0.lock().unwrap();
+        (d.lose, d.torn) = (true, true);
+    }
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x421c, vec![point_size(3, 3)])];
+    draw_with(&mut b, &sc, &window(&[(4.5, 4.5)]), &FLAT, 1);
+    assert!(b.eng.quiesce(u64::MAX).is_err());
+    b.eng.reset().unwrap();
+    let fault = b.eng.fault().unwrap_or_default();
+    assert!(fault.contains("planted"), "{fault:?}");
+}
+
+#[test]
 fn a_quiesce_of_a_faulted_device_copies_nothing_home() {
     let (mut b, dev) = drawn();
     dev.0.lock().unwrap().lose = true;

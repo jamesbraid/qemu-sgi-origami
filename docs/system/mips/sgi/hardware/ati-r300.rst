@@ -2634,8 +2634,9 @@ Memory is lost when the device fails, is lost, or does not finish in time, and
 when the copy home fails, the one a reset makes after a fault included. Such a
 fault stays through every later reset, so the machine stops again and cannot be
 migrated
-(``a_reset_keeps_the_fault_of_a_failed_resolve``, which checks the engine; no
-qtest drives the shell). A panic of the compile thread fails the device. A panic
+(``a_reset_keeps_the_fault_of_a_failed_resolve`` and
+``a_reset_keeps_the_fault_of_a_draw_lost_before_a_failed_copy``, which check
+the engine; no qtest drives the shell). A panic of the compile thread fails the device. A panic
 in an engine call leaves the pipeline in an unknown state, so it loses memory
 too (``a_reset_keeps_the_fault_of_a_panic_but_not_of_a_refusal``). The
 model does not clear board memory on a reset. That it survives a soft reset on
