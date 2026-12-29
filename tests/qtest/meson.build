@@ -23,6 +23,8 @@ slow_qtests = {
   # times inside the 60s default have no entry.
   'bcm570x-test': 180,
   'octane-mgras-test': 440,
+  # Three times the slowest llvmpipe run (110 s) at load average 200 to 240.
+  'ati-r300-test': 330,
   # The fpga-load case sends the page's whole load sequence for all eight
   # FPGAs: about 4.5 million register accesses, one qtest round trip each,
   # of which the GIF's 1.4 million clock pairs are 2.9 million stores. 32 s
