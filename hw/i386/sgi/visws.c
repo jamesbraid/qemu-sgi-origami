@@ -103,6 +103,8 @@ struct VisWSState {
     bool io_trace_apertures;
     bool sd1100;
     bool tpr_patching;
+    bool auto_continue;
+    MC146818RtcState *rtc;
     VisWSTPR *tpr;
     VisWSIOTrace *io_trace;
 };
@@ -645,6 +647,7 @@ static void visws_init(MachineState *machine)
     bus_b = sgi_lithium_pci_bus(SGI_LITHIUM(lithium), SGI_LITHIUM_BRIDGE_B);
 
     piix4 = visws_realize_piix4(s, lithium, bus_b);
+    s->rtc = &PIIX_PCI_DEVICE(piix4)->rtc;
     isa_bus = ISA_BUS(qdev_get_child_bus(DEVICE(piix4), "isa.0"));
     pci_ide_create_devs(PCI_DEVICE(
         object_resolve_path_component(OBJECT(piix4), "ide")));
@@ -719,6 +722,11 @@ static void visws_reset(MachineState *machine, ResetType type)
     CPUState *cs;
 
     qemu_devices_reset(type);
+    if (s->auto_continue) {
+        /* The PROM's one-shot marker: the failed-test report times out. */
+        mc146818rtc_set_cmos_data(s->rtc, 0x7d, 0xbb);
+        mc146818rtc_set_cmos_data(s->rtc, 0x7e, 0x71);
+    }
     if (s->tpr) {
         visws_tpr_reset(s->tpr);
     }
@@ -792,6 +800,16 @@ static void visws_set_tpr_patching(Object *obj, bool value, Error **errp)
     VISWS_MACHINE(obj)->tpr_patching = value;
 }
 
+static bool visws_get_auto_continue(Object *obj, Error **errp)
+{
+    return VISWS_MACHINE(obj)->auto_continue;
+}
+
+static void visws_set_auto_continue(Object *obj, bool value, Error **errp)
+{
+    VISWS_MACHINE(obj)->auto_continue = value;
+}
+
 static void visws_instance_init(Object *obj)
 {
     VISWS_MACHINE(obj)->tpr_patching = true;
@@ -808,6 +826,13 @@ static void visws_class_init(ObjectClass *oc, const void *data)
         "On (the default), under KVM with one processor, rewrite a Windows "
         "guest's local-APIC task-priority accesses in guest memory to avoid "
         "an exit for each; off leaves guest memory alone");
+
+    object_class_property_add_bool(oc, "auto-continue",
+                                   visws_get_auto_continue,
+                                   visws_set_auto_continue);
+    object_class_property_set_description(oc, "auto-continue",
+        "On, ask the PROM at every reset to go on by itself after a failed "
+        "self-test instead of waiting for Esc (default off)");
 
     object_class_property_add_str(oc, "io-trace", visws_get_io_trace,
                                   visws_set_io_trace);
