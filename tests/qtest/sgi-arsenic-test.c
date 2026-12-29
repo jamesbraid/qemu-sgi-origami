@@ -541,6 +541,110 @@ static void cursor_is_reported(void)
 }
 #endif
 
+#ifndef _WIN32
+/* Plain requests (no SAMPLE_NOW) must follow stores to guest RAM. */
+enum { PLAIN_W = 256, PLAIN_H = 64 };
+
+static bool plain_frame(QTestState *qts, Viewer *v, VFrame *f, uint64_t seen)
+{
+    v_request(v, 0, DSHM_REQ_FRAME, seen, 0, 0);
+    for (unsigned i = 0; i < 10; i++) {
+        qtest_clock_step(qts, 25 * MS);
+        if (v_frame(v, f, 200)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void plain_requests_refresh(void)
+{
+    g_autofree char *sock = g_build_filename(tmp_dir, "plain-req.sock", NULL);
+    g_autofree char *extra = g_strdup_printf("-device display-shm,path=%s",
+                                             sock);
+    g_autofree uint32_t *pixels = g_new(uint32_t, PLAIN_W * PLAIN_H);
+    uint32_t pix;
+    QTestState *qts;
+    Viewer *v;
+    VFrame f1, f2, f3, quiet;
+    bool got;
+
+    /* Nonfatal failures record one TAP failure and still run the other 32. */
+    for (unsigned i = 0; i < PLAIN_W * PLAIN_H; i++) {
+        pixels[i] = GUINT32_TO_LE(0x11223300);
+    }
+    qts = start_with(extra);
+    qtest_memwrite(qts, FB, pixels, PLAIN_W * PLAIN_H * sizeof(uint32_t));
+    wr(qts, A_ARS_MODE_REGS, 0x17 | 1 << 10);
+    wr(qts, A_ARS_FRM_SIZE_TILE, 0x40 | 2 << 13);
+    wr(qts, A_ARS_FRM_SIZE_PIXEL, PLAIN_H << 16);
+    window(qts, PLAIN_W, PLAIN_H);
+    wr(qts, A_ARS_FRM_CONTROL, FB | 3);
+    /* Let the 10 ms mode settle run before the viewer attaches. */
+    g_usleep(20 * 1000);
+
+    v = v_open(sock, (VOpts) { .credit = 1 });
+    if (!v->head[0].present) {
+        g_test_fail();
+        goto out;
+    }
+    if (!plain_frame(qts, v, &f1, 0)) {
+        g_test_fail();
+        goto out;
+    }
+    if (v->head[0].width != PLAIN_W || v->head[0].height != PLAIN_H ||
+        v_px(v, &f1, 10, 10) != 0x112233 ||
+        v_px(v, &f1, 200, 50) != 0x112233) {
+        g_test_fail();
+        goto out;
+    }
+    v_release(v, &f1);
+
+    /* An unchanged screen answers a plain request with no new frame. */
+    v_request(v, 0, DSHM_REQ_FRAME, f1.serial, 0, 0);
+    qtest_clock_step(qts, 50 * MS);
+    if (v_frame(v, &quiet, V_QUIET_MS)) {
+        g_test_fail();
+        goto out;
+    }
+
+    /* A guest RAM store alone (no MMIO write, no screendump) shows up. */
+    pix = GUINT32_TO_LE(0xa1b2c300);
+    qtest_memwrite(qts, FB + ((size_t)10 * PLAIN_W + 10) * 4, &pix, 4);
+    if (!plain_frame(qts, v, &f2, f1.serial)) {
+        g_test_fail();
+        goto out;
+    }
+    if (v_px(v, &f2, 10, 10) != 0xa1b2c3 ||
+        v_px(v, &f2, 200, 50) != 0x112233) {
+        g_test_fail();
+        goto out;
+    }
+    v_release(v, &f2);
+
+    /* A plain request already outstanding when RAM changes is served too. */
+    v_request(v, 0, DSHM_REQ_FRAME, f2.serial, 0, 0);
+    pix = GUINT32_TO_LE(0x4d5e6f00);
+    qtest_memwrite(qts, FB + ((size_t)50 * PLAIN_W + 200) * 4, &pix, 4);
+    got = false;
+    for (unsigned i = 0; i < 10 && !got; i++) {
+        qtest_clock_step(qts, 25 * MS);
+        got = v_frame(v, &f3, 200);
+    }
+    if (!got || v_px(v, &f3, 200, 50) != 0x4d5e6f ||
+        v_px(v, &f3, 10, 10) != 0xa1b2c3) {
+        g_test_fail();
+        goto out;
+    }
+    v_release(v, &f3);
+
+out:
+    v_close(v);
+    qtest_quit(qts);
+    unlink(sock);
+}
+#endif
+
 /* Tile numbers in the list are 64 KiB units, 512 bytes by 128 lines each. */
 static void scan_out_tiled(void)
 {
@@ -1269,6 +1373,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/scan-out-cursor", scan_out_cursor);
 #ifndef _WIN32
     qtest_add_func("/sgi-arsenic/cursor-is-reported", cursor_is_reported);
+    qtest_add_func("/sgi-arsenic/plain-requests-refresh",
+                   plain_requests_refresh);
 #endif
     qtest_add_func("/sgi-arsenic/scan-out-tiled", scan_out_tiled);
     qtest_add_func("/sgi-arsenic/scan-out-not-ram", scan_out_not_ram);

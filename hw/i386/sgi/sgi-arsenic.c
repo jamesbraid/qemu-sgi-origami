@@ -89,6 +89,7 @@ struct SGIArsenicState {
     uint32_t retrace;
     uint32_t frozen_line;
     int64_t epoch_ns;
+    uint64_t mark_frame;
 };
 
 static SGIArsenicTiming arsenic_timing(SGIArsenicState *s)
@@ -151,6 +152,7 @@ static void arsenic_frame_arm(SGIArsenicState *s)
 static void arsenic_frame_restart(SGIArsenicState *s)
 {
     s->epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->mark_frame = UINT64_MAX;
     arsenic_frame_arm(s);
 }
 
@@ -178,6 +180,19 @@ static void arsenic_frame_end(void *opaque)
     }
     s->retrace |= bits;
     arsenic_retrace_update(s);
+    /*
+     * Guest RAM stores leave no mark of their own, and a sample takes the
+     * marks: raise them once per frame period for a plain request and let
+     * the sample compose and report only the rows that differ.
+     */
+    if (dshm_head_active(s->scanout.dshm) && t.lines) {
+        uint64_t frame = pos > 0 ? (uint64_t)pos / t.lines : 0;
+
+        if (frame != s->mark_frame) {
+            s->mark_frame = frame;
+            dshm_head_marked(s->scanout.dshm);
+        }
+    }
     arsenic_frame_arm(s);
 }
 
