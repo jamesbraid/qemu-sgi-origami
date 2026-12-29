@@ -10103,10 +10103,10 @@ static void test_attention_on_reselection(void)
 }
 
 /* REQUEST SENSE, leaving the command at its status phase. */
-static void read_sense(QTestState *qts, uint8_t *got)
+static void read_lun_sense(QTestState *qts, unsigned lun, uint8_t *got)
 {
     static const uint8_t sense[] = { 0x03, 0, 0, 0, 18, 0 };
-    static const uint8_t identify = 0x80;
+    const uint8_t identify = 0x80 | lun;
     uint8_t program[16];
     size_t n = 0;
 
@@ -10127,6 +10127,11 @@ static void read_sense(QTestState *qts, uint8_t *got)
     }
     qtest_writeb(qts, REG_BASE + 0x93, 0);
     qtest_memread(qts, 0x20000, got, 18);
+}
+
+static void read_sense(QTestState *qts, uint8_t *got)
+{
+    read_lun_sense(qts, 0, got);
 }
 
 /* A queued command that ends well must not erase another's sense data. */
@@ -10562,6 +10567,41 @@ static void test_migrate_complete_pending(void)
     g_assert_cmphex(phase_of(to), ==, 0);
     qtest_quit(to);
     qtest_quit(from);
+}
+
+/* A disk at a LUN above 0 reports its own sense; an absent LUN has none. */
+static void test_sense_nonzero_lun(void)
+{
+    static const uint8_t lun3 = 0x83, lun2 = 0x82, tur[6];
+    QTestState *qts = qtest_init(
+        "-M pc -m 128M -nodefaults "
+        "-drive if=none,id=disk0,file.driver=null-co,format=raw "
+        "-drive if=none,id=disk3,file.driver=null-co,format=raw "
+        "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=1,lun=0 "
+        "-device scsi-hd,drive=disk3,bus=hba.0,scsi-id=1,lun=3");
+    uint8_t got[18] = { 0 };
+
+    config_writel(qts, 0x14, REG_BASE);
+    config_writew(qts, 0x04, 0x0006);
+    qtest_writeb(qts, REG_BASE + 0x01, 8);
+
+    select_send(qts, &lun3, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+    read_lun_sense(qts, 3, got);
+    finish_command(qts, 0);
+    g_assert_cmphex(got[2] & 0x0f, ==, 0x06); /* UNIT ATTENTION */
+    g_assert_cmphex(got[12], ==, 0x29);       /* power on or reset */
+    select_send(qts, &lun3, 1, tur, sizeof(tur));
+    finish_command(qts, 0);
+
+    select_send(qts, &lun2, 1, tur, sizeof(tur));
+    finish_command(qts, 2);
+    read_lun_sense(qts, 2, got);
+    finish_command(qts, 0);
+    g_assert_cmphex(got[2] & 0x0f, ==, 0x05); /* ILLEGAL REQUEST */
+    g_assert_cmphex(got[12], ==, 0x25);       /* LUN not supported */
+    qtest_quit(qts);
 }
 
 /* Sense held over another LUN's command survives migration. */
@@ -18995,6 +19035,7 @@ int main(int argc, char **argv)
              test_migrate_unplugged_disconnect);
     add_case("aic7880/disconnect/migrate-complete-pending",
              test_migrate_complete_pending);
+    add_case("aic7880/disconnect/sense-nonzero-lun", test_sense_nonzero_lun);
     add_case("aic7880/disconnect/migrate-held-sense",
              test_migrate_held_sense);
     add_case("aic7880/disconnect/held-selection-fifo-data",
