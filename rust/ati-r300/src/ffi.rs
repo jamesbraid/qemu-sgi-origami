@@ -449,8 +449,6 @@ pub unsafe extern "C" fn ati_r300_set_time(h: *mut IrisEngine, now_ns: u64) -> c
     }
 }
 
-/// The shell has collected: end the hold, so the next pump parses the stream.
-///
 /// Run and parse nothing more until `ati_r300_release`.
 ///
 /// # Safety
@@ -465,6 +463,8 @@ pub unsafe extern "C" fn ati_r300_hold(h: *mut IrisEngine) -> c_int {
     }
 }
 
+/// The shell has collected: end the hold, so the next pump parses the stream.
+///
 /// # Safety
 /// `h` is a live R300 handle.
 #[no_mangle]
