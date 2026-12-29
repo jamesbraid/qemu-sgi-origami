@@ -1938,8 +1938,9 @@ static void test_gpu_fence_waits_for_flush(void)
     qtest_clock_step(qts, 1000 * 1000);
     g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 1);
     g_assert_cmphex(qtest_readl(qts, back), ==, 0);
-    /* A register write parses nothing on, so the register reads old too. */
+    /* A register write parses nothing on, nor does a rebase of the ring. */
     reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002f00);
+    reg_write(qts, R_CP_RB_BASE, 0x80001000);
     g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0);
     g_assert_cmphex(qtest_readl(qts, back), ==, 0);
     /* The trap's collect. */

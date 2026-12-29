@@ -185,6 +185,8 @@ pub struct Cp<M: HostMem> {
     gate: bool,
     /// Nothing is pulled: a doorbell has rung and the host has not yet collected.
     held: bool,
+    /// The host's own hold, which a ring rebase does not end.
+    trap_held: bool,
     /// A doorbell has rung since the host last asked.
     collect_wanted: bool,
 }
@@ -240,6 +242,7 @@ impl<M: HostMem> Cp<M> {
             mon: Monitor::new(0),
             gate: false,
             held: false,
+            trap_held: false,
             collect_wanted: false,
         }
     }
@@ -299,6 +302,7 @@ impl<M: HostMem> Cp<M> {
             mon,
             gate: _,
             held,
+            trap_held,
             collect_wanted,
         } = self;
         let memory = st.memory();
@@ -324,7 +328,7 @@ impl<M: HostMem> Cp<M> {
         noted.clear();
         *fault.get_mut().unwrap() = None;
         (*fault_posted, *stats) = (false, Stats::default());
-        (*held, *collect_wanted) = (false, false);
+        (*held, *trap_held, *collect_wanted) = (false, false, false);
         self.update_levels();
     }
 
@@ -439,18 +443,23 @@ impl<M: HostMem> Cp<M> {
         std::mem::take(&mut self.collect_wanted)
     }
 
-    /// Whether a doorbell's hold is in force: nothing is pulled.
+    /// Whether a hold is in force: nothing is pulled.
     pub fn held(&self) -> bool {
-        self.held
+        self.held || self.trap_held
     }
 
     /// Hold the stream until `release`, with no doorbell to ask about.
     pub fn hold(&mut self) {
-        self.held = true;
+        self.trap_held = true;
     }
 
-    /// End the hold, and forget a doorbell nobody has asked about.
+    /// End both holds, and forget a doorbell nobody has asked about.
     pub fn release(&mut self) {
+        self.trap_held = false;
+        self.release_doorbell();
+    }
+
+    fn release_doorbell(&mut self) {
         (self.held, self.collect_wanted) = (false, false);
     }
 
@@ -1058,8 +1067,8 @@ impl<M: HostMem> Cp<M> {
                     (self.held, self.collect_wanted) = (true, true);
                 }
             }
-            // The ring the hold guarded is gone.
-            regs::CP_RB_BASE => self.release(),
+            // The ring the doorbell's hold guarded is gone.
+            regs::CP_RB_BASE => self.release_doorbell(),
             regs::CP_IB_BUFSZ | regs::CP_IB2_BUFSZ if ring => {
                 self.ib_start = Some(if off == regs::CP_IB_BUFSZ {
                     Level::Ib1
@@ -1345,7 +1354,7 @@ impl<M: HostMem> Cp<M> {
         while ran < max && self.stats.dwords - start < PULL_DWORDS {
             let room = self.ops.len() < self.ops_cap && self.queued < QUEUED_CAP;
             if self.faulted()
-                || self.held
+                || self.held()
                 || self.hung
                 || self.stalled
                 || self.draw_waiting
