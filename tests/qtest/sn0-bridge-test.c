@@ -761,6 +761,8 @@ static void test_translation_entries_reset_clear(const void *data)
 #define DMA_REG_ADDRESS_HI      0x18   /* high 32 bits of the destination */
 #define DMA_REG_SOURCE_HI       0x1c   /* high 32 bits of the copy source */
 #define DMA_REG_REQ64           0x38   /* REQ64# the card sampled at reset */
+#define DMA_REG_RESULT          0x28
+#define DMA_GO_PROBE            3      /* an IOMMU_NONE lookup */
 
 /*
  * The two-node machine: a node-1 target needs the 64-bit decode, because
@@ -928,6 +930,23 @@ static void test_a_transfer_straddling_a_page(const void *data)
         g_assert_cmpuint(after[i], ==, 0);
     }
 
+    qtest_quit(qts);
+}
+
+static void test_a_probe_only_answers(const void *data)
+{
+    QTestState *qts = qtest_init(MACHINE_WITH_BRIDGE DMA_CARD);
+
+    bridge_start_the_transfer_source(qts);
+    qtest_writel(qts, WINDOW(DMA_SLOT) + DMA_REG_ADDRESS, PCI_TRANSLATED);
+    for (unsigned valid = 0; valid < 2; valid++) {
+        qtest_writeq(qts, ATE(0),
+                     ATE_ENTRY(TARGET_PAGE_A, 0) & (valid ? ~0ull : ~1ull));
+        qtest_writel(qts, WINDOW(DMA_SLOT) + DMA_REG_GO, DMA_GO_PROBE);
+        g_assert_cmpuint(qtest_readl(qts, WINDOW(DMA_SLOT) + DMA_REG_RESULT),
+                         ==, valid ? MEMTX_OK : MEMTX_DECODE_ERROR);
+        g_assert_cmphex(qtest_readl(qts, REG(BRIDGE_INT_STATUS)), ==, 0);
+    }
     qtest_quit(qts);
 }
 
@@ -5112,6 +5131,8 @@ int main(int argc, char **argv)
                         test_a_transfer_straddling_a_page);
     qtest_add_data_func("sn0/bridge/invalid-entry-transfers-nothing", NULL,
                         test_an_invalid_entry_transfers_nothing);
+    qtest_add_data_func("sn0/bridge/a-probe-only-answers", NULL,
+                        test_a_probe_only_answers);
     qtest_add_data_func("sn0/bridge/interrupt-pins-fold", NULL,
                         test_the_interrupt_pins_fold);
     qtest_add_data_func("sn0/bridge/status-follows-the-level", NULL,

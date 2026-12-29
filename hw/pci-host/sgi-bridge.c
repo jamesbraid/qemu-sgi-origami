@@ -2116,8 +2116,11 @@ static IOMMUTLBEntry sgi_bridge_dma_translate(SGIBridgeState *s,
     hwaddr fabric;
 
     trace_sgi_bridge_dma_xlate(addr, slot, flag);
-    s->dma_pci_address = addr;
-    s->dma_device = slot;
+    /* An IOMMU_NONE lookup is no DMA for an error to name. */
+    if (flag != IOMMU_NONE) {
+        s->dma_pci_address = addr;
+        s->dma_device = slot;
+    }
 
     if (addr < BRIDGE_PCI_TRANSLATED) {
         /* Local: not carried to XIO at all. */
