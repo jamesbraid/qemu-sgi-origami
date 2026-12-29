@@ -276,6 +276,27 @@ static uint8_t cmos_read(QTestState *qts, uint8_t index)
     return qtest_inb(qts, A_PIIX4_RTCD);
 }
 
+static void auto_continue(const void *data)
+{
+    const Product *p = data;
+    g_autofree char *on = g_strdup_printf("%s,auto-continue=on", p->name);
+    QTestState *qts = start(p, NO_NIC);
+
+    g_assert_cmphex(cmos_read(qts, 0x7d), ==, 0);
+    g_assert_cmphex(cmos_read(qts, 0x7e), ==, 0);
+    qtest_quit(qts);
+
+    /* The PROM consumes the marker, so a reset has to write it again. */
+    qts = qtest_initf("-machine %s " NO_NIC, on);
+    for (unsigned i = 0; i < 2; i++) {
+        g_assert_cmphex(cmos_read(qts, 0x7d), ==, 0xbb);
+        g_assert_cmphex(cmos_read(qts, 0x7e), ==, 0x71);
+        cmos_write(qts, 0x7e, 0x8e);
+        qtest_system_reset(qts);
+    }
+    qtest_quit(qts);
+}
+
 /* The PIIX4's and the Super I/O's clock RAMs share ports 0x70 and 0x71. */
 static void two_cmos(const void *data)
 {
@@ -1705,6 +1726,7 @@ int main(int argc, char **argv)
         { "cpuid-leaf2", cpuid_leaf2 },
         { "port61-refresh", port61_refresh_toggles },
         { "two-cmos", two_cmos },
+        { "auto-continue", auto_continue },
         { "tpr-patching", tpr_patching },
         { "tpr-guest", tpr_guest },
     };

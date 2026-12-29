@@ -1711,6 +1711,11 @@ self-test row ``0xe1`` to stay unrun, as it does: its flags carry no mode bit.
 On the path after a self-test reset, extended CMOS byte ``0x8b`` with bit 1 set
 makes the PROM store ``0xba`` in byte ``0x8c`` and enter its serial manager.
 
+On the model a cold start fails the configuration check, and the clock check
+fails in most runs, so the PROM usually waits for Esc. ``-machine
+visws320,auto-continue=on`` (also on ``visws540``) writes the marker above at
+every reset, and the PROM goes on by itself. It is off by default.
+
 The PROM's V86 set-up runs only if the console setting does not begin with
 ``d`` or ``D``, a BIOS-skip setting does not begin with ``y``, the board is
 newer than the second generation unless a setting overrides that, and either
