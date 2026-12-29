@@ -35,7 +35,9 @@ const RECORD: u64 = 135;
 const RUN: u32 = 4096;
 
 /// Words a vertex holds: its inputs and the vertex unit's outputs.
-const VERTEX_WORDS: usize = 4 * INPUTS + vertex::OUTPUT_WORDS;
+const VERTEX_WORDS: usize = INPUT_WORDS + vertex::OUTPUT_WORDS;
+/// Those of them uploaded, so staged a second time.
+const INPUT_WORDS: usize = 4 * INPUTS;
 
 /// Everything the kernels are given; draws that agree on all of it are recorded as one.
 #[derive(Clone, PartialEq)]
@@ -405,8 +407,8 @@ impl Batch {
             }),
         };
 
-        let consts = 4 * (cfg.vconsts.len() + cfg.fconsts.len());
-        let words = consts + shared.code.len() + program.words();
+        // Counted for every draw, though draws that merge share a run.
+        let run = run_bytes(program.words(), 4 * cfg.fconsts.len() + shared.code.len());
         let corners = corners(prims);
         let primitives = ids.len() / corners;
         let pixels = area(clip) * weight(prog, &cfg.tex);
@@ -415,7 +417,7 @@ impl Batch {
         // A part carries only the vertices it names, so cutting does not repeat the draw's.
         let vertices = if cut { each * corners } else { states.len() };
         let packet = cfg.packet_words() as usize;
-        let cost = cost(prims, vertices, each, packet, clip, words);
+        let cost = cost(prims, vertices, each, packet, clip, run);
         let work = each as u64 * pixels;
         let close = self.used > 0 && (cut || full(self.used, self.bytes, self.work, cost, work));
         if (close && !cut && !self.flights.is_empty()) || self.flights.len() >= FLIGHTS {
@@ -478,6 +480,8 @@ impl Batch {
         self.more.push(more);
         let counters = self.counters.get_or_insert_with(|| {
             let usage = U::STORAGE | U::COPY_SRC | U::COPY_DST;
+            // The counters and the copy of them that is read back.
+            self.bytes += u64::from(SLOTS) * 64;
             ctx.gpu
                 .buffer("r300 draw counters", u64::from(SLOTS) * 32, usage)
         });
@@ -781,25 +785,33 @@ fn corners(prims: Prims) -> usize {
     }
 }
 
-/// The buffers a point draw holds, near enough; `words` of constants and code.
-fn draw_bytes(vertices: usize, points: usize, words: usize) -> u64 {
-    let frames = VERTEX_WORDS * vertices;
-    4 * (words + frames) as u64 + (4 * RECORD + 16) * points as u64
+/// What a run holds whatever its size: the vertex kernel's parameters, `frag` words of constants
+/// and code, each with the copy it is uploaded from, and its small buffers.
+fn run_bytes(program: usize, frag: usize) -> u64 {
+    let params = vertex::HEADER + 4 * CONSTS + program + 1;
+    4 * 2 * (params + frag) as u64 + 2048
+}
+
+/// The buffers a point draw holds, never fewer than it allocates.
+fn draw_bytes(vertices: usize, points: usize, run: u64) -> u64 {
+    // A record, and the id, slot and half sizes with their upload.
+    let each = (4 * RECORD + 32) * points as u64;
+    let held = 4 * (VERTEX_WORDS + INPUT_WORDS) as u64 * vertices as u64;
+    run + held + each + 512 * points.div_ceil(PASS) as u64
 }
 
 /// As `draw_bytes` for triangles: clip vertices of `packet` words, a record for every clipped
-/// triangle and the tile masks of a box of `tiles`.
-fn triangle_bytes(
-    vertices: usize,
-    primitives: usize,
-    packet: usize,
-    tiles: u64,
-    words: usize,
-) -> u64 {
+/// triangle, the tile masks of a box of `tiles` and the staged uploads of each pass.
+fn triangle_bytes(vertices: usize, primitives: usize, packet: usize, tiles: u64, run: u64) -> u64 {
     let held = VERTEX_WORDS + 4 + packet;
     let each = u64::from(RECORDS) * (19 + 3 * packet as u64) * 4;
-    let masked = primitives.min(pass_primitives(tiles) as usize) as u64;
-    4 * (words + held * vertices) as u64 + each * primitives as u64 + 2 * tiles * masked
+    let masked = primitives.min(pass_primitives(tiles) as usize);
+    let mask = 4 * tiles * (masked as u64 * u64::from(RECORDS)).div_ceil(32);
+    // Indices and counter slots, twice; then each pass's counts, order and parameters.
+    let lists = 32 * primitives as u64 + 64 * masked as u64;
+    let passes = 512 * primitives.div_ceil(masked.max(1)) as u64;
+    let held = 4 * (held + INPUT_WORDS) as u64 * vertices as u64;
+    run + held + each * primitives as u64 + mask + lists + passes
 }
 
 /// The bytes one submission of a draw holds. A line is set up as a triangle is.
@@ -809,13 +821,13 @@ fn cost(
     primitives: usize,
     packet: usize,
     clip: (i32, i32, i32, i32),
-    words: usize,
+    run: u64,
 ) -> u64 {
     match prims {
-        Prims::Points(_) => draw_bytes(vertices, primitives, words),
+        Prims::Points(_) => draw_bytes(vertices, primitives, run),
         Prims::Triangles(_) | Prims::Lines(_) => {
             let tiles = ((clip.2 >> 4) - (clip.0 >> 4) + 1) * ((clip.3 >> 4) - (clip.1 >> 4) + 1);
-            triangle_bytes(vertices, primitives, packet, tiles.max(0) as u64, words)
+            triangle_bytes(vertices, primitives, packet, tiles.max(0) as u64, run)
         }
     }
 }
@@ -896,6 +908,20 @@ mod tests {
         // The box is 4 by 2 tiles.
         let lines = cost(Prims::Lines(&[]), 4096, 2048, 4, (0, 0, 63, 31), 0);
         assert_eq!(lines, triangle_bytes(4096, 2048, 4, 8, 0));
+    }
+
+    #[test]
+    fn a_draws_uploads_are_counted_with_what_they_fill() {
+        let vertex = 4 * (VERTEX_WORDS + 4 * INPUTS) as u64;
+        assert!(draw_bytes(4096, 4096, 0) >= 4096 * (vertex + 4 * RECORD + 32));
+        assert!(triangle_bytes(4095, 1365, 4, 1, 0) >= 4095 * vertex);
+        let params = (vertex::HEADER + 4 * CONSTS) as u64;
+        assert!(run_bytes(0, 512) >= 4 * 2 * (params + 512));
+        // A pass's head and box with their uploads, and its dispatch arguments.
+        let pass = 4 * 2 * (48 + 5) + 16;
+        let points = 64 * PASS;
+        let filled = points as u64 * (4 * RECORD + 32);
+        assert!(draw_bytes(0, points, 0) >= filled + 64 * pass);
     }
 
     /// No cut leaves more than one primitive past the work bound.

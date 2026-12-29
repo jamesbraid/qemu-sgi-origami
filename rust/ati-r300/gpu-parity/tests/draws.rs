@@ -965,37 +965,109 @@ fn far_flung_screen_triangles_and_a_long_strip_match_the_cpu_engine() {
     }
 }
 
+/// The primitive type of each kind the pipeline draws: triangles, lines, points and point sprites.
+const KINDS: [(u32, bool); 4] = [(4, false), (2, false), (1, false), (1, true)];
+
+fn of_kind(sprite: bool) -> Scene {
+    let mut s = scene();
+    s.extra.push((0x421c, vec![point_size(4, 4)]));
+    // GA_LINE_CNTL: a width of 2 pixels with square ends.
+    s.extra.push((0x4234, vec![12 | 2 << 16]));
+    s.extra
+        .push((0x4008, vec![u32::from(sprite) * (1 | 1 << 16)]));
+    s
+}
+
 /// The batch cap counts an estimate, so a draw's real buffers must not pass it.
 #[test]
-fn the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it() {
+fn the_largest_draw_of_each_primitive_allocates_no_more_than_the_batch_counts_for_it() {
     for ctx in own_contexts() {
         let name = ctx.adapter();
-        let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
-        let mut b = Bench::new(Box::new(gpu));
-        // A small draw first, so the kernels' and counters' buffers are in the baseline.
-        let pos = [[0.0, 0.0, 0.0, 1.0]; 3];
-        draw(&mut b, &scene(), 4, &pos, &pos);
-        let Some(before) = ctx.allocated() else {
-            eprintln!("no allocator report on {name}");
-            continue;
-        };
-        let mut p = scene().program();
-        // Small, so the draw is not cut to the work bound.
-        p.0.extend(scissor(0, 0, 63, 31));
-        p.0.extend(load_arrays(&[(VERTS, 4), (COLORS, 4)]));
-        // Stride 0 for both arrays: 65535 vertices out of one.
-        let at = p.0.len() - 3;
-        p.0[at] = 4 | 4 << 16;
-        p.0.extend(draw_list(4, 65535));
-        b.submit_ib(&p.0);
-        assert_eq!(b.fault(), None);
-        assert_eq!(b.eng.stats().triangles, 1 + 21845, "{:?}", b.notes());
-        let (estimate, during) = ctx.batch_memory();
-        let real = during - before;
-        println!("MEMORY on {name}: estimated {estimate}, allocated {real}");
-        assert!(real > 1 << 20, "{name}: the report saw {real} bytes");
-        assert!(real <= estimate, "{name}: {real} bytes against {estimate}");
+        for (prim, sprite) in KINDS {
+            let what = format!("primitive {prim}, sprite {sprite}");
+            let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+            let mut b = Bench::new(Box::new(gpu));
+            // A small draw first, so the kernels' and counters' buffers are in the baseline.
+            let pos = [[0.0, 0.0, 0.0, 1.0]; 3];
+            draw(&mut b, &of_kind(sprite), prim, &pos, &pos);
+            b.settle();
+            let Some(before) = ctx.allocated() else {
+                eprintln!("no allocator report on {name}");
+                continue;
+            };
+            let mut p = of_kind(sprite).program();
+            // Small, so the draw is not cut to the work bound.
+            p.0.extend(scissor(0, 0, 63, 31));
+            p.0.extend(load_arrays(&[(VERTS, 4), (COLORS, 4)]));
+            // Stride 0 for both arrays: 65535 vertices out of one.
+            let at = p.0.len() - 3;
+            p.0[at] = 4 | 4 << 16;
+            p.0.extend(draw_list(prim, 65535));
+            b.submit_ib(&p.0);
+            assert_eq!(b.fault(), None, "{:?}", b.notes());
+            assert_eq!(b.eng.stats().refused, 0, "{what}: {:?}", b.notes());
+            assert_eq!(b.eng.stats().draws, 2, "{what}: {:?}", b.notes());
+            let (estimate, during) = ctx.batch_memory();
+            let real = during - before;
+            println!("MEMORY on {name}, {what}: estimated {estimate}, allocated {real}");
+            assert!(real > 1 << 20, "{name}: the report saw {real} bytes");
+            assert!(
+                real <= estimate,
+                "{name}, {what}: {real} against {estimate}"
+            );
+        }
     }
+}
+
+/// Draws that alternate their state are a run each, whose small buffers and staged uploads count.
+#[test]
+fn a_batch_of_separate_runs_allocates_no_more_than_it_counts() {
+    let tri = window(&[(1.0, 1.0), (30.0, 2.0), (3.0, 30.0)]);
+    let colors = VERTS + 0x1_0000;
+    let mut over = Vec::new();
+    for ctx in own_contexts() {
+        let cases = [(1, 0, 2000), (200, 0, 31), (200, 0, 2000), (200, 250, 31)];
+        for ((prim, sprite), (draws, extra, rows)) in
+            KINDS.into_iter().flat_map(|k| cases.map(|c| (k, c)))
+        {
+            let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
+            let mut b = Bench::new(Box::new(gpu));
+            b.ram.put(VERTS, &floats(&tri));
+            b.ram.put(colors, &floats(&[1.0; 12]));
+            let mut s = of_kind(sprite);
+            s.vs = vs_transform();
+            let input = vsrc(1, 0, XYZW);
+            s.vs.extend((0..extra).map(|_| vinst(V_MAD, false, 0, 2, 15, [input; 3])));
+            s.extra
+                .push((0x43e0, scissor(0, 0, 63, rows)[1..].to_vec()));
+            let mut setup = s.program();
+            setup.0.extend(load_arrays(&[(VERTS, 4), (colors, 4)]));
+            // The kernels and the board are allocated before the baseline.
+            let mut p = setup;
+            p.0.extend(draw_list(prim, 3));
+            b.submit_ib(&p.0);
+            b.settle();
+            let Some(before) = ctx.allocated() else {
+                continue;
+            };
+            let mut p = s.program();
+            p.0.clear();
+            for i in 0..draws {
+                p.reg(0x4e04, &[[0, 1 | 4 | 33 << 16 | 33 << 24][i & 1]]);
+                p.0.extend(draw_list(prim, 3));
+            }
+            b.submit_ib(&p.0);
+            assert_eq!(b.fault(), None, "{:?}", b.notes());
+            let (estimate, during) = ctx.batch_memory();
+            let real = during - before;
+            if real > estimate {
+                let what =
+                    format!("primitive {prim} {sprite}: {draws} draws, {extra} more, {rows} rows");
+                over.push(format!("{what}: {real} of {estimate} bytes"));
+            }
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
 }
 
 // ------------------------------------------------------------- system memory

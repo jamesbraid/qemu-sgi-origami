@@ -12,7 +12,7 @@ pub const OUTPUT_WORDS: usize = 128;
 /// Words with `Record::Registers`: outputs, temporaries, alternates, A0, inputs.
 pub const REGISTER_WORDS: usize = 468;
 
-const HEADER: usize = 16;
+pub(super) const HEADER: usize = 16;
 const NONE: u32 = u32::MAX;
 
 /// The kernel: the fp32 library, its additions and `vertex.wgsl`.
