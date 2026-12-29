@@ -152,7 +152,13 @@ class DebianImageWorkflowTests(unittest.TestCase):
         self.assertIn('workflow_dispatch', triggers)
 
         job = wf['jobs']['publish']
-        self.assertIn("github.repository == 'jamesb/qemu'", job['if'])
+        self.assertEqual(
+            job['if'],
+            "${{ (github.repository == 'jamesb/qemu' || "
+            "github.repository == 'irixfans/qemu') && "
+            "github.server_url != 'https://github.com' && "
+            "(github.event_name != 'pull_request' || "
+            "github.event.pull_request.head.repo.full_name == github.repository) }}")
         self.assertIn("github.server_url != 'https://github.com'", job['if'])
         self.assertIn("github.event_name != 'pull_request'", job['if'])
         self.assertIn(

@@ -38,9 +38,12 @@ class DocsPublishWorkflowTests(unittest.TestCase):
 
     def test_job_skips_forks_the_mirror_and_other_branches(self):
         cond = JOB['if']
-        self.assertIn("github.repository == 'jamesb/qemu'", cond)
-        self.assertIn("github.server_url != 'https://github.com'", cond)
-        self.assertIn("github.ref == 'refs/heads/sgi-origami'", cond)
+        self.assertEqual(
+            cond,
+            "${{ (github.repository == 'jamesb/qemu' || "
+            "github.repository == 'irixfans/qemu') && "
+            "github.server_url != 'https://github.com' && "
+            "github.ref == 'refs/heads/sgi-origami' }}")
 
     def test_missing_credentials_skip_every_later_step(self):
         first = JOB['steps'][0]
@@ -85,9 +88,9 @@ class DocsPublishWorkflowTests(unittest.TestCase):
 
     def test_source_links_point_at_the_mirror_not_upstream(self):
         prefix = JOB['env']['SOURCE_URL_PREFIX']
-        self.assertTrue(prefix.startswith('https://github.com/'))
-        self.assertTrue(prefix.endswith('/blob/sgi-origami/docs/'))
-        self.assertNotIn('gitlab', prefix)
+        self.assertEqual(
+            prefix,
+            'https://github.com/irixfans/qemu-sgi-origami/blob/sgi-origami/docs/')
         build = STEPS['build the manual']['run']
         self.assertIn('-A source_url_prefix="$SOURCE_URL_PREFIX"', build)
 

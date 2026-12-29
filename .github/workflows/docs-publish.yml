@@ -51,7 +51,7 @@ concurrency:
 
 jobs:
   publish:
-    if: ${{ github.repository == 'jamesb/qemu' && github.server_url != 'https://github.com' && github.ref == 'refs/heads/sgi-origami' }}
+    if: ${{ (github.repository == 'jamesb/qemu' || github.repository == 'irixfans/qemu') && github.server_url != 'https://github.com' && github.ref == 'refs/heads/sgi-origami' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
@@ -59,7 +59,7 @@ jobs:
     env:
       # The mirror that readers of the published manual can browse. The
       # build points each page's source link here, not at upstream.
-      SOURCE_URL_PREFIX: https://github.com/jamesbraid/qemu-sgi-origami/blob/sgi-origami/docs/
+      SOURCE_URL_PREFIX: https://github.com/irixfans/qemu-sgi-origami/blob/sgi-origami/docs/
     steps:
       # Decide first, so a repository without credentials does no work.
       # The values are only tested for emptiness and never printed.
