@@ -2017,7 +2017,7 @@ static void wait_for_waiting_update(int fd)
 }
 
 /* The same when a screendump's compose is what runs the draw. */
-static void test_gpu_fence_ahead_under_a_screendump(void)
+static void fence_under_a_screendump(bool ahead)
 {
     g_autofree char *dir = NULL, *file = NULL, *sock = NULL, *arg = NULL;
     const uint64_t back = TARGET + 0x2e00;
@@ -2035,7 +2035,7 @@ static void test_gpu_fence_ahead_under_a_screendump(void)
     arg = g_strdup_printf("-monitor unix:%s,server=on,wait=off", sock);
     qts = ring_fence_and_draw(arg, "id=card,monitor=vga,x-gpu=on,"
                               "x-test-gpu=on,"
-                              "x-test-collect-delay-ns=1000000", true);
+                              "x-test-collect-delay-ns=1000000", ahead);
     xga_mode(qts);
     fd = unix_connect(sock, &error_abort);
     qtest_qmp_send(qts, "{'execute': 'screendump', 'arguments': "
@@ -2049,6 +2049,14 @@ static void test_gpu_fence_ahead_under_a_screendump(void)
     }
     g_assert_true(qdict_haskey(rsp, "return"));
     qobject_unref(rsp);
+    g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 1);
+    g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, ahead ? 0xcafe0001 : 0);
+    g_assert_cmphex(qtest_readl(qts, back), ==, ahead ? 0xcafe0001 : 0);
+    /* The trap's collect, then the pump's bottom half: neither is instant. */
+    for (int i = 0; i < 1000 && reg_read(qts, R_SCRATCH_REG0) != 0xcafe0001;
+         i++) {
+        qtest_clock_step(qts, 1000 * 1000);
+    }
     g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0xcafe0001);
     g_assert_cmphex(qtest_readl(qts, back), ==, 0xcafe0001);
     close(fd);
@@ -2057,6 +2065,17 @@ static void test_gpu_fence_ahead_under_a_screendump(void)
     unlink(sock);
     rmdir(dir);
 }
+static void test_gpu_fence_ahead_under_a_screendump(void)
+{
+    fence_under_a_screendump(true);
+}
+
+/* The compose's first call sizes the head; its second must not parse on. */
+static void test_gpu_fence_behind_under_a_screendump(void)
+{
+    fence_under_a_screendump(false);
+}
+
 /* A reset drops the collect a screendump waits for; it must still end. */
 static void test_gpu_reset_under_a_screendump(void)
 {
@@ -2457,6 +2476,8 @@ int main(int argc, char **argv)
                    test_gpu_reset_under_a_screendump);
     qtest_add_func("ati-r300/gpu-fence-ahead-under-a-screendump",
                    test_gpu_fence_ahead_under_a_screendump);
+    qtest_add_func("ati-r300/gpu-fence-behind-under-a-screendump",
+                   test_gpu_fence_behind_under_a_screendump);
 #endif
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
     qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);

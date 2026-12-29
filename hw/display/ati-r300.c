@@ -913,6 +913,8 @@ static void r300_compose(R300Head *h)
     r = iris_engine_scanout(s->engine, h->index, h->next, h->cap, &w, &hgt);
     if (r == IRIS_ENGINE_ERROR && w && hgt && (uint64_t)w * hgt <= 1u << 26) {
         r300_head_size(h, (size_t)w * hgt);
+        /* The first call may have trapped a draw: hold before running on. */
+        r300_fb_remap(s);
         r = iris_engine_scanout(s->engine, h->index, h->next, h->cap, &w,
                                 &hgt);
     }

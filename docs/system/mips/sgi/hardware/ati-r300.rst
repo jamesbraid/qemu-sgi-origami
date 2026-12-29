@@ -2538,8 +2538,9 @@ Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
   every vCPU to leave its translation block and take the flush. What it parsed
   before the draw is written back at once, so a register and its memory
   write-back change together. The qtests ``ati-r300/gpu-fence-waits-for-flush``,
-  ``ati-r300/gpu-fence-ahead-of-a-trap`` and
-  ``ati-r300/gpu-fence-ahead-under-a-screendump`` check fences behind and ahead
+  ``ati-r300/gpu-fence-ahead-of-a-trap``,
+  ``ati-r300/gpu-fence-ahead-under-a-screendump`` and
+  ``ati-r300/gpu-fence-behind-under-a-screendump`` check fences behind and ahead
   of a trapping draw. A qtest runs no vCPU,
   so that the wait covers the flush is *inferred* from QEMU running each vCPU's
   queued work in order. The cost is one collect for each draw that widens the
