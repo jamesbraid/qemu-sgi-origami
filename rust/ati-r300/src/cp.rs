@@ -444,6 +444,11 @@ impl<M: HostMem> Cp<M> {
         self.held
     }
 
+    /// Hold the stream until `release`, with no doorbell to ask about.
+    pub fn hold(&mut self) {
+        self.held = true;
+    }
+
     /// End the hold, and forget a doorbell nobody has asked about.
     pub fn release(&mut self) {
         (self.held, self.collect_wanted) = (false, false);

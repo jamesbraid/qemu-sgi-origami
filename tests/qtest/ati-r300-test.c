@@ -1848,6 +1848,10 @@ static void test_gpu_fence_waits_for_flush(void)
     qtest_clock_step(qts, 1000 * 1000);
     g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 1);
     g_assert_cmphex(qtest_readl(qts, back), ==, 0);
+    /* A register write parses nothing on, so the register reads old too. */
+    reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002f00);
+    g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, back), ==, 0);
     /* The trap's collect. */
     qtest_clock_step(qts, 1000 * 1000);
     g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 2);
@@ -1856,6 +1860,7 @@ static void test_gpu_fence_waits_for_flush(void)
         g_usleep(1000);
     }
     g_assert_cmphex(qtest_readl(qts, back), ==, 0xcafe0001);
+    g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0xcafe0001);
     qtest_quit(qts);
 }
 

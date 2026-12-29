@@ -249,6 +249,11 @@ impl<M: HostMem> R300Engine<M> {
         self.cp.take_collect_wanted()
     }
 
+    /// Run and parse nothing more until the host has collected.
+    pub fn hold(&mut self) {
+        self.cp.hold();
+    }
+
     /// The host has collected: parse the stream again.
     pub fn release(&mut self) {
         self.upload_stale();

@@ -693,6 +693,7 @@ static void r300_own_remap(ATIR300State *s)
     /* The TLB flush is only queued; a collect waits for every vCPU. */
     if (grew) {
         s->collect_gen++;
+        ati_r300_hold(s->engine);
         r300_collect_schedule(s);
     }
 }

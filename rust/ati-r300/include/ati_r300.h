@@ -122,6 +122,9 @@ int ati_r300_guest_stores(IrisEngine *h, uint64_t off, uint64_t len);
 /* trap it and serve it with ati_r300_aperture. out holds 2 values. */
 int ati_r300_owned_span(IrisEngine *h, uint64_t *out);
 
+/* Run and parse nothing more until ati_r300_release. */
+int ati_r300_hold(IrisEngine *h);
+
 /* The shell has collected: end the hold, so the next pump parses the stream. */
 int ati_r300_release(IrisEngine *h);
 
