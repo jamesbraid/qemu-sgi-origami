@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   publish:
-    if: ${{ github.repository == 'jamesb/qemu' && github.server_url != 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ (github.repository == 'jamesb/qemu' || github.repository == 'irixfans/qemu') && github.server_url != 'https://github.com' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 45
     container:

@@ -340,7 +340,7 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         env:
           SGI_LEAK_DENYLIST: ${{ secrets.SGI_LEAK_DENYLIST }}
-          SGI_LEAK_REQUIRE: ${{ github.repository == 'jamesb/qemu' && '1' || '' }}
+          SGI_LEAK_REQUIRE: ${{ (github.repository == 'jamesb/qemu' || github.repository == 'irixfans/qemu') && '1' || '' }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           echo "no private identifiers in the change" > "$CI_STEP"
@@ -654,7 +654,7 @@ jobs:
         if: ${{ startsWith(matrix.part, 'functional') }}
         env:
           SGI_LEAK_DENYLIST: ${{ secrets.SGI_LEAK_DENYLIST }}
-          SGI_LEAK_REQUIRE: ${{ github.repository == 'jamesb/qemu' && '1' || '' }}
+          SGI_LEAK_REQUIRE: ${{ (github.repository == 'jamesb/qemu' || github.repository == 'irixfans/qemu') && '1' || '' }}
         run: |
           echo "$PART: no private identifiers in the tree" > "$CI_STEP"
           set +x

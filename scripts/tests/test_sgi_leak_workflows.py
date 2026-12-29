@@ -18,6 +18,8 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / '.github/workflows'
 SCAN = 'scripts/ci/sgi-leak-check.py'
+REQUIRE = ("${{ (github.repository == 'jamesb/qemu' || "
+           "github.repository == 'irixfans/qemu') && '1' || '' }}")
 
 
 def load(name):
@@ -46,8 +48,7 @@ class TreeScanWorkflowTests(unittest.TestCase):
         env = steps[0]['env']
         self.assertEqual(env['SGI_LEAK_DENYLIST'],
                          '${{ secrets.SGI_LEAK_DENYLIST }}')
-        self.assertIn("github.repository == 'jamesb/qemu'",
-                      env['SGI_LEAK_REQUIRE'])
+        self.assertEqual(env['SGI_LEAK_REQUIRE'], REQUIRE)
         self.assertIn('set +x', steps[0]['run'])
 
     def test_full_run_scans_the_tree_before_a_land(self):
@@ -59,8 +60,7 @@ class TreeScanWorkflowTests(unittest.TestCase):
         env = steps[0]['env']
         self.assertEqual(env['SGI_LEAK_DENYLIST'],
                          '${{ secrets.SGI_LEAK_DENYLIST }}')
-        self.assertIn("github.repository == 'jamesb/qemu'",
-                      env['SGI_LEAK_REQUIRE'])
+        self.assertEqual(env['SGI_LEAK_REQUIRE'], REQUIRE)
 
     def test_pull_request_check_stays_a_diff_scan(self):
         text, wf = load('build.yml')
@@ -72,6 +72,10 @@ class TreeScanWorkflowTests(unittest.TestCase):
         self.assertNotIn('--tree', steps[0]['run'])
         self.assertEqual(steps[0]['if'],
                          "${{ github.event_name == 'pull_request' }}")
+        env = steps[0]['env']
+        self.assertEqual(env['SGI_LEAK_DENYLIST'],
+                         '${{ secrets.SGI_LEAK_DENYLIST }}')
+        self.assertEqual(env['SGI_LEAK_REQUIRE'], REQUIRE)
 
     def test_no_workflow_prints_the_list(self):
         for path in WORKFLOWS.glob('*.yml'):

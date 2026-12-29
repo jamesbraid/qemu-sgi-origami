@@ -39,7 +39,7 @@ jobs:
       - name: no private identifiers in the tree
         env:
           SGI_LEAK_DENYLIST: ${{ secrets.SGI_LEAK_DENYLIST }}
-          SGI_LEAK_REQUIRE: ${{ github.repository == 'jamesb/qemu' && '1' || '' }}
+          SGI_LEAK_REQUIRE: ${{ (github.repository == 'jamesb/qemu' || github.repository == 'irixfans/qemu') && '1' || '' }}
         run: |
           set +x
           python3 scripts/ci/sgi-leak-check.py --tree
