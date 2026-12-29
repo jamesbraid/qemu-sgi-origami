@@ -2348,6 +2348,10 @@ static void o2_init(MachineState *machine)
     /* A host stall between IRIX's Count read and Compare write (r10000.rst). */
     object_property_set_bool(OBJECT(cpu_dev), "count-sample-window", true,
                              &error_fatal);
+    /* IRIX times a loop of seven no-ops for its delays (ip32.rst, Time). */
+    qdev_prop_set_uint32(cpu_dev, "self-loop-nops", 7);
+    qdev_prop_set_uint32(cpu_dev, "self-loop-cycles",
+                         MIPS_CPU(cpu_dev)->r10k_profile ? 3 : 9);
     cpu_big_endian = object_property_get_bool(OBJECT(cpu_dev), "big-endian",
                                               &error_fatal);
     if (s->prom_sb64_reset && g_str_equal(processor->kind, "R10000")) {

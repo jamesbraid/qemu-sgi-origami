@@ -77,6 +77,8 @@ typedef struct DisasContext {
     bool cop0_branches_reserved;
     bool mips1_cp0;
     bool pace_self_loops;
+    bool only_nops;             /* every instruction so far was a no-op */
+    bool paced_loop;            /* the block is a paced loop */
     uint64_t diagnostic_rw_bitmask;
     /*
      * Set when the block comes from a page holding a staged R10000 line,

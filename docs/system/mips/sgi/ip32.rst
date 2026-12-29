@@ -184,6 +184,27 @@ not break the station address, and the machine turns on the CPU's
 count-sample window (:ref:`sgi-r10000-count-sample-window`), which keeps a
 stall from costing IRIX its scheduler clock.
 
+IRIX counts most of its short delays in passes of a loop of seven no-ops, a
+``BGTZ`` and the counter's decrement. At start-up it times 100000 passes
+against the CRIME timer and keeps the nanoseconds a pass took, rounded down
+(*observed*, IRIX 6.5.30). A host core ran them in 0.2 to 0.3 ms, so a host
+stall of half a millisecond made every later delay several times too short.
+On such a start the audio driver gave up on the codec and IRIX had no sound.
+The machine therefore paces that loop as the Indigo does its own
+(:ref:`sgi-ip20-clock`): the processor's ``self-loop-nops`` is 7 and
+``self-loop-cycles`` is 3 on an R10000 or R12000, which take four
+instructions a cycle, and 9 on the others, one cycle an instruction
+(*approximation*: a taken branch may cost more, and the RM7000A can take two
+at once). A stall that ends before the 100000 passes are due, 1.5 ms at 195
+MHz and 4.5 ms at 200 MHz with 9 cycles, no longer shows in the result. A
+longer one still does, and so does one that ends with an interrupt pending,
+because taking an interrupt ends the catching up. With six guests on six
+host cores, sound failed in 7 of 120 starts without the pacing and in none
+of 120 with it. With ten guests on six cores it failed in 3 of 47 without
+and 6 of 48 with it, so a badly overloaded host still causes it (all
+measured on the model). A loop whose no-ops and branch lie on different
+pages is not paced.
+
 The catalogue lists no ``-icount`` shift for this machine. With
 ``-icount shift=3,align=off,sleep=off`` IRIX 6.5.30 ran at 2.1 times the
 wall clock idle and 4.1 times with a busy loop; ``align=on,sleep=on`` held
