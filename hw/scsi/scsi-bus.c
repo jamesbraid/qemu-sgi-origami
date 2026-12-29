@@ -735,7 +735,7 @@ static int32_t scsi_target_send_command(SCSIRequest *req, uint8_t *buf)
         break;
     case REQUEST_SENSE:
         scsi_target_alloc_buf(&r->req, scsi_sense_len(req));
-        if (req->lun != 0) {
+        if (req->lun != 0 && req->lun != req->dev->lun) {
             const struct SCSISense sense = SENSE_CODE(LUN_NOT_SUPPORTED);
 
             r->len = scsi_build_sense_buf(r->buf, req->cmd.xfer,
