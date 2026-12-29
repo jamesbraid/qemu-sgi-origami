@@ -131,6 +131,7 @@ struct SGIBridgeDMATestState {
 /* What a write to REG_GO asks for. */
 #define GO_FILL         1      /* write the seeded pattern at REG_ADDRESS */
 #define GO_COPY         2      /* read REG_SOURCE, write REG_ADDRESS */
+#define GO_PROBE        3      /* does REG_ADDRESS translate? no access */
 
 /*
  * The second BAR's registers. The fixed value is asymmetric end to end so a
@@ -321,6 +322,23 @@ static void sgi_bridge_dma_test_copy(SGIBridgeDMATestState *s)
     s->result = sgi_bridge_dma_test_transfer(s, s->address, buf, true);
 }
 
+/* The lookup a card that reads ahead of its accesses makes: IOMMU_NONE. */
+static void sgi_bridge_dma_test_probe(SGIBridgeDMATestState *s)
+{
+    AddressSpace *as = pci_device_iommu_address_space(PCI_DEVICE(s));
+    IOMMUMemoryRegion *iommu = memory_region_get_iommu(as->root);
+    IOMMUTLBEntry entry;
+
+    s->result = MEMTX_OK;
+    if (iommu) {
+        entry = memory_region_get_iommu_class_nocheck(iommu)->translate(
+            iommu, s->address, IOMMU_NONE, 0);
+        if (entry.perm == IOMMU_NONE) {
+            s->result = MEMTX_DECODE_ERROR;
+        }
+    }
+}
+
 static void sgi_bridge_dma_test_command(Object *obj, Visitor *v,
                                         const char *name, void *opaque,
                                         Error **errp)
@@ -337,6 +355,9 @@ static void sgi_bridge_dma_test_command(Object *obj, Visitor *v,
         break;
     case GO_COPY:
         sgi_bridge_dma_test_copy(s);
+        break;
+    case GO_PROBE:
+        sgi_bridge_dma_test_probe(s);
         break;
     default:
         error_setg(errp, "unknown DMA test command %u", command);
@@ -555,7 +576,9 @@ static void sgi_bridge_dma_test_write(void *opaque, hwaddr addr, uint64_t val,
         }
         break;
     case REG_GO:
-        if (val == GO_COPY) {
+        if (val == GO_PROBE) {
+            sgi_bridge_dma_test_probe(s);
+        } else if (val == GO_COPY) {
             sgi_bridge_dma_test_copy(s);
         } else {
             sgi_bridge_dma_test_go(s);

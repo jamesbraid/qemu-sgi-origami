@@ -437,6 +437,26 @@ static void dma_fill(QTestState *qts, uint64_t address, uint8_t seed)
     card_write(qts, 0xc, 1);
 }
 
+static void test_dma_probe(void)
+{
+    QTestState *qts = transport_start("");
+
+    card_write(qts, 0, 0x40000000);
+    for (unsigned valid = 0; valid < 2; valid++) {
+        qtest_writeq(qts, BASE + 0x10000, valid ? 0x8a21 : 0);
+        card_write(qts, 0xc, 3);    /* an IOMMU_NONE lookup */
+        g_assert_cmphex(card_read(qts, 0x28), ==,
+                        valid ? MEMTX_OK : MEMTX_DECODE_ERROR);
+        g_assert_cmphex(reg_read(qts, 0x100) & (1U << 30), ==, 0);
+        g_assert_cmphex(reg_read(qts, 0x170) & (1U << 30), ==, 0);
+    }
+    /* A transfer through the same entry, not valid again, does latch. */
+    qtest_writeq(qts, BASE + 0x10000, 0);
+    dma_fill(qts, 0x40000000, 0x40);
+    g_assert_cmphex(reg_read(qts, 0x100) & (1U << 30), ==, 1U << 30);
+    qtest_quit(qts);
+}
+
 static void test_dma_attributes(void)
 {
     for (unsigned converted = 0; converted < 2; converted++) {
@@ -2454,6 +2474,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sn1/xbridge/dma-conversion", test_dma_conversion);
     qtest_add_func("/sn1/xbridge/dma-memory", test_dma_memory);
     qtest_add_func("/sn1/xbridge/dma-attributes", test_dma_attributes);
+    qtest_add_func("/sn1/xbridge/dma-probe", test_dma_probe);
     qtest_add_func("/sn1/xbridge/interrupt-packets", test_interrupt_packets);
     qtest_add_func("/sn1/xbridge/unmask-asserted-pin",
                    test_unmask_asserted_pin);

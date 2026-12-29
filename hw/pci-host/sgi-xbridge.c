@@ -275,11 +275,14 @@ static IOMMUTLBEntry xbridge_dma_translate(struct XBridgeDMA *dma, hwaddr addr,
         entry.addr_mask = (1ULL << shift) - 1;
         entry.iova = addr & ~entry.addr_mask;
         if (index >= SGI_XBRIDGE_HEAD_ATE_MAPPED || !(s->ate[index] & 1)) {
-            REG(s, 0x100) |= 1U << 30;
-            REG(s, 0x170) |= 1U << 30;
-            qemu_log_mask(LOG_GUEST_ERROR,
-                          "sgi-xbridge: invalid page DMA at 0x%"
-                          HWADDR_PRIx " (entry %u)\n", addr, index);
+            /* An IOMMU_NONE lookup only asks: no DMA, so no status. */
+            if (flag != IOMMU_NONE) {
+                REG(s, 0x100) |= 1U << 30;
+                REG(s, 0x170) |= 1U << 30;
+                qemu_log_mask(LOG_GUEST_ERROR,
+                              "sgi-xbridge: invalid page DMA at 0x%"
+                              HWADDR_PRIx " (entry %u)\n", addr, index);
+            }
             goto out;
         }
         ate = s->ate[index];
