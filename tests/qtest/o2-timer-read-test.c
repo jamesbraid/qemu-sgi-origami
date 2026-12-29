@@ -2,8 +2,10 @@
 /*
  * CRIME timer reads under icount: the value is the count at the load
  * itself, and a load through an uncached base must not rewind the TB.
+ * Without icount, the timer times the loop IRIX calibrates its delays with.
  */
 #include "qemu/osdep.h"
+#include "qemu/units.h"
 #include "libqtest.h"
 #include "sn0-user-image.h"
 
@@ -244,9 +246,107 @@ static void test_timer_read(void)
     g_assert_cmpint(unlink(log_path), ==, 0);
 }
 
+#define DELAY_PASSES 50000
+
+/* Time DELAY_PASSES of a loop of @nops no-ops twice, and store the second. */
+static uint32_t time_delay_loop(const char *options, unsigned int nops,
+                                bool page_end)
+{
+    g_autofree SN0Image *p = g_new0(SN0Image, 1);
+    g_autofree char *path = NULL;
+    unsigned int twice, loop;
+    uint32_t ticks;
+    SgiWait wait;
+    QTestState *qts;
+
+    sn0_emit_li(p, R_T0, SN0_STATUS_KERNEL);
+    sn0_emit_mtc0(p, R_T0, 12);
+    sn0_emit_li(p, R_S0, STATE_GUEST);
+    sn0_emit_li64(p, R_A1, KSEG1_CRIME);
+    sn0_emit_i(p, SN0_OPC_ORI, 0, R_S2, 2);
+    twice = p->pos;
+    /* Time spent outside the loop is not time in its next run. */
+    sn0_emit_li(p, R_T0, 100000);
+    loop = p->pos;
+    sn0_emit_i(p, OPC_DADDIU, R_T0, R_T0, -1);
+    sn0_patch_branch(p, sn0_emit_branch(p, SN0_OPC_BNE, R_T0, 0), loop);
+    sn0_emit_li(p, R_S1, DELAY_PASSES);
+    /* With @page_end the branch ends its page: the slot is a new block. */
+    while (page_end && (p->pos + 4 + nops * 4) % 0x1000 != 0xffc) {
+        sn0_emit(p, 0);
+    }
+    sn0_emit(p, mips_sd(0, R_A1, 0));
+    loop = p->pos;
+    for (unsigned int i = 0; i < nops; i++) {
+        sn0_emit(p, 0);
+    }
+    sn0_emit_i(p, SN0_OPC_BNE, R_S1, 0, 0);
+    sn0_emit_i(p, OPC_DADDIU, R_S1, R_S1, -1);
+    sn0_patch_branch(p, p->pos - 8, loop);
+    sn0_emit(p, mips_ld(R_T0, R_A1, 0));
+    sn0_emit_i(p, SN0_OPC_SW, R_S0, R_T0, RESULTS);
+    sn0_emit_i(p, OPC_DADDIU, R_S2, R_S2, -1);
+    sn0_patch_branch(p, sn0_emit_branch(p, SN0_OPC_BNE, R_S2, 0), twice);
+    sn0_emit_i(p, SN0_OPC_ORI, 0, R_T0, 1);
+    sn0_emit_i(p, SN0_OPC_SW, R_S0, R_T0, DONE);
+    sn0_patch_branch(p, sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0), PARK);
+    g_assert_cmpuint(p->pos, <=, PARK);
+    p->pos = PARK;
+    sn0_emit_park(p);
+
+    path = sn0_image_write(p, "o2-delay-loop");
+    /* The board machine takes only a whole flash. */
+    g_assert_cmpint(truncate(path, 512 * KiB), ==, 0);
+    qts = qtest_initf("-M o2,%s,password-clear-input=0,"
+                      "rom-image=%s,rom-size=524288,"
+                      "rom-offset=0,rom-pad-byte=238 "
+                      "-m 64M -nodefaults -accel tcg -S", options, path);
+    unlink(path);
+    qtest_writel(qts, STATE_FULL + DONE, 0);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "delay loop");
+    while (qtest_readl(qts, STATE_FULL + DONE) != 1) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    ticks = qtest_readl(qts, STATE_FULL + RESULTS);
+    qtest_quit(qts);
+    g_test_message("%s nops %u page_end %d: %u ticks", options, nops, page_end,
+                   ticks);
+    return ticks;
+}
+
+/* IRIX's delay loop takes the processor's cycles, not the host's. */
+static void test_delay_loop(void)
+{
+    static const struct {
+        const char *options;
+        unsigned int pass_ns;
+        bool page_end;
+    } loops[] = {
+        { "register-test-profile=on", 15, false },
+        { "processor=r5000-200mhz-1mb", 45, false },
+        /* Unpaced, this costs the host more than an R10000's 15 ns. */
+        { "processor=r5000-200mhz-1mb", 45, true },
+    };
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    for (unsigned int i = 0; i < ARRAY_SIZE(loops); i++) {
+        uint32_t ticks = time_delay_loop(loops[i].options, 7,
+                                         loops[i].page_end);
+
+        /* The timer ticks every 15 ns; the first pass is not paced. */
+        g_assert_cmpuint(ticks, >=,
+                         (DELAY_PASSES - 100) * loops[i].pass_ns / 15);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/o2/timer-read/icount", test_timer_read);
+    qtest_add_func("/o2/timer-read/delay-loop", test_delay_loop);
     return g_test_run();
 }
