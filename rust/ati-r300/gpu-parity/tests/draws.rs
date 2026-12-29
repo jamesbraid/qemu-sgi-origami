@@ -8,7 +8,7 @@ use ati_r300::acceptance::{
     V_MAD, XYZW,
 };
 use ati_r300::backend::{Backend, Cpu};
-use ati_r300::gpu::{GpuContext, WgpuBackend};
+use ati_r300::gpu::{one_device_at_a_time, GpuContext, WgpuBackend};
 use ati_r300::mem::{HostMem, Swap};
 use ati_r300::state::Chip;
 use ati_r300_gpu_parity::common::{program_regs, Rng};
@@ -1519,7 +1519,8 @@ fn two_engines_on_one_device_each_draw_as_the_cpu_engine_does() {
             software,
             ..Default::default()
         };
-        let gpu = match Gpu::new(&opts, GpuLoss::new().callback()) {
+        let made = one_device_at_a_time(|| Gpu::new(&opts, GpuLoss::new().callback()));
+        let gpu = match made {
             Ok(gpu) => gpu,
             Err(e) => {
                 eprintln!("no GPU (software={software}): {e}");
@@ -1528,6 +1529,7 @@ fn two_engines_on_one_device_each_draw_as_the_cpu_engine_does() {
         };
         let name = gpu.caps.adapter.clone();
         if seen.contains(&name) {
+            one_device_at_a_time(|| drop(gpu));
             continue;
         }
         seen.push(name.clone());
@@ -1579,6 +1581,7 @@ fn two_engines_on_one_device_each_draw_as_the_cpu_engine_does() {
         }
         assert!(fragments > 10_000, "the scenes stored {fragments} pixels");
         println!("PARITY two engines on {name}: 2 rounds, {fragments} fragments");
+        one_device_at_a_time(|| drop(gpu));
     }
     assert!(!seen.is_empty(), "no Vulkan adapter");
 }

@@ -194,6 +194,9 @@ pub const PROGRAMS: usize = 64;
 /// for it. The first device error (or loss) is remembered and fails every
 /// later dispatch.
 pub struct GpuContext {
+    /// First and last: the device is dropped with [`DEVICES`] held.
+    #[cfg(any(test, feature = "acceptance"))]
+    _closing: Closing,
     gpu: Arc<Gpu>,
     lost: Arc<Mutex<Option<String>>>,
     pipes: Mutex<HashMap<(u64, String), Pipe>>,
@@ -207,6 +210,47 @@ pub struct GpuContext {
     /// The last batch's estimated bytes, and the device's allocation as it was submitted.
     #[cfg(any(test, feature = "acceptance"))]
     memory: Mutex<(u64, u64)>,
+    #[cfg(any(test, feature = "acceptance"))]
+    _closed: Closed,
+}
+
+/// Test harnesses make and drop devices in parallel, which hangs the NVIDIA driver.
+#[cfg(any(test, feature = "acceptance"))]
+static DEVICES: Mutex<()> = Mutex::new(());
+
+/// Run `f`, which makes or drops a device, while no other thread does.
+#[cfg(any(test, feature = "acceptance"))]
+pub fn one_device_at_a_time<T>(f: impl FnOnce() -> T) -> T {
+    let _held = DEVICES.lock();
+    f()
+}
+
+#[cfg(any(test, feature = "acceptance"))]
+thread_local! {
+    static CLOSING: std::cell::RefCell<Option<parking_lot::MutexGuard<'static, ()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(any(test, feature = "acceptance"))]
+#[derive(Default)]
+struct Closing;
+
+#[cfg(any(test, feature = "acceptance"))]
+impl Drop for Closing {
+    fn drop(&mut self) {
+        CLOSING.set(Some(DEVICES.lock()));
+    }
+}
+
+#[cfg(any(test, feature = "acceptance"))]
+#[derive(Default)]
+struct Closed;
+
+#[cfg(any(test, feature = "acceptance"))]
+impl Drop for Closed {
+    fn drop(&mut self) {
+        CLOSING.take();
+    }
 }
 
 impl GpuContext {
@@ -238,6 +282,8 @@ impl GpuContext {
             software,
             ..Default::default()
         };
+        #[cfg(any(test, feature = "acceptance"))]
+        let _held = DEVICES.lock();
         let gpu = Gpu::new(
             &opts,
             Box::new(move |why| {
@@ -245,6 +291,8 @@ impl GpuContext {
             }),
         )?;
         Ok(Arc::new(GpuContext {
+            #[cfg(any(test, feature = "acceptance"))]
+            _closing: Closing,
             gpu,
             lost,
             pipes: Mutex::default(),
@@ -256,6 +304,8 @@ impl GpuContext {
             batches: Default::default(),
             #[cfg(any(test, feature = "acceptance"))]
             memory: Default::default(),
+            #[cfg(any(test, feature = "acceptance"))]
+            _closed: Closed,
         }))
     }
 
@@ -268,6 +318,8 @@ impl GpuContext {
             sink.lock().get_or_insert_with(|| why.to_string());
         });
         Arc::new(GpuContext {
+            #[cfg(any(test, feature = "acceptance"))]
+            _closing: Closing,
             gpu,
             lost,
             pipes: Mutex::default(),
@@ -279,6 +331,8 @@ impl GpuContext {
             batches: Default::default(),
             #[cfg(any(test, feature = "acceptance"))]
             memory: Default::default(),
+            #[cfg(any(test, feature = "acceptance"))]
+            _closed: Closed,
         })
     }
 
@@ -380,11 +434,12 @@ impl GpuContext {
 pub(crate) static KERNEL_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 pub struct WgpuBackend {
-    ctx: Arc<GpuContext>,
     batch: batch::Batch,
     /// Expanded vertex programs by their words; no more than [`PROGRAMS`].
     programs: HashMap<Vec<u32>, Arc<vertex::Program>>,
     board: Resident,
+    /// Last, so the device goes in the context's drop, after every buffer, under its lock.
+    ctx: Arc<GpuContext>,
 }
 
 impl WgpuBackend {
