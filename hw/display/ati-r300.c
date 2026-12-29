@@ -456,11 +456,7 @@ static void r300_pump(ATIR300State *s)
     iris_engine_wait_idle(s->engine, now, R300_SLICE_NS, &idle);
     /* Before advance: it can write the fence that tells the guest to look. */
     r300_own_remap(s);
-    if (s->collect_pending && idle.state != IRIS_ENGINE_FAULTED) {
-        /* A new trap: its flush has to reach every vCPU first. */
-        s->in_pump = false;
-        return;
-    }
+    /* A held stream parses nothing here; what it did parse is written back. */
     iris_engine_advance(s->engine, now, &pump);
     r300_fb_remap(s);
     r300_drain(s);
@@ -886,6 +882,17 @@ static void r300_set_mode(R300Head *h, uint32_t w, uint32_t hgt,
     });
 }
 
+/* The fences and interrupts of what the stream has parsed. */
+static void r300_write_back(ATIR300State *s, uint64_t now)
+{
+    IrisEnginePump pump;
+
+    iris_engine_advance(s->engine, now, &pump);
+    r300_drain(s);
+    r300_sync_dirty(s);
+    r300_update_irq(s);
+}
+
 /*
  * Before an update resolves lines: compose the head's picture, and mark the
  * lines that differ from what it shows. A new size is a new mode. A head
@@ -911,6 +918,10 @@ static void r300_compose(R300Head *h)
     }
     /* The refresh ran queued work, which may have set a surface. */
     r300_fb_remap(s);
+    if (s->collect_pending) {
+        /* It may have trapped one: write back what it parsed before that. */
+        r300_write_back(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
     if (r == IRIS_ENGINE_FAULT) {
         r300_check_fault(s);
         return;

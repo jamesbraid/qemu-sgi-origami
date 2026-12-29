@@ -1876,10 +1876,11 @@ static void test_gpu_screendump_collects(void)
 }
 
 /*
- * A draw traps its target; the fence after it waits for the collect bottom
- * half, which waits for every vCPU to have flushed its TLB.
+ * A card at its doorbell, whose indirect buffer writes SCRATCH_REG0 before
+ * or after a draw that traps its target. The write-back is at TARGET + 0x2e00.
  */
-static void test_gpu_fence_waits_for_flush(void)
+static QTestState *ring_fence_and_draw(const char *args, const char *device,
+                                       bool ahead)
 {
     static const uint32_t verts[] = {
         0xbf800000, 0xbf800000, 0, 0x40400000, 0xbf800000, 0, 0xbf800000,
@@ -1890,24 +1891,20 @@ static void test_gpu_fence_waits_for_flush(void)
     const uint32_t ring[] = { 1 << 16 | R_CP_IB_BASE >> 2, ORDER_IB,
                               ARRAY_SIZE(order_draw) + 2 };
     const uint32_t scratch[] = { R_SCRATCH_REG0 >> 2, 0xcafe0001 };
-    const uint64_t back = TARGET + 0x2e00;
     QTestState *qts;
 
-    if (!qtest_gpu_opens(NULL)) {
-        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
-        return;
-    }
-    qts = start("id=card,x-gpu=on,x-test-gpu=on,"
-                "x-test-collect-delay-ns=1000000", NULL);
+    qts = start_with(args, device, NULL);
     qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
     enable(qts);
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     qtest_writeq(qts, HEAD(0) + 0x80, 0);           /* direct map: widget 0 */
     qtest_writeq(qts, DEVICE_REG(SLOT), 0);         /* the PIC swaps dwords */
     put_dwords(qts, TARGET + 0x1000, ring, ARRAY_SIZE(ring));
-    put_dwords(qts, TARGET + (ORDER_IB & 0xffff), order_draw,
-               ARRAY_SIZE(order_draw));
-    put_dwords(qts, TARGET + (ORDER_IB & 0xffff) + 4 * ARRAY_SIZE(order_draw),
+    put_dwords(qts, TARGET + (ORDER_IB & 0xffff) +
+               (ahead ? 4 * ARRAY_SIZE(scratch) : 0),
+               order_draw, ARRAY_SIZE(order_draw));
+    put_dwords(qts, TARGET + (ORDER_IB & 0xffff) +
+               (ahead ? 0 : 4 * ARRAY_SIZE(order_draw)),
                scratch, ARRAY_SIZE(scratch));
     put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff), verts, 9);
     put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff) + 0x100, verts + 9, 12);
@@ -1918,6 +1915,24 @@ static void test_gpu_fence_waits_for_flush(void)
     reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002f00);
     reg_write(qts, R_CP_CSQ_CNTL, 8u << 28);        /* bus-master mode */
     reg_write(qts, R_CP_RB_WPTR, ARRAY_SIZE(ring));
+    return qts;
+}
+
+/*
+ * A draw traps its target; a fence behind it waits for the collect, which
+ * waits for every vCPU to have flushed its TLB.
+ */
+static void test_gpu_fence_waits_for_flush(void)
+{
+    const uint64_t back = TARGET + 0x2e00;
+    QTestState *qts;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = ring_fence_and_draw("", "id=card,x-gpu=on,x-test-gpu=on,"
+                              "x-test-collect-delay-ns=1000000", false);
 
     /* The doorbell's collect; the draw then traps its target. */
     qtest_clock_step(qts, 1000 * 1000);
@@ -1936,6 +1951,25 @@ static void test_gpu_fence_waits_for_flush(void)
     }
     g_assert_cmphex(qtest_readl(qts, back), ==, 0xcafe0001);
     g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0xcafe0001);
+    qtest_quit(qts);
+}
+
+/* A fence ahead of the draw reads the same in register and memory at once. */
+static void test_gpu_fence_ahead_of_a_trap(void)
+{
+    const uint64_t back = TARGET + 0x2e00;
+    QTestState *qts;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = ring_fence_and_draw("", "id=card,x-gpu=on,x-test-gpu=on,"
+                              "x-test-collect-delay-ns=1000000", true);
+    qtest_clock_step(qts, 1000 * 1000);
+    g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 1);
+    g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0xcafe0001);
+    g_assert_cmphex(qtest_readl(qts, back), ==, 0xcafe0001);
     qtest_quit(qts);
 }
 
@@ -1981,6 +2015,47 @@ static void wait_for_waiting_update(int fd)
     g_error("no screendump is waiting");
 }
 
+/* The same when a screendump's compose is what runs the draw. */
+static void test_gpu_fence_ahead_under_a_screendump(void)
+{
+    g_autofree char *dir = NULL, *file = NULL, *sock = NULL, *arg = NULL;
+    const uint64_t back = TARGET + 0x2e00;
+    QTestState *qts;
+    QDict *rsp;
+    int fd;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    dir = g_dir_make_tmp("ati-r300-compose-XXXXXX", NULL);
+    file = g_build_filename(dir, "d.ppm", NULL);
+    sock = g_build_filename(dir, "mon.sock", NULL);
+    arg = g_strdup_printf("-monitor unix:%s,server=on,wait=off", sock);
+    qts = ring_fence_and_draw(arg, "id=card,monitor=vga,x-gpu=on,"
+                              "x-test-gpu=on,"
+                              "x-test-collect-delay-ns=1000000", true);
+    xga_mode(qts);
+    fd = unix_connect(sock, &error_abort);
+    qtest_qmp_send(qts, "{'execute': 'screendump', 'arguments': "
+                   "{'filename': %s, 'device': 'card'}}", file);
+    wait_for_waiting_update(fd);
+    qtest_clock_step(qts, 1000 * 1000);
+    rsp = qtest_qmp_receive(qts);
+    while (qdict_haskey(rsp, "event")) {
+        qobject_unref(rsp);
+        rsp = qtest_qmp_receive(qts);
+    }
+    g_assert_true(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    g_assert_cmphex(reg_read(qts, R_SCRATCH_REG0), ==, 0xcafe0001);
+    g_assert_cmphex(qtest_readl(qts, back), ==, 0xcafe0001);
+    close(fd);
+    qtest_quit(qts);
+    unlink(file);
+    unlink(sock);
+    rmdir(dir);
+}
 /* A reset drops the collect a screendump waits for; it must still end. */
 static void test_gpu_reset_under_a_screendump(void)
 {
@@ -2379,6 +2454,8 @@ int main(int argc, char **argv)
                    test_gpu_incoming_postcopy_refused);
     qtest_add_func("ati-r300/gpu-reset-under-a-screendump",
                    test_gpu_reset_under_a_screendump);
+    qtest_add_func("ati-r300/gpu-fence-ahead-under-a-screendump",
+                   test_gpu_fence_ahead_under_a_screendump);
 #endif
     qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
     qtest_add_func("ati-r300/gpu-realize-refused", test_gpu_realize_refused);
@@ -2387,6 +2464,8 @@ int main(int argc, char **argv)
                    test_gpu_screendump_collects);
     qtest_add_func("ati-r300/gpu-fence-waits-for-flush",
                    test_gpu_fence_waits_for_flush);
+    qtest_add_func("ati-r300/gpu-fence-ahead-of-a-trap",
+                   test_gpu_fence_ahead_of_a_trap);
     qtest_add_func("ati-r300/gpu-tap-is-a-retrace-behind",
                    test_gpu_tap_is_a_retrace_behind);
     qtest_add_func("ati-r300/gpu-dac-crc-waits-for-a-collect",

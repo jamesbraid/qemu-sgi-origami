@@ -2533,12 +2533,14 @@ Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
   still missing afterwards.
 - **Fences wait for the trap.** When a draw adds pages to what the GPU owns,
   the model traps them, and QEMU only queues the flush of each vCPU's TLB. The
-  command processor therefore parses no further packet, on a register write
-  either, writes nothing back and raises no interrupt until another collect has
-  run, which waits for every vCPU to leave its translation block and take the
-  flush. The qtest ``ati-r300/gpu-fence-waits-for-flush`` checks that a
-  ``SCRATCH_REG`` and its write-back after a draw change together, only after
-  that collect. A qtest runs no vCPU,
+  command processor therefore parses no further packet, on a register write or
+  a rebase of the ring either, until another collect has run, which waits for
+  every vCPU to leave its translation block and take the flush. What it parsed
+  before the draw is written back at once, so a register and its memory
+  write-back change together. The qtests ``ati-r300/gpu-fence-waits-for-flush``,
+  ``ati-r300/gpu-fence-ahead-of-a-trap`` and
+  ``ati-r300/gpu-fence-ahead-under-a-screendump`` check fences behind and ahead
+  of a trapping draw. A qtest runs no vCPU,
   so that the wait covers the flush is *inferred* from QEMU running each vCPU's
   queued work in order. The cost is one collect for each draw that widens the
   trap: median 0.33 ms, worst 10 ms, over 20 qtest runs on a loaded host with no
