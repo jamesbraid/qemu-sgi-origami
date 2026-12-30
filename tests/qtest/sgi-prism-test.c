@@ -1149,14 +1149,17 @@ static void test_heads_appear_with_use(void)
     v = v_open(sock, (VOpts) { .credit = 1 });
     g_assert_cmpuint(heads_present(v), ==, 1);
     g_assert_true(v->head[0].present);
-    g_assert_cmpuint(v->head[0].width, ==, 0);
-    g_assert_cmpuint(v->head[0].height, ==, 0);
-    v_request(v, 0, 1, 0, 0, 0);
-    g_assert_false(take_frame(qts, v, 0, 3));
+    /* Before a mode set, head 0 is the VGA core's text. */
+    for (int i = 0; i < 1000 && v->head[0].width != 720; i++) {
+        v_pump(v, 10);
+    }
+    g_assert_cmpuint(v->head[0].width, ==, 720);
+    g_assert_cmpuint(v->head[0].height, ==, 400);
 
     set_mode(qts, 0);
     wait_for_mode(v, 0);
     g_assert_cmpuint(v->head[0].source_index, ==, 0);
+    v_request(v, 0, 1, 0, 0, 0);
     g_assert_true(take_frame(qts, v, 0, 50));
     g_assert_cmpuint(heads_present(v), ==, 1);
 

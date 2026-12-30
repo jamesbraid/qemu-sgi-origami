@@ -578,7 +578,6 @@ Model limits
 - The R420's 4x multisample colour order and Hyper-Z tables are not modelled
   (:ref:`sgi-ati-r300-r420`). Power management keeps the state a guest writes
   and gates the BARs with it; a return to D0 does not reset the card.
-- A ``display-shm`` viewer is not shown VGA text (:ref:`sgi-ati-r300-vga`).
 - What the secondary function's BARs are for is *unknown*.
 
 Tests

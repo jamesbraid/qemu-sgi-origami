@@ -162,6 +162,8 @@ typedef struct SGIScanout {
     uint32_t *frame;            /* width x height of 0x00RRGGBB */
     /* The display-shm (protocol version 4) head, or NULL without the device. */
     struct DShmHead *dshm;
+    DisplayChangeListener vga_dcl; /* polls a head with ops->vga_update */
+    DisplaySurface *vga_surface; /* the VGA picture display-shm shows */
     unsigned long *dirty;       /* one bit per display line */
     uint32_t *row;              /* a spare line for a published frame */
     uint32_t frame_width, frame_height; /* what frame was allocated for */

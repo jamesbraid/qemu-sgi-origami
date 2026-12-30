@@ -25,6 +25,10 @@ the scan-out resolves the lines that changed, and only while a viewer is
 waiting for the head. A machine with none publishes no SGI head. The PsiTech
 RAD1 does not use the shared scan-out and publishes nothing.
 
+While an ATI R300's VGA core draws its first head
+(:ref:`sgi-ati-r300-vga`), that head's reference frame is the console surface
+the core drew, polled with the display refresh.
+
 A board that draws on the GPU lends its images instead of pixels to a viewer
 that takes them; see the VPro's :ref:`GPU back end <sgi-odyssey-gpu>`.
 

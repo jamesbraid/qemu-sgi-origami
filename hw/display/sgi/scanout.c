@@ -883,6 +883,7 @@ static void sgi_scanout_publish_mode(SGIScanout *s)
 {
     uint32_t mhz = 0;
 
+    s->vga_surface = NULL;
     if (s->mode.clock_hz && s->mode.frame_clocks) {
         mhz = muldiv64(s->mode.clock_hz, 1000, s->mode.frame_clocks);
     }
@@ -1098,11 +1099,79 @@ static bool sgi_scanout_rb_ok(SGIScanout *s)
     return (s->gpu || s->ops->async_console) && s->ops->pre_update_async;
 }
 
+/*
+ * A VGA core draws into the console surface, not the frame: update it and
+ * give display-shm that surface as the head's picture.
+ */
+static bool sgi_scanout_vga_update(SGIScanout *s)
+{
+    DisplaySurface *ds;
+
+    if (!s->ops->vga_update || !s->ops->vga_update(s->opaque)) {
+        return false;
+    }
+    ds = qemu_console_surface(s->con);
+    if (dshm_head_active(s->dshm)) {
+        /* Guest VGA writes mark nothing, so a viewer alone needs the poll. */
+        qemu_console_listener_set_refresh(&s->vga_dcl,
+                                          GUI_REFRESH_INTERVAL_DEFAULT);
+        if (ds != s->vga_surface) {
+            s->vga_surface = ds;
+            dshm_head_set_mode_owned(s->dshm, surface_width(ds),
+                                     surface_height(ds), 0);
+        }
+    }
+    return true;
+}
+
+/* Standard VGA modes draw 32-bit surfaces. */
+static void sgi_scanout_vga_resolve(void *opaque, unsigned y, uint32_t *dst)
+{
+    DisplaySurface *ds = ((SGIScanout *)opaque)->vga_surface;
+
+    memcpy(dst, (uint8_t *)surface_data(ds) + (size_t)y * surface_stride(ds),
+           (size_t)surface_width(ds) * 4);
+}
+
+static void sgi_scanout_vga_refresh(DisplayChangeListener *dcl)
+{
+    SGIScanout *s = container_of(dcl, SGIScanout, vga_dcl);
+
+    if (!dshm_head_active(s->dshm) || !sgi_scanout_vga_update(s)) {
+        qemu_console_listener_set_refresh(dcl, GUI_REFRESH_INTERVAL_IDLE);
+    }
+}
+
+static void sgi_scanout_vga_gfx_update(DisplayChangeListener *dcl,
+                                       int x, int y, int w, int h)
+{
+    SGIScanout *s = container_of(dcl, SGIScanout, vga_dcl);
+
+    if (s->vga_surface) {
+        dshm_head_mark(s->dshm, y, h);
+    }
+}
+
+static void sgi_scanout_vga_gfx_switch(DisplayChangeListener *dcl,
+                                       DisplaySurface *new_surface)
+{
+    SGIScanout *s = container_of(dcl, SGIScanout, vga_dcl);
+
+    s->vga_surface = NULL;
+}
+
+static const DisplayChangeListenerOps sgi_scanout_vga_dcl_ops = {
+    .dpy_name = "sgi-vga",
+    .dpy_refresh = sgi_scanout_vga_refresh,
+    .dpy_gfx_update = sgi_scanout_vga_gfx_update,
+    .dpy_gfx_switch = sgi_scanout_vga_gfx_switch,
+};
+
 static bool sgi_scanout_gfx_update(void *opaque)
 {
     SGIScanout *s = opaque;
 
-    if (s->ops->vga_update && s->ops->vga_update(s->opaque)) {
+    if (sgi_scanout_vga_update(s)) {
         return true;
     }
     if (sgi_scanout_rb_ok(s)) {
@@ -1225,6 +1294,10 @@ static void sgi_scanout_dshm_sample(void *opaque)
 {
     SGIScanout *s = opaque;
 
+    if (sgi_scanout_vga_update(s)) {
+        dshm_head_sample_marks(s->dshm, sgi_scanout_vga_resolve, s);
+        return;
+    }
     sgi_scanout_overlay_pull(s);
     if (s->gpu) {
         /* A board that cannot compose now ends its GPU viewers' connections. */
@@ -1306,6 +1379,10 @@ void sgi_scanout_init_head(SGIScanout *s, DeviceState *dev, uint32_t head,
     s->con = qemu_graphic_console_create(dev, head, &sgi_scanout_gfx_ops, s);
     s->dshm = dshm_head_add(s->con, &sgi_scanout_dshm_ops, s, "sgi");
     dshm_head_set_steerable(s->dshm, true);
+    if (ops->vga_update) {
+        qemu_console_register_listener(s->con, &s->vga_dcl,
+                                       &sgi_scanout_vga_dcl_ops);
+    }
     sgi_scanout_test_tap_init(s, head);
 }
 
@@ -1331,6 +1408,7 @@ void sgi_scanout_cleanup(SGIScanout *s)
     sgi_scanout_gpu_detach(s);
     timer_free(s->retrace_timer);
     s->retrace_timer = NULL;
+    qemu_console_unregister_listener(&s->vga_dcl);
     dshm_head_remove(s->dshm);
     s->dshm = NULL;
     qemu_graphic_console_close(s->con);

@@ -23,6 +23,11 @@ void dshm_head_set_mode(DShmHead *h, uint32_t width, uint32_t height,
     dshm_stub_mode_publishes++;
 }
 
+void dshm_head_set_mode_owned(DShmHead *h, uint32_t width, uint32_t height,
+                              uint32_t refresh_mhz)
+{
+}
+
 void dshm_head_marked(DShmHead *h)
 {
 }

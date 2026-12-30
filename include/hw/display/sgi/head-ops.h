@@ -164,7 +164,7 @@ typedef struct SGIHeadOps {
 
     /*
      * Optional: true if a VGA core drew the console in the frame's place.
-     * A console update only: display-shm viewers do not see it.
+     * Also polled for display-shm, which then shows the console surface.
      */
     bool (*vga_update)(void *opaque);
 } SGIHeadOps;

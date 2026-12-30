@@ -400,9 +400,11 @@ text mode set turns the CRTC on (bit 25) with bit 24 clear
 head shows the VGA core's text or graphics mode, whatever bit 25 says, a
 *software expectation*, and a core never set up shows black. The model resets
 the bit clear; the chip's reset value is *unknown*. The second head is
-unaffected. No AMD document held describes the R300's display block. The picture is QEMU's VGA core's, without
-the chip's cursor or gamma, an *approximation*, and it reaches QEMU's console
-(``screendump``, VNC, a local window) but not a ``display-shm`` viewer.
+unaffected. No AMD document held describes the R300's display block. The
+picture is QEMU's VGA core's, without the chip's cursor or gamma, an
+*approximation*. It reaches QEMU's console (``screendump``, VNC, a local
+window) and a ``display-shm`` viewer, which is given the console surface while
+the VGA core draws it.
 
 A guest that loads the palette through the VGA DAC ports (the mask at ``0x3c6``,
 an index at ``0x3c8`` and three values, shifted right by 2, at ``0x3c9``) treats

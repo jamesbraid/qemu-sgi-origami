@@ -2292,6 +2292,72 @@ static void assert_cursor_reported(Viewer *v, unsigned head, int x, int y)
     g_assert_cmpint((int32_t)le32(blk + 12), ==, y);
 }
 
+/* Head 0 reaches this size and first pixel; the wait is bounded by count. */
+static void assert_shm_screen(Viewer *v, unsigned w, unsigned h, uint32_t first)
+{
+    uint64_t seen = 0;
+    uint32_t px = ~0;
+    VFrame f;
+
+    for (int i = 0; i < 1000; i++) {
+        if (v->head[0].width != w || v->head[0].height != h) {
+            v_pump(v, 10);
+            continue;
+        }
+        v_request(v, 0, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
+        if (v_frame(v, &f, 10)) {
+            seen = f.serial;
+            px = v_px(v, &f, 0, 0);
+            v_release(v, &f);
+            if (px == first) {
+                break;
+            }
+        }
+    }
+    g_assert_cmpuint(v->head[0].width, ==, w);
+    g_assert_cmpuint(v->head[0].height, ==, h);
+    g_assert_cmphex(px, ==, first);
+}
+
+/* The same switch seen by a display-shm viewer, with no other display. */
+static void test_vga_text_on_display_shm(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-shm-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    g_autofree char *extra = g_strdup_printf("-display none "
+                                             "-device display-shm,path=%s",
+                                             sock);
+    uint64_t io = SHORT_WINDOW(0);
+    QTestState *qts = start_with(extra, "vga-posted=on", NULL);
+    Viewer *v;
+
+    enable(qts);
+    cfg_write(qts, PCI_BASE_ADDRESS_1, ROM_P | 1);
+    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
+              PCI_COMMAND_IO);
+    qtest_writeq(qts, SHORT_DEVICE(0), 0);
+    qtest_writew(qts, PCI_MEMORY(0xb8000), 0x17db);
+    vga_idx(qts, io, 0x3d4, 0x0a, 0x20);
+    v = v_open(sock, (VOpts) { .credit = 1 });
+    assert_shm_screen(v, 720, 400, 0xa8a8a8);
+    qtest_writew(qts, PCI_MEMORY(0xb8000), 0x1720);
+    assert_shm_screen(v, 720, 400, 0x0000a8);
+
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00112233);
+    reg_write(qts, 0x22c, 0x50 << 16 | 0x50);       /* CRTC_PITCH */
+    reg_write(qts, 0x200, (640 / 8 - 1) << 16);
+    reg_write(qts, 0x208, (480 - 1) << 16);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8);
+    assert_shm_screen(v, 640, 480, 0x112233);
+
+    reg_write(qts, R_CRTC_GEN_CNTL, 0);
+    assert_shm_screen(v, 720, 400, 0x0000a8);
+    v_close(v);
+    qtest_quit(qts);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
 /*
  * The guest's hardware cursor is where each head steers a viewer's pointer
  * to: the image's corner, less the part of it that is past the screen's top
@@ -2519,6 +2585,8 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/draw-adds-no-pages-to-the-next-collect",
                    test_draw_adds_no_pages_to_the_next_collect);
 #ifndef _WIN32
+    qtest_add_func("ati-r300/vga-text-on-display-shm",
+                   test_vga_text_on_display_shm);
     qtest_add_func("ati-r300/cursor-is-reported", test_cursor_is_reported);
     qtest_add_func("ati-r300/second-head-migrates",
                    test_second_head_migrates);
