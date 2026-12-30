@@ -981,6 +981,26 @@ Their cause is *unknown*, and the model's timer may produce them (the Altix 350
 page, :ref:`altix350`, discusses the same line in other model runs).
 That is evidence about the model, not about a real Bx2.
 
+The console can also stop part-way through the login prompt until a key is
+pressed or the kernel prints something. In 7 launches of the Debian 7 disk on
+the trunk build ``85258c1cc367``, 6 reached ``login:`` and 1 stopped after the
+hostname. A 3300 run of the same guest did the same in 1 of 3. At the stop of a
+3300 and a Bx2 run the UART's interrupt enable was 1 (receive only), its
+transmitter was empty, and no console interrupt was pending on any processor.
+In every stall the order was the same: processor 0 read the transmit-ready
+status, a second processor handed the PROM another chunk, and processor 0 then
+turned the transmit interrupt off without sending it. The PROM's transmit-off
+call does not look for a pending frame (*established*; see the Altix 350 page,
+:ref:`altix350`, for the source and the observed counts). On the stalled 3300,
+sending the console interrupt again put out nothing, and setting the transmit
+enable put out ``login:`` at once, so the bytes were in the PROM's buffer. Boots
+that reach the login lose the same race one to eleven times, and the next
+console output hides it. That a real node has this window is *inferred* and its
+width is *unknown*; the model's slow PROM calls may widen it. This is a guest
+and firmware race and not a lost model interrupt, so the model is not changed
+for it. The launcher's ``--wake-after`` step sends one Return and counts the
+run as assisted.
+
 A later build, with the SHub and router values read from a real Altix 350
 (:ref:`sgi-shub`, :ref:`sgi-nl4-router`) and the topology set implemented, booted
 the stock PROM twice to ``Shell>``, in 36 and 40 s. All four nodes printed ``Found 5
