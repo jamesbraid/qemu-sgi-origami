@@ -53,9 +53,6 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_REG_SIZE           0x10000     /* BAR 2: the register window */
 #define R300_IO_SIZE            0x100       /* BAR 1 */
 #define R300_HEADS              2
-/* A mode the heads show before the guest sets one. */
-#define R300_BLANK_W            640
-#define R300_BLANK_H            480
 #define R300_SLICE_NS           (2 * SCALE_MS)
 #define R300_QUIESCE_NS         (10 * NANOSECONDS_PER_SECOND)
 /* An access that waits this long for the engine stops the machine. */
@@ -78,6 +75,8 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 /* The AGP capability: 3.0, 8x and 4x, fast writes, SBA, 256 requests. */
 #define R300_AGP_CAP            0x58
 #define R300_AGP_CAP_SIZE       0x0c
+/* The register that reads the status dword at its R420 address. */
+#define R300_AGP_STATUS_MIRROR  0xf5c
 #define R300_AGP_VERSION_3_0    0x30
 #define R300_AGP_STATUS         0xff00021b
 /* A Prism's card keeps 0x7d006302 of the 0x7d006322 the PROM writes. */
@@ -104,6 +103,8 @@ typedef struct R300Head {
     uint32_t *next;         /* the engine's newest picture */
     size_t cap;             /* words in each of pic and next */
     uint32_t w, h;
+    uint32_t clock_hz;
+    uint64_t frame_clocks;
 } R300Head;
 
 struct ATIR300State {
@@ -115,6 +116,9 @@ struct ATIR300State {
     MemoryRegion fb_trap[R300_SURFACES];    /* the macro-tiled surfaces */
     R300Trap trap[R300_SURFACES];
     uint64_t fb_span[2 * R300_SURFACES];    /* what fb_trap covers now */
+    MemoryRegion fb_own;    /* what GPU draws have made stale, over fb_trap */
+    R300Trap own;
+    uint64_t own_span[2];   /* what fb_own covers now */
     MemoryRegion regs;      /* BAR 2 */
     MemoryRegion io;        /* BAR 1 */
     char *product;
@@ -133,6 +137,7 @@ struct ATIR300State {
     QEMUBH *collect_bh;     /* unguarded: the collect drops the big lock */
     QEMUTimer *collect_timer;   /* qtest only: delays collect_bh */
     QEMUTimer *vblank;      /* the heads' next first blank line */
+    QEMUBH *mode_bh;        /* a running CRTC whose head has no mode yet */
     IrisEngineRun *runs;
     size_t runs_cap;
     VMChangeStateEntry *vm_state;
@@ -144,6 +149,7 @@ struct ATIR300State {
     uint64_t test_dirty_pages;  /* qtest only: pages the collects found dirty */
     bool test_collect_gate;
     uint64_t test_collect_delay_ns;
+    bool test_gpu;
     bool fault_reported;
     uint32_t io_index;
     uint32_t device_id;
@@ -159,6 +165,7 @@ struct ATIR300State {
 };
 
 static void r300_fb_remap(ATIR300State *s);
+static void r300_own_remap(ATIR300State *s);
 
 static void r300_fault(ATIR300State *s, const char *why)
 {
@@ -224,10 +231,14 @@ static void r300_collect(ATIR300State *s)
         memory_region_snapshot_and_clear_dirty(&s->vram, 0, size,
                                                DIRTY_MEMORY_VGA);
 
-    if (s->test_collect_gate) {
-        for (uint64_t at = 0; at < size; at += 4 * KiB) {
-            s->test_dirty_pages +=
-                memory_region_snapshot_get_dirty(&s->vram, snap, at, 1);
+    for (uint64_t at = 0, run = 0; at <= size; at += 4 * KiB) {
+        if (at < size &&
+            memory_region_snapshot_get_dirty(&s->vram, snap, at, 1)) {
+            run += 4 * KiB;
+            s->test_dirty_pages++;
+        } else if (run) {
+            ati_r300_guest_stores(s->engine, at - run, run);
+            run = 0;
         }
     }
     g_free(snap);
@@ -333,7 +344,8 @@ static void r300_publish_cursor(ATIR300State *s)
         int32_t x, y;
         uint32_t on;
 
-        if (ati_r300_cursor(s->engine, i, &x, &y, &on) != IRIS_ENGINE_OK) {
+        if (!s->head[i].sc.con ||
+            ati_r300_cursor(s->engine, i, &x, &y, &on) != IRIS_ENGINE_OK) {
             continue;
         }
         if (on) {
@@ -342,6 +354,15 @@ static void r300_publish_cursor(ATIR300State *s)
             sgi_scanout_cursor_hide(&s->head[i].sc);
         }
     }
+}
+
+/* Whether head i's CRTC is on: CRTC_GEN_CNTL or CRTC2_GEN_CNTL bit 25. */
+static bool r300_crtc_enabled(ATIR300State *s, unsigned i)
+{
+    uint64_t cntl = 0;
+
+    return iris_engine_read(s->engine, i ? 0x3f8 : 0x50, 32, &cntl) ==
+           IRIS_ENGINE_OK && cntl & (1u << 25);
 }
 
 /*
@@ -364,12 +385,20 @@ static void r300_pump(ATIR300State *s)
     s->in_pump = true;
     now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     iris_engine_wait_idle(s->engine, now, R300_SLICE_NS, &idle);
+    /* Before advance: it can write the fence that tells the guest to look. */
+    r300_own_remap(s);
     iris_engine_advance(s->engine, now, &pump);
     r300_fb_remap(s);
     r300_drain(s);
     r300_sync_dirty(s);
     r300_publish_cursor(s);
     r300_update_irq(s);
+    /* A viewer samples no head without a mode, so look for the first here. */
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        if (!s->head[i].w && r300_crtc_enabled(s, i)) {
+            qemu_bh_schedule(s->mode_bh);
+        }
+    }
     /* A head waiting for its vertical blank is woken by virtual time. */
     if (pump.has_deadline) {
         timer_mod(s->vblank, pump.next_deadline);
@@ -459,6 +488,9 @@ static uint64_t r300_regs_read(void *opaque, hwaddr addr, unsigned size)
     ATIR300State *s = opaque;
     uint64_t val = 0;
 
+    if (s->agp && (addr & ~3) == R300_AGP_STATUS_MIRROR) {
+        return extract32(R300_AGP_STATUS, (addr & 3) * 8, size * 8);
+    }
     if (R300_TIMING_REG(addr & ~3)) {
         /* These read device time; a pump hands it to the engine. */
         r300_pump(s);
@@ -538,12 +570,68 @@ static const MemoryRegionOps r300_fb_ops = {
     .valid = { .min_access_size = 1, .max_access_size = 4 },
 };
 
+/* Trap what the GPU has drawn and the mirror does not hold yet. */
+static void r300_own_remap(ATIR300State *s)
+{
+    uint64_t span[2];
+
+    if (!s->engine || ati_r300_owned_span(s->engine, span) != IRIS_ENGINE_OK ||
+        !memcmp(span, s->own_span, sizeof(span))) {
+        return;
+    }
+    memcpy(s->own_span, span, sizeof(span));
+    memory_region_transaction_begin();
+    if (span[1] > span[0]) {
+        s->own.base = span[0];
+        memory_region_set_size(&s->fb_own, span[1] - span[0]);
+        memory_region_set_address(&s->fb_own, span[0]);
+    }
+    memory_region_set_enabled(&s->fb_own, span[1] > span[0]);
+    memory_region_transaction_commit();
+}
+
+/* The first access to drawn memory brings all of it home and lifts the trap. */
+static void r300_own_done(ATIR300State *s)
+{
+    r300_check_fault(s);
+    r300_sync_dirty(s);
+    r300_own_remap(s);
+}
+
+static uint64_t r300_own_read(void *opaque, hwaddr addr, unsigned size)
+{
+    R300Trap *t = opaque;
+    uint64_t val = r300_fb_read(opaque, addr, size);
+
+    r300_own_done(t->owner);
+    return val;
+}
+
+static void r300_own_write(void *opaque, hwaddr addr, uint64_t val,
+                           unsigned size)
+{
+    R300Trap *t = opaque;
+
+    r300_fb_write(opaque, addr, val, size);
+    r300_own_done(t->owner);
+}
+
+/* Unlike a surface's trap, this stands in for RAM: every access size. */
+static const MemoryRegionOps r300_own_ops = {
+    .read = r300_own_read,
+    .write = r300_own_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 /* Trap the surfaces' pages and nothing else; call after they may change. */
 static void r300_fb_remap(ATIR300State *s)
 {
     uint64_t spans[2 * R300_SURFACES];
     uint64_t mem = memory_region_size(&s->vram);
 
+    r300_own_remap(s);
     if (!s->engine || ati_r300_aperture_spans(s->engine, spans) !=
         IRIS_ENGINE_OK) {
         return;
@@ -675,6 +763,19 @@ static void r300_sync_dac(ATIR300State *s)
     r300_access(s, true, R300_PALETTE_INDEX, 32, &index);
 }
 
+static void r300_set_mode(R300Head *h, uint32_t w, uint32_t hgt,
+                          uint32_t clock_hz, uint64_t frame_clocks)
+{
+    h->w = w;
+    h->h = hgt;
+    h->clock_hz = clock_hz;
+    h->frame_clocks = frame_clocks;
+    sgi_scanout_set_mode(&h->sc, &(SGIScanoutMode) {
+        .width = w, .height = hgt,
+        .clock_hz = clock_hz, .frame_clocks = frame_clocks,
+    });
+}
+
 /*
  * Before an update resolves lines: compose the head's picture, and mark the
  * lines that differ from what it shows. A new size is a new mode. A head
@@ -684,7 +785,8 @@ static void r300_pre_update(void *opaque)
 {
     R300Head *h = opaque;
     ATIR300State *s = h->owner;
-    uint32_t w = 0, hgt = 0;
+    uint32_t w = 0, hgt = 0, clock_hz = 0;
+    uint64_t frame_clocks = 0;
     int r;
 
     if (!s->engine || s->fault_reported) {
@@ -710,13 +812,11 @@ static void r300_pre_update(void *opaque)
         /* Stores to the displayed surface show one refresh later. */
         r300_collect_schedule(s);
     }
-    if (w != h->w || hgt != h->h) {
+    ati_r300_timing(s->engine, h->index, &clock_hz, &frame_clocks);
+    if (w != h->w || hgt != h->h || clock_hz != h->clock_hz ||
+        frame_clocks != h->frame_clocks) {
         memcpy(h->pic, h->next, (size_t)w * hgt * sizeof(uint32_t));
-        h->w = w;
-        h->h = hgt;
-        sgi_scanout_set_mode(&h->sc, &(SGIScanoutMode) {
-            .width = w, .height = hgt,
-        });
+        r300_set_mode(h, w, hgt, clock_hz, frame_clocks);
         return;
     }
     for (uint32_t y = 0; y < hgt; y++) {
@@ -742,6 +842,43 @@ static const SGIHeadOps r300_head_ops = {
     .resolve_row = r300_resolve_row,
     .pre_update = r300_pre_update,
 };
+
+static void r300_add_head(R300Head *h)
+{
+    if (!h->sc.con) {
+        sgi_scanout_init_head(&h->sc, DEVICE(h->owner), h->index,
+                              &r300_head_ops, h);
+    }
+}
+
+static void r300_mode_bh(void *opaque)
+{
+    ATIR300State *s = opaque;
+
+    for (unsigned i = 0; i < R300_HEADS; i++) {
+        R300Head *h = &s->head[i];
+        uint32_t w = 0, hgt = 0, clock_hz = 0;
+        uint64_t frame_clocks = 0;
+        int r;
+
+        if (!s->engine || s->fault_reported || s->head[i].w ||
+            !r300_crtc_enabled(s, i)) {
+            continue;
+        }
+        r300_add_head(h);
+        /* Size only: a refresh also loads the palette and may collect. */
+        r = iris_engine_scanout(s->engine, i, NULL, 0, &w, &hgt);
+        r300_fb_remap(s);
+        if (r == IRIS_ENGINE_FAULT) {
+            r300_check_fault(s);
+        } else if (r == IRIS_ENGINE_ERROR && w && hgt &&
+                   (uint64_t)w * hgt <= 1u << 26) {
+            ati_r300_timing(s->engine, i, &clock_hz, &frame_clocks);
+            r300_head_size(h, (size_t)w * hgt);
+            r300_set_mode(h, w, hgt, clock_hz, frame_clocks);
+        }
+    }
+}
 
 /* Lifecycle. */
 
@@ -843,6 +980,7 @@ static void r300_gpu_release(void *opaque)
     s->collect_pending = false;
     if (s->bh) {
         qemu_bh_cancel(s->bh);
+        qemu_bh_cancel(s->mode_bh);
     }
     if (s->collect_bh) {
         qemu_bh_cancel(s->collect_bh);
@@ -901,6 +1039,18 @@ static bool r300_add_secondary(PCIDevice *dev, const char *product,
     return ok;
 }
 
+static void r300_engine_error(ATIR300State *s, Error **errp)
+{
+    char why[1024];
+
+    if (s->gpu_enabled && ati_r300_take_kernel_error(why, sizeof(why)) == 1) {
+        error_setg(errp, "x-gpu: a GPU kernel does not build on this adapter: "
+                   "%s", why);
+    } else {
+        sgi_gpu_realize_error(s->gpu, "ati-r300", errp);
+    }
+}
+
 static void r300_realize(PCIDevice *dev, Error **errp)
 {
     ATIR300State *s = ATI_R300(dev);
@@ -953,17 +1103,28 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         error_setg(errp, "ati-r300: monitor must be vga or dvi");
         return;
     }
-    if ((s->test_collect_gate || s->test_collect_delay_ns) &&
+    if ((s->test_collect_gate || s->test_collect_delay_ns || s->test_gpu) &&
         !qtest_enabled()) {
-        error_setg(errp, "ati-r300: the x-test-collect properties are for "
-                   "qtests only");
+        error_setg(errp, "ati-r300: the x-test properties are for qtests only");
         return;
     }
-    if (s->gpu_enabled) {
-        /* No GPU path draws exactly yet; there is no hybrid in between. */
+    if (s->gpu_enabled && !s->test_gpu) {
+        /* Open limits of the GPU mode remain (see the manual); no hybrid. */
         error_setg(errp, "ati-r300: the GPU pipeline is not complete; "
                    "use x-gpu=off");
         return;
+    }
+    if (s->gpu_enabled) {
+        if (s->test_gpu && g_getenv("ATI_R300_TEST_BAD_KERNEL")) {
+            ati_r300_test_break_kernels();
+        }
+        /* The process-wide device, shared by every GPU-backed card. */
+        s->gpu = sgi_gpu_open();
+        if (!s->gpu) {
+            error_setg(errp, "x-gpu: the GPU back end is disabled "
+                       "(SGI_GPU=off)");
+            return;
+        }
     }
     bytes = (uint64_t)mib * MiB;
     sgi_engine_log_init();
@@ -1013,6 +1174,11 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         memory_region_add_subregion_overlap(&s->fb, 0, &s->fb_trap[i], 1);
         memory_region_set_enabled(&s->fb_trap[i], false);
     }
+    s->own.owner = s;
+    memory_region_init_io(&s->fb_own, OBJECT(dev), &r300_own_ops, &s->own,
+                          "ati-r300.fb-drawn", 4 * KiB);
+    memory_region_add_subregion_overlap(&s->fb, 0, &s->fb_own, 2);
+    memory_region_set_enabled(&s->fb_own, false);
     memory_region_init_io(&s->regs, OBJECT(dev), &r300_regs_ops, s,
                           "ati-r300.regs", R300_REG_SIZE);
     memory_region_init_io(&s->io, OBJECT(dev), &r300_io_ops, s,
@@ -1032,7 +1198,8 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         },
         .monitor = monitor,
         .chip = s->device_id == ATI_DEVICE_R420 ? ATI_R300_CHIP_R420
-                                                : ATI_R300_CHIP_R3XX,
+                : s->device_id == ATI_DEVICE_R300 ? ATI_R300_CHIP_R300
+                : ATI_R300_CHIP_R3XX,
     };
     s->runs_cap = bytes / (16 * KiB) + 1;
     s->runs = g_new(IrisEngineRun, s->runs_cap);
@@ -1046,6 +1213,8 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     };
     sgi_engine_host_init(&host, s->host);
     s->bh = qemu_bh_new_guarded(r300_bh, s, &DEVICE(dev)->mem_reentrancy_guard);
+    s->mode_bh = qemu_bh_new_guarded(r300_mode_bh, s,
+                                     &DEVICE(dev)->mem_reentrancy_guard);
     s->collect_bh = qemu_bh_new(r300_collect_bh, s);
     s->collect_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, r300_collect_timer, s);
     s->vblank = timer_new_ns(QEMU_CLOCK_VIRTUAL, r300_vblank_tick, s);
@@ -1056,18 +1225,20 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     }
     if (!s->engine) {
         qemu_bh_delete(s->bh);
+        qemu_bh_delete(s->mode_bh);
         qemu_bh_delete(s->collect_bh);
         timer_free(s->collect_timer);
         timer_free(s->vblank);
         g_free(s->runs);
         g_free(s->host);
         s->bh = NULL;
+        s->mode_bh = NULL;
         s->collect_bh = NULL;
         s->collect_timer = NULL;
         s->vblank = NULL;
         s->runs = NULL;
         s->host = NULL;
-        sgi_gpu_realize_error(s->gpu, "ati-r300", errp);
+        r300_engine_error(s, errp);
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);
@@ -1082,18 +1253,11 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     }
 
     for (unsigned i = 0; i < R300_HEADS; i++) {
-        R300Head *h = &s->head[i];
-
-        h->owner = s;
-        h->index = i;
-        r300_head_size(h, (size_t)R300_BLANK_W * R300_BLANK_H);
-        h->w = R300_BLANK_W;
-        h->h = R300_BLANK_H;
-        sgi_scanout_init_head(&h->sc, DEVICE(dev), i, &r300_head_ops, h);
-        sgi_scanout_set_mode(&h->sc, &(SGIScanoutMode) {
-            .width = R300_BLANK_W, .height = R300_BLANK_H,
-        });
+        s->head[i].owner = s;
+        s->head[i].index = i;
     }
+    /* CRTC2's head waits for the guest to use it, so no viewer lists it. */
+    r300_add_head(&s->head[0]);
     r300_realize_vga(dev);
     s->vm_state = qemu_add_vm_change_state_handler(r300_vm_state, s);
     if (s->gpu_enabled) {
@@ -1114,12 +1278,15 @@ static void r300_exit(PCIDevice *dev)
     sgi_gpu_remove_release(&s->release);
     qemu_del_vm_change_state_handler(s->vm_state);
     for (unsigned i = 0; i < R300_HEADS; i++) {
-        sgi_scanout_cleanup(&s->head[i].sc);
+        if (s->head[i].sc.con) {
+            sgi_scanout_cleanup(&s->head[i].sc);
+        }
         g_free(s->head[i].pic);
         g_free(s->head[i].next);
     }
     r300_gpu_release(s);
     qemu_bh_delete(s->bh);
+    qemu_bh_delete(s->mode_bh);
     qemu_bh_delete(s->collect_bh);
     timer_free(s->collect_timer);
     timer_free(s->vblank);
@@ -1157,7 +1324,9 @@ static void r300_reset_hold(Object *obj, ResetType type)
     iris_engine_resume(s->engine);
     s->fault_reported = false;
     for (unsigned i = 0; i < R300_HEADS; i++) {
-        sgi_scanout_reset(&s->head[i].sc);
+        if (s->head[i].sc.con) {
+            sgi_scanout_reset(&s->head[i].sc);
+        }
     }
     r300_pump(s);
 }
@@ -1212,7 +1381,9 @@ static int r300_post_load(void *opaque, int version_id)
     /* The loaded chip palette stands: shadow the VGA one without writing. */
     s->dac_shadow_valid = r300_vga_palette(s, s->dac_shadow);
     for (unsigned i = 0; i < R300_HEADS; i++) {
-        sgi_scanout_invalidate_all(&s->head[i].sc);
+        if (s->head[i].sc.con) {
+            sgi_scanout_invalidate_all(&s->head[i].sc);
+        }
     }
     r300_pump(s);
     return ret;
@@ -1248,6 +1419,8 @@ static const Property r300_properties[] = {
                      false),
     DEFINE_PROP_UINT64("x-test-collect-delay-ns", ATIR300State,
                        test_collect_delay_ns, 0),
+    /* qtests only: open the unfinished GPU back end that x-gpu=on refuses. */
+    DEFINE_PROP_BOOL("x-test-gpu", ATIR300State, test_gpu, false),
     DEFINE_PROP_BOOL("agp", ATIR300State, agp, false),
     DEFINE_PROP_BOOL("vga-posted", ATIR300State, vga_posted, false),
     DEFINE_PROP_BOOL("secondary-function", ATIR300State, secondary_function,

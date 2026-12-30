@@ -51,12 +51,12 @@ Sources
 - chips ``platforms/sn2/prism-pipe-enumeration.md``,
   ``software/firmware/snprom/efi-vga.md``, ``devices/tioca/gart-and-agp.md``
   and ``platforms/sn2/prism-r420-vs-r350.md`` at ``93f6e28c``: the stock PROM
-  (firmware registry entry ``firmware/snprom-10.54/shub1snprom.bin``, SAL
+  (:src:`snprom-10.54-shub1`, SAL
   5.04), the EFI it carries, and Linux's ``sgi-agp``, ``tioca_provider`` and
   ``radeon`` drivers, read for what a pipe must report. The page cites the
   PROM by image address.
 - The PCI ID list snapshot of 2026-10-01 for the R350's two card IDs, and
-  :src:`voyager 0fbb8b40 software/linux-sn2/r420-delta.md` for the R420's:
+  :src:`voyager 61b710e software/linux-sn2/r420-delta.md` for the R420's:
   what a Prism lists and logs, and what Linux and Mesa need on an R420.
 - chips ``devices/tioca/gart-and-agp.md`` at ``bef01319`` and
   :src:`voyager b4f5b41 software/linux-sn2/radeon-r350-probe-and-modeset.md`:
@@ -316,9 +316,9 @@ rows are what a driver needs; what runs showed follows the table.
    * - AGP status through the register window
      - on a chip up to the RV350 it reads ``0xf5c`` and ORs in the 3.0 bit, so
        any value works
-     - the register window does not mirror configuration space: a read at
-       ``0xf5c`` returns what was stored (0 at reset) and the second AGP base at
-       ``0x15c`` takes a store, both as plain storage (:ref:`sgi-ati-r300-monitor`)
+     - a read at ``0xf5c`` returns the capability's status on a card with
+       ``agp=on`` and what was stored (0 at reset) without it; the second AGP
+       base at ``0x15c`` is plain storage (:ref:`sgi-ati-r300-monitor`)
      - *software expectation* for the use, *approximation* for the model
    * - Posted test
      - ``CRTC_EN`` (bit 25) in ``CRTC_GEN_CNTL`` (``0x50``) or
@@ -453,30 +453,15 @@ memory reach the card through the TIOCA's I/O and legacy windows
 ``0x3bb``, ``0x3c0`` to ``0x3df``) to the I/O window; ports from 64 KiB up use
 the space number ``port >> 24`` (*software expectation*).
 
-Linux takes its VGA console bases from the PROM's console table only for an
-entry the EFI variable ``VGACons`` marks primary (*software expectation*). The
-run below prints that the PROM selected the pipe by default, with no variable
-set, so no guest needs to set it (in that model run, which shows what the model
-does). The captured Prism has ``0017:00:00.0`` as its boot display too: it owns
-the VGA ports in ``/proc/ioports`` (*inferred*).
-
-.. _prism-graphics-rom:
-
-With the card's own ROM
-~~~~~~~~~~~~~~~~~~~~~~~
-
-An image of a real card's ROM can be fitted with
-``-device ati-r300,bus=tioca-pci,addr=0,product=x3,romfile=FILE``. SGI's differs
-from the one on a FireGL X3 for a PC. With a dump of SGI's
-(``ATOMBIOSBK-ATI VER009.104.001.213``) the PROMs of SAL 5.04 and 4.56 both run it
-in their x86 emulator, reach ``Shell>`` and show the shell in the card's text
-buffer (in a model run). It adds about a minute to the start. Linux then takes the
-connectors from the ROM and reads the CRT's EDID on ``DVI-I-1`` (in a model run). On the way the PROM
-reads I/O port ``0x14``, which no card claims (:ref:`sgi-tioca`).
-
-With no ROM, SAL 4.56 prints ``ILLEGAL EXTENDED X86 OPCODE!`` once, as its
-emulator runs into memory that holds no ROM, and goes on to show the shell on the
-card all the same (in a model run). SAL 5.04 does not.
+Linux takes its VGA console bases from the PROM's console table, for the entry
+the PROM marks primary (:re:`chips software/firmware/snprom/efi-vga.md#the-primary-flag-without-vgacons @308dea5478aaeb443219aa82281372a622b2f896; software expectation; software`).
+The PROM marks one VGA card primary whether or not ``VGACons`` is set. Without
+it, the PROM picks the card with the lowest segment, bus, device and function
+and prints "Default Kernel VGA console"; ``VGACons`` only chooses which card.
+The run below prints that the PROM selected the pipe by default, with no
+variable set (in that model run, which shows what the model does). The captured
+Prism has ``0017:00:00.0`` as its boot display too: it owns the VGA ports in
+``/proc/ioports`` (*inferred*).
 
 Model run
 ---------

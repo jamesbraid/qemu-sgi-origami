@@ -284,11 +284,13 @@ case "${1-}" in
                       /cargo-cache/sgi-test /cargo-cache/sgi-loom \
                       /cargo-cache/ati-r300 /cargo-cache/psitech-rad4 \
                       /cargo-cache/sgi-cobalt /cargo-cache/dsp56300 \
+                      /cargo-cache/ati-r300-parity \
                       /src/build-ci /src/build-ci/subprojects/dsp56300-1.0.0
                   ln -sfn /cargo-cache/sgi-gpu /src/build-ci/cargo-sgi-gpu
                   ln -sfn /cargo-cache/sgi-test /src/build-ci/cargo-sgi-test
                   ln -sfn /cargo-cache/sgi-loom /src/build-ci/cargo-sgi-loom
                   ln -sfn /cargo-cache/ati-r300 /src/build-ci/cargo-sgi-ati-r300
+                  ln -sfn /cargo-cache/ati-r300-parity /src/build-ci/cargo-sgi-ati-r300-parity
                   ln -sfn /cargo-cache/psitech-rad4 /src/build-ci/cargo-sgi-psitech-rad4
                   ln -sfn /cargo-cache/sgi-cobalt /src/build-ci/cargo-sgi-sgi-cobalt
                   ln -sfn /cargo-cache/dsp56300 /src/build-ci/subprojects/dsp56300-1.0.0/cargo

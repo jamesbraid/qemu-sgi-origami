@@ -13,13 +13,17 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qemu/units.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "hw/pci/pci_regs.h"
 #include "ati-r300-common.h"
 #include "sgi-launch.h"
+#include "prereq.h"
+#include "gpu-prereq.h"
 #ifndef _WIN32
 #include "display-shm-viewer.h"
+#include "sgi-migrate.h"
 #endif
 
 #define BASE            0x100000000000ULL
@@ -302,6 +306,10 @@ static void test_agp(void)
     /* Version 3.0, then 8x (bit 1) and AGP 3.0 mode (bit 3) in the status. */
     g_assert_cmphex((cfg_read(qts, cap) >> 16) & 0xff, ==, 0x30);
     g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS), ==, 0xff00021b);
+    enable(qts);
+    g_assert_cmphex(reg_read(qts, 0xf5c), ==, 0xff00021b);
+    reg_write(qts, 0xf5c, 0);
+    g_assert_cmphex(reg_read(qts, 0xf5c), ==, 0xff00021b);
     /* The 64-bit addressing bit (5) does not stay, as on a Prism's card. */
     cfg_write(qts, cap + PCI_AGP_COMMAND, 0x7d006322);
     g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_COMMAND), ==, 0x7d006302);
@@ -335,6 +343,206 @@ static void test_gpu_refused(void)
                                  "use x-gpu=off");
     qts = start("x-gpu=off", NULL);
     qtest_quit(qts);
+}
+
+/* A guest can read a user's ROM file through the expansion ROM BAR. */
+static void test_romfile(void)
+{
+    static const uint8_t head[] = {
+        0x55, 0xaa, 0x80, [0x18] = 0x20, [0x20] = 'P', 'C', 'I', 'R',
+        0x02, 0x10, 0x4d, 0x4a, [0x2a] = 0x18, [0x30] = 0x80, [0x35] = 0x80,
+    };
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-romfile-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "rom.bin", NULL);
+    g_autofree uint8_t *rom = g_malloc0(64 * KiB);
+    const uint32_t at = 0x18000000;
+    QTestState *qts;
+
+    memcpy(rom, head, sizeof(head));
+    stl_le_p(rom + 64 * KiB - 4, 0x1234abcd);
+    g_assert_true(g_file_set_contents(path, (char *)rom, 64 * KiB, NULL));
+    qts = start(NULL, NULL);
+    g_assert_cmphex(bar_size(qts, CFG(SLOT), PCI_ROM_ADDRESS), ==, 0);
+    qtest_quit(qts);
+    qts = start("product=x3,vram-mib=128", path);
+    enable(qts);
+    g_assert_cmphex(bar_size(qts, CFG(SLOT), PCI_ROM_ADDRESS), !=, 0);
+    cfg_write(qts, PCI_ROM_ADDRESS, at | PCI_ROM_ADDRESS_ENABLE);
+    g_assert_cmphex(qtest_readw(qts, PCI_MEMORY(at)), ==, 0xaa55);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(at + 0x20)), ==, 0x52494350);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(at + 64 * KiB - 4)), ==,
+                    0x1234abcd);
+    qtest_quit(qts);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/* The GPU back end opens on an adapter; board memory is on the device. */
+static void test_gpu_start(void)
+{
+    QTestState *qts;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = start("x-gpu=on,x-test-gpu=on", NULL);
+    qtest_quit(qts);
+}
+
+/* A kernel that does not build refuses the device, and says which one. */
+static void test_gpu_kernel_refused(void)
+{
+    const char *args[] = {
+        qtest_qemu_binary(NULL), "-M", "none", "-cpu", "R10000", "-S",
+        "-display", "none", "-qmp", "stdio",
+        "-device", "sgi-xio-test-target,id=fabric,size=65536",
+        "-device", "sgi-pic,id=pic,test-fixture=on,"
+        "target-0=/machine/peripheral/fabric/fabric.ram[0]",
+        "-device", "ati-r300,bus=pic-head-0.0,addr=1,x-gpu=on,x-test-gpu=on",
+        NULL
+    };
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    g_setenv("ATI_R300_TEST_BAD_KERNEL", "1", true);
+    assert_qtest_launch_rejected(args, "x-gpu: a GPU kernel does not build on "
+                                 "this adapter: draw kernel: ");
+    g_unsetenv("ATI_R300_TEST_BAD_KERNEL");
+}
+
+/* GPU mode has no 2D engine: a launch stops the machine, never a CPU blit. */
+static void test_gpu_2d_faults(void)
+{
+    QTestState *qts;
+    QDict *reply;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = start("x-gpu=on,x-test-gpu=on", NULL);
+    enable(qts);
+    /* A stopped machine stays in prelaunch, so start it first. */
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    reg_write(qts, 0x16e8, 0x1fff1fff);         /* DEFAULT_SC_BOTTOM_RIGHT */
+    reg_write(qts, 0x146c, 0x10f036d2);             /* GUI_MASTER_CNTL: fill */
+    reg_write(qts, 0x142c, (256 / 64) << 22 | 0x400);  /* DST_PITCH_OFFSET */
+    reg_write(qts, 0x143c, 1 << 16 | 1);            /* DST_HEIGHT_WIDTH */
+    qtest_qmp_eventwait(qts, "STOP");
+    reply = qtest_qmp(qts, "{'execute': 'query-status'}");
+    g_assert_cmpstr(qdict_get_str(qdict_get_qdict(reply, "return"), "status"),
+                    ==, "internal-error");
+    qobject_unref(reply);
+    qtest_quit(qts);
+}
+
+/* 2D surfaces 256 bytes wide at card addresses, which are VRAM offsets here. */
+#define SRC_2D          0x100000u
+#define DST_2D          0x200000u
+#define PO_2D(at)       ((256 / 64) << 22 | (at) >> 10)
+
+/* A source holding its own dword indices, and a ROP S copy set up. */
+static QTestState *start_2d_copy(void)
+{
+    QTestState *qts = start(NULL, NULL);
+
+    enable(qts);
+    for (unsigned i = 0; i < 128; i++) {
+        qtest_writel(qts, PCI_MEMORY(BAR0_PCI + SRC_2D + 4 * i), i);
+    }
+    reg_write(qts, 0x16e8, 0x1fff1fff);         /* DEFAULT_SC_BOTTOM_RIGHT */
+    reg_write(qts, 0x16cc, ~0u);                    /* DP_WRITE_MASK */
+    reg_write(qts, 0x146c, 0x12cc36f3);             /* GUI_MASTER_CNTL: copy */
+    return qts;
+}
+
+static void wait_2d(QTestState *qts)
+{
+    while (reg_read(qts, 0xe40) & 1u << 31) {       /* RBBM_STATUS */
+        g_usleep(1000);
+    }
+}
+
+/* Copy 4 by 2 pixels: a micro-tiled source holds them as dwords 0 to 7. */
+static void check_2d_micro_copy(QTestState *qts)
+{
+    reg_write(qts, 0x1434, 0);                      /* SRC_Y_X */
+    reg_write(qts, 0x1438, 0);                      /* DST_Y_X */
+    reg_write(qts, 0x143c, 2 << 16 | 4);            /* DST_HEIGHT_WIDTH */
+    wait_2d(qts);
+    for (unsigned y = 0; y < 2; y++) {
+        for (unsigned x = 0; x < 4; x++) {
+            uint64_t at = BAR0_PCI + DST_2D + 256 * y + 4 * x;
+
+            g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(at)), ==, 4 * y + x);
+        }
+    }
+}
+
+/* DP_CNTL bits 4:3 tile a split source; the destination's later word wins. */
+static void test_2d_dp_cntl_tiles_source(void)
+{
+    QTestState *qts = start_2d_copy();
+
+    reg_write(qts, 0x16c0, 3 | 2 << 3);             /* DP_CNTL: micro tiled */
+    reg_write(qts, 0x15ac, SRC_2D);                 /* SRC_OFFSET */
+    reg_write(qts, 0x15b0, 256);                    /* SRC_PITCH */
+    reg_write(qts, 0x142c, PO_2D(DST_2D));          /* DST_PITCH_OFFSET */
+    check_2d_micro_copy(qts);
+    qtest_quit(qts);
+}
+
+/* A side the control word leaves to the default takes it at that write. */
+static void test_2d_default_at_gmc_write(void)
+{
+    QTestState *qts = start_2d_copy();
+
+    reg_write(qts, 0x16c0, 3);                      /* DP_CNTL */
+    reg_write(qts, 0x1428, PO_2D(SRC_2D));
+    reg_write(qts, 0x16e0, PO_2D(DST_2D));          /* DEFAULT_OFFSET */
+    reg_write(qts, 0x146c, 0x12cc36f1);             /* the destination's */
+    reg_write(qts, 0x16e0, PO_2D(0x300000u));
+    reg_write(qts, 0x1434, 5);                      /* SRC_Y_X */
+    reg_write(qts, 0x1438, 0);                      /* DST_Y_X */
+    reg_write(qts, 0x143c, 1 << 16 | 1);            /* DST_HEIGHT_WIDTH */
+    wait_2d(qts);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + DST_2D)), ==, 5);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 0x300000)), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A pitch-offset word's bit 31 reads the source micro tiled. */
+static void test_2d_micro_tiled_source(void)
+{
+    QTestState *qts = start_2d_copy();
+
+    reg_write(qts, 0x16c0, 3);                      /* DP_CNTL */
+    reg_write(qts, 0x1428, 2u << 30 | PO_2D(SRC_2D));
+    reg_write(qts, 0x142c, PO_2D(DST_2D));
+    check_2d_micro_copy(qts);
+    qtest_quit(qts);
+}
+
+/* 0x1700 has no known role: a write is kept and logged. */
+static void test_2d_reg_1700(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-1700-XXXXXX", NULL);
+    g_autofree char *logfile = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *args = g_strdup_printf("-D %s", logfile);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_with(args, NULL, NULL);
+
+    enable(qts);
+    reg_write(qts, 0x1700, 3);
+    g_assert_cmphex(reg_read(qts, 0x1700), ==, 3);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(logfile, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "0x1700, whose role is unknown"));
+    unlink(logfile);
+    rmdir(dir);
 }
 
 /* The ROM's init and mode 0x107, replayed from the notes (6.5.22 tables). */
@@ -1128,6 +1336,35 @@ static void test_scanout_of_a_linux_mode(void)
     qtest_quit(qts);
 }
 
+/* With no display refresh, a mode neither loads the palette nor collects. */
+static void test_first_mode_is_not_a_refresh(void)
+{
+    uint64_t io = SHORT_WINDOW(0);
+    QTestState *qts = start("id=card,x-test-collect-gate=on", NULL);
+
+    enable(qts);
+    cfg_write(qts, PCI_BASE_ADDRESS_1, ROM_P | 1);
+    cfg_write(qts, PCI_COMMAND,
+              PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER | PCI_COMMAND_IO);
+    qtest_writeq(qts, SHORT_DEVICE(0), 0);
+    reg_write(qts, 0x58, 1 << 13);                  /* DAC_VGA_ADR_EN */
+    vga_out(qts, io, 0x3c8, 0);
+    for (unsigned c = 0; c < 3; c++) {
+        vga_out(qts, io, 0x3c9, 0x3f);
+    }
+    reg_write(qts, 0xb0, 0);                        /* PALETTE_INDEX */
+    reg_write(qts, 0xb4, 0x00112233);
+    reg_write(qts, 0x22c, 0x80 << 16 | 0x80);
+    reg_write(qts, 0x200, (1344 / 8 - 1) | (1024 / 8 - 1) << 16);
+    reg_write(qts, 0x208, (806 - 1) | (768 - 1) << 16);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8);
+    qtest_clock_step(qts, 50 * 1000 * 1000);
+    reg_write(qts, 0xb0, 0);
+    g_assert_cmphex(reg_read(qts, 0xb4), ==, 0x00112233);
+    g_assert_cmpuint(card_prop(qts, "x-test-collects"), ==, 0);
+    qtest_quit(qts);
+}
+
 /* A red triangle at depth 0.5 in a 64 by 32 buffer, depth at 0x40000. */
 static const uint32_t order_draw[] = {
     0x00000880, 0x00000000, 0x00138882, 0x00100201, 0x00d10001, 0x00d10002,
@@ -1170,6 +1407,87 @@ static void put_dwords(QTestState *qts, uint64_t addr, const uint32_t *w,
 {
     for (size_t i = 0; i < n; i++) {
         qtest_writel(qts, addr + 4 * i, w[i]);
+    }
+}
+
+/*
+ * PM4: draw a triangle sampling the macro-tiled 64 by 8 ARGB texture at 0x80000
+ * into 64 by 32 at 0; macro_verts holds its positions, colours and texcoords.
+ */
+static const uint32_t macro_draw[] = {
+    0x000110f8, 0x00b405a0, 0x00b7e5df, 0x00000880, 0x00000000, 0x000b8882,
+    0x00f00203, 0x00d10001, 0x01248002, 0x01248002, 0x00f02203, 0x00d10021,
+    0x01248002, 0x01248002, 0x00f04203, 0x00d10041, 0x01248002, 0x01248002,
+    0x000008a1, 0x00000000, 0x000008b4, 0x00200800, 0x00070854, 0x21032002,
+    0x00002203, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00070878, 0xf688f688, 0x0000f688, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000824, 0x00000003,
+    0x00000825, 0x00000000, 0x0000082c, 0x0000043f, 0x00050826, 0x42000000,
+    0x42000000, 0xc1800000, 0x41800000, 0x3f000000, 0x3f000000, 0x000010c0,
+    0x00000080, 0x000010c1, 0x00000000, 0x000010c4, 0x00000000, 0x000010cc,
+    0x00004000, 0x0000109e, 0x0000000a, 0x000010ae, 0x00000000, 0x000010f4,
+    0x0000ffff, 0x00021180, 0x00000000, 0x00000008, 0x00000000, 0x00031184,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x000011b0, 0x1c000080,
+    0x000011f0, 0x01000080, 0x00001230, 0x00050200, 0x00001270, 0x00040509,
+    0x000011a9, 0x00001b00, 0x00001383, 0x0000000f, 0x0000138a, 0x00000000,
+    0x0000138e, 0x00c00040, 0x000013c0, 0x00000000, 0x00000825, 0x00000004,
+    0x000010c4, 0x01610000, 0x000010cc, 0x00004048, 0x00021180, 0x00000008,
+    0x00000008, 0x00000000, 0x00001188, 0x00008081, 0x00001041, 0x00000001,
+    0x00001100, 0x00000a12, 0x00001120, 0x8000383f, 0x00001130, 0x0000a60c,
+    0x00001140, 0x0000003f, 0x00001150, 0x00080004, 0xc0052f00, 0x00000003,
+    0x04040303, 0x80003000, 0x80003040, 0x00000404, 0x80003080, 0xc0003400,
+    0x00030024,
+};
+
+static const uint32_t macro_verts[] = {
+    0xbf800000, 0x3f800000, 0, 0x40400000, 0x3f800000, 0,
+    0xbf800000, 0xc0400000, 0, 0x3f800000, 0x3f800000, 0x3f800000,
+    0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
+    0x3f800000, 0x3f800000, 0x3f800000, 0, 0, 0,
+    0x3f800000, 0x40000000, 0, 0, 0x3f800000, 0,
+    0x40000000, 0, 0x3f800000,
+};
+
+/* The plain R300 reads that level linearly; the R350 reads it macro tiled. */
+static void test_macro_switch(void)
+{
+    static const struct { const char *product; uint32_t texel; } chips[] = {
+        { "product=x1", 0xff000040 }, { "product=x2,vram-mib=128", 0xff000010 },
+    };
+    const uint32_t ring[] = { 1 << 16 | R_CP_IB_BASE >> 2, 0x80002000,
+                              ARRAY_SIZE(macro_draw) };
+
+    for (unsigned c = 0; c < ARRAY_SIZE(chips); c++) {
+        QTestState *qts = start(chips[c].product, NULL);
+        int tries;
+
+        qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
+        enable(qts);
+        qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+        qtest_writeq(qts, HEAD(0) + 0x80, 0);       /* direct map: widget 0 */
+        qtest_writeq(qts, DEVICE_REG(SLOT), 0);     /* the PIC swaps dwords */
+        put_dwords(qts, TARGET + 0x1000, ring, ARRAY_SIZE(ring));
+        put_dwords(qts, TARGET + 0x2000, macro_draw, ARRAY_SIZE(macro_draw));
+        put_dwords(qts, TARGET + 0x3000, macro_verts, 9);
+        put_dwords(qts, TARGET + 0x3040, macro_verts + 9, 12);
+        put_dwords(qts, TARGET + 0x3080, macro_verts + 21, 12);
+        for (unsigned i = 0; i < 64 * 8; i++) {
+            qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 0x80000 + 4 * i),
+                         0xff000000 | i);
+        }
+        reg_write(qts, R_CP_RB_BASE, 0x80001000);
+        reg_write(qts, R_CP_RB_CNTL, 7 | 0x3f << 8);
+        reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002f00);
+        reg_write(qts, R_CP_CSQ_CNTL, 8u << 28);    /* bus-master mode */
+        reg_write(qts, R_CP_RB_WPTR, ARRAY_SIZE(ring));
+        for (tries = 0; tries < 100 &&
+             reg_read(qts, R_CP_RB_RPTR) != ARRAY_SIZE(ring); tries++) {
+            qtest_clock_step(qts, 1000 * 1000);
+        }
+        /* Window row 4 samples texel row 1. */
+        g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(BAR0_PCI + 4 * 4 * 64)),
+                        ==, chips[c].texel);
+        qtest_quit(qts);
     }
 }
 
@@ -1248,6 +1566,72 @@ static void store_doorbell_draw_order(bool through_mm_data, bool again)
     qtest_quit(qts);
 }
 
+/* Under the GPU, CPU accesses of drawn memory see the draw and keep stores. */
+static void test_gpu_drawn_reads(void)
+{
+    static const uint32_t verts[] = {   /* window (4.5, 4.5) and (10.5, 4.5) */
+        0xbf5c0000, 0x3f380000, 0, 0xbf2c0000, 0x3f380000, 0, 0xbf2c0000,
+        0x3f380000, 0,
+        0x3f800000, 0, 0, 0x3f800000, 0x3f800000, 0, 0, 0x3f800000,
+        0x3f800000, 0, 0, 0x3f800000,
+    };
+    const uint32_t ib = R_CP_IB_BASE >> 2 | 1 << 16;
+    const uint32_t ring[] = { ib, ORDER_IB, ARRAY_SIZE(order_draw) + 2,
+                              ib, ORDER_IB, ARRAY_SIZE(order_draw) + 2 };
+    /* order_draw as points 3 pixels square: GA_POINT_SIZE, then prim 1. */
+    const uint32_t points[] = { 0x00001087, 0x00120012, 0xc0032f00,
+                                0x00000002, 0x04040303, 0x80003000,
+                                0x80003100, 0xc0003400, 0x00030021 };
+    const size_t head = ARRAY_SIZE(order_draw) - 7;
+    const uint64_t first = BAR0_PCI + 4 * (4 * 64 + 4);
+    const uint64_t second = BAR0_PCI + 4 * (4 * 64 + 10);
+    const uint64_t beside = BAR0_PCI + 4 * (4 * 64 + 40);
+    QTestState *qts;
+    int tries;
+
+    if (!qtest_gpu_opens(NULL)) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
+        return;
+    }
+    qts = start("x-gpu=on,x-test-gpu=on", NULL);
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/fabric", 0, TARGET);
+    enable(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_writeq(qts, HEAD(0) + 0x80, 0);           /* direct map: widget 0 */
+    qtest_writeq(qts, DEVICE_REG(SLOT), 0);         /* the PIC swaps dwords */
+    put_dwords(qts, TARGET + 0x1000, ring, ARRAY_SIZE(ring));
+    put_dwords(qts, TARGET + (ORDER_IB & 0xffff), order_draw, head);
+    put_dwords(qts, TARGET + (ORDER_IB & 0xffff) + 4 * head, points,
+               ARRAY_SIZE(points));
+    put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff), verts, 9);
+    put_dwords(qts, TARGET + (ORDER_VERTS & 0xffff) + 0x100, verts + 9, 12);
+    reg_write(qts, R_CP_RB_BASE, 0x80001000);
+    reg_write(qts, R_CP_RB_CNTL, 7 | 0x3f << 8);
+    reg_write(qts, R_CP_RB_RPTR_ADDR, 0x80002f00);
+    reg_write(qts, R_CP_CSQ_CNTL, 8u << 28);        /* bus-master mode */
+
+    /* Depth is 0 and the test is "less": only a pixel given far depth draws. */
+    qtest_writel(qts, PCI_MEMORY(first + ORDER_DEPTH), 0xffffff00);
+    reg_write(qts, R_CP_RB_WPTR, 3);
+    for (tries = 0; tries < 1000 && reg_read(qts, R_CP_RB_RPTR) != 3; tries++) {
+        qtest_clock_step(qts, 1000 * 1000);
+    }
+    /* A halfword into a drawn page is the first CPU access since the draw. */
+    qtest_writew(qts, PCI_MEMORY(beside), 0x5a5a);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(first)), ==, 0xffff0000);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(first - 4)), ==, 0);
+
+    qtest_writel(qts, PCI_MEMORY(second + ORDER_DEPTH), 0xffffff00);
+    reg_write(qts, R_CP_RB_WPTR, 6);
+    for (tries = 0; tries < 1000 && reg_read(qts, R_CP_RB_RPTR) != 6; tries++) {
+        qtest_clock_step(qts, 1000 * 1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(second)), ==, 0xffff0000);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(first)), ==, 0xffff0000);
+    g_assert_cmphex(qtest_readw(qts, PCI_MEMORY(beside)), ==, 0x5a5a);
+    qtest_quit(qts);
+}
+
 static void test_store_doorbell_draw_order(void)
 {
     store_doorbell_draw_order(false, false);
@@ -1295,8 +1679,14 @@ static void test_cursor_is_reported(void)
 
     qtest_sysbus_mmio_map(qts, "/machine/peripheral/pic", 0, BASE);
     enable(qts);
+    /* The second head exists once the guest has used CRTC2. */
+    reg_write(qts, 0x3f8, 1 << 25);
     v = v_open(sock, (VOpts) { .credit = 1, .test = true, .steer = true,
                                .features = DSHM_FEAT_INPUT });
+    /* CRTC2's head may be announced late. The wait is bounded by pump count. */
+    for (int i = 0; i < 1000 && !v->head[2].present; i++) {
+        v_pump(v, 10);
+    }
     for (unsigned h = 1; h <= 2; h++) {
         g_assert_true(v->head[h].present);
         g_assert_cmpuint(v->head[h].pointer_mode, ==, DSHM_POINTER_STEERED);
@@ -1334,11 +1724,105 @@ static void test_cursor_is_reported(void)
     unlink(sock);
     rmdir(dir);
 }
+
+/* A card loaded with CRTC2 on has its head, with no register write. */
+static void test_second_head_migrates(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-migrate-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    g_autofree char *file = g_build_filename(dir, "migrate.bin", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", file);
+    g_autofree char *args = g_strdup_printf(
+        "-device display-shm,path=%s -incoming %s", sock, uri);
+    QTestState *from = start(NULL, NULL), *to;
+    bool got = false;
+    VFrame f;
+    Viewer *v;
+
+    enable(from);
+    reg_write(from, 0x32c, 0x80);
+    reg_write(from, 0x300, (1344 / 8 - 1) | (1024 / 8 - 1) << 16);
+    reg_write(from, 0x308, (806 - 1) | (768 - 1) << 16);
+    reg_write(from, 0x3f8, 1 << 25 | 1 << 24 | 6 << 8);
+    qtest_qmp_assert_success(from, "{'execute': 'stop'}");
+    sgi_migrate_stopped(from, uri);
+    qtest_quit(from);
+
+    to = start_with(args, NULL, NULL);
+    sgi_wait_migration(to, "completed");
+    qtest_qmp_assert_success(to, "{'execute': 'cont'}");
+    v = v_open(sock, (VOpts) { .credit = 1 });
+    for (int i = 0; i < 1000 && v->head[1].width != 1024; i++) {
+        v_pump(v, 10);
+    }
+    g_assert_true(v->head[1].present);
+    g_assert_cmpuint(v->head[1].width, ==, 1024);
+    v_request(v, 1, 1, 0, 0, 0);
+    for (int i = 0; i < 50 && !(got = v_frame(v, &f, 100)); i++) {
+        qtest_clock_step(to, 17 * 1000 * 1000);
+    }
+    g_assert_true(got);
+    g_assert_cmpuint(f.head, ==, 1);
+    v_close(v);
+    qtest_quit(to);
+    unlink(sock);
+    unlink(file);
+    rmdir(dir);
+}
+
+/* The board publishes the refresh the guest programs, not just the size. */
+static void test_refresh_is_published(void)
+{
+    static const uint32_t mode[][2] = {
+        { 0x200, (1344 / 8 - 1) | (1024 / 8 - 1) << 16 },
+        { 0x208, (806 - 1) | (768 - 1) << 16 },
+        { 0x22c, 0x80 },
+        { 0x8, 3 << 8 | 0x80 | 3 }, { 0xc, 27 << 18 },
+        { 0x8, 3 << 8 | 0x80 | 7 }, { 0xc, 2 << 16 | 260 },
+        { R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8 },
+    };
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-refresh-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
+    QTestState *qts = qtest_initf("-M none -cpu R10000 -S -display none "
+        "-device sgi-xio-test-target,id=fabric,size=65536 "
+        "-device sgi-pic,id=pic,test-fixture=on,"
+        "target-0=/machine/peripheral/fabric/fabric.ram[0] "
+        "-device ati-r300,bus=pic-head-0.0,addr=%d,id=card "
+        "-device display-shm,path=%s,x-test=on", SLOT, sock);
+    Viewer *v;
+
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/pic", 0, BASE);
+    enable(qts);
+    v = v_open(sock, (VOpts) { .credit = 1, .test = true });
+    for (unsigned i = 0; i < ARRAY_SIZE(mode); i++) {
+        reg_write(qts, mode[i][0], mode[i][1]);
+    }
+    qtest_qmp_assert_success(qts,
+        "{'execute':'screendump','arguments':{'filename':%s,"
+        "'device':'card','head':0}}", path);
+    v_stats(v);
+    /* 65 MHz over 1344 by 806 clocks, in mHz. */
+    g_assert_cmpuint(v->head[1].width, ==, 1024);
+    g_assert_cmpuint(v->head[1].mhz, ==, 60003);
+    v_close(v);
+    qtest_quit(qts);
+    unlink(path);
+    unlink(sock);
+    rmdir(dir);
+}
 #endif
 
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+#ifdef CONFIG_LINUX
+    /* Lavapipe or SGI_GPU=software promises an adapter: fail, do not skip. */
+    qtest_gpu_software_default();
+    if (!g_strcmp0(g_getenv("SGI_GPU"), "software")) {
+        g_setenv("QEMU_TEST_REQUIRE_GPU", "1", false);
+    }
+#endif
     qtest_add_func("ati-r300/identity", test_identity);
     qtest_add_func("ati-r300/io-ports", test_io_ports);
     qtest_add_func("ati-r300/ring-dma-swap", test_ring_dma_swap);
@@ -1346,19 +1830,38 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/r420", test_r420);
     qtest_add_func("ati-r300/agp", test_agp);
     qtest_add_func("ati-r300/gpu-refused", test_gpu_refused);
+    qtest_add_func("ati-r300/gpu-start", test_gpu_start);
+    qtest_add_func("ati-r300/gpu-2d-faults", test_gpu_2d_faults);
+    qtest_add_func("ati-r300/gpu-kernel-refused", test_gpu_kernel_refused);
+    qtest_add_func("ati-r300/gpu-drawn-reads", test_gpu_drawn_reads);
+    qtest_add_func("ati-r300/2d-dp-cntl-tiling", test_2d_dp_cntl_tiles_source);
+    qtest_add_func("ati-r300/2d-default-at-gmc-write",
+                   test_2d_default_at_gmc_write);
+    qtest_add_func("ati-r300/2d-micro-tiled-source",
+                   test_2d_micro_tiled_source);
+    qtest_add_func("ati-r300/2d-reg-1700", test_2d_reg_1700);
     qtest_add_func("ati-r300/vga-posted", test_vga_posted);
+    qtest_add_func("ati-r300/romfile", test_romfile);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     qtest_add_func("ati-r300/head-timing", test_head_timing);
     qtest_add_func("ati-r300/aperture-surface", test_aperture_surface);
+    qtest_add_func("ati-r300/macro-switch", test_macro_switch);
     qtest_add_func("ati-r300/monitor-pad", test_monitor_pad);
     qtest_add_func("ati-r300/monitor-registers", test_monitor_registers);
     qtest_add_func("ati-r300/scanout-linux-mode", test_scanout_of_a_linux_mode);
+    qtest_add_func("ati-r300/first-mode-is-not-a-refresh",
+                   test_first_mode_is_not_a_refresh);
+#ifndef _WIN32
+    qtest_add_func("ati-r300/refresh-published", test_refresh_is_published);
+#endif
     qtest_add_func("ati-r300/store-doorbell-draw-order",
                    test_store_doorbell_draw_order);
     qtest_add_func("ati-r300/draw-adds-no-pages-to-the-next-collect",
                    test_draw_adds_no_pages_to_the_next_collect);
 #ifndef _WIN32
     qtest_add_func("ati-r300/cursor-is-reported", test_cursor_is_reported);
+    qtest_add_func("ati-r300/second-head-migrates",
+                   test_second_head_migrates);
 #endif
     return g_test_run();
 }

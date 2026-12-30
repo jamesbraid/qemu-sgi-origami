@@ -90,7 +90,7 @@ Sources
   *software expectation*: public driver source, never a measurement of a chip.
 
 - voyager's page ``software/linux-sn2/r420-delta.md``
-  (:src:`voyager 0fbb8b40 software/linux-sn2/r420-delta.md`), a read of Linux
+  (:src:`voyager 61b710e software/linux-sn2/r420-delta.md`), a read of Linux
   mainline ``radeon`` (:src:`linux b3b75d4f18c4 drivers/gpu/drm/radeon/r420.c`)
   and Mesa 26.2.4's r300 driver
   (:src:`mesa 96cb43121031 src/gallium/drivers/r300/r300_fs.c`) for what an R420
@@ -219,7 +219,8 @@ that stores the rate, fast-write, enable, sideband, calibration, request-size
 and queue-depth fields and not the 64-bit one. The capability does nothing: no
 bridge consults it and no AGP transfer is modelled. The Prism's PROM enables its
 AGP path only when the status has bits 3 and 1 set
-(:ref:`prism-graphics-agp`), a *software expectation*. The offset, the status
+(:ref:`prism-graphics-agp`), a *software expectation*. Register ``0xf5c`` mirrors
+the status dword. The offset, the status
 and the command bit that does not stay are *inferred* on a Prism's two R420s;
 the other products report the same, an *approximation*. It is off by default, which is the
 Onyx4's card.
@@ -256,6 +257,7 @@ between, so there is no partial GPU path to ask for. ``x-gpu=off`` (the default)
 runs every draw on the CPU. The shader-offload back end of the Rust engine
 (``rust/ati-r300/src/gpu.rs`` and its parity tests) stays in the tree and is
 not reachable from QEMU: the pipeline design reuses its soft-float shader code.
+:ref:`sgi-ati-r300-gpu` states the contract of the mode.
 
 The device exists only in a QEMU built with ``--enable-rust`` and the Rust GPU
 library, whose build needs ``bindgen`` and links every graphics engine
@@ -301,8 +303,9 @@ hold 64 registers behind an index and a data port (``CLOCK_CNTL_INDEX`` and
 write reaches the register the index selects only when bit 7 of the PLL index
 or bit 8 of the memory-controller index is set, and a read returns the selected
 register (Linux ``radeon_reg.h``, *software expectation*). What those registers
-mean is *unknown*; they only store, and are saved with the engine. The one
-exception is ``PPLL_REF_DIV`` and ``P2PLL_REF_DIV`` (PLL indexes 3 and ``0x2b``,
+mean is *unknown*; they only store, and are saved with the engine, the pixel
+dividers also giving the console's refresh rate (:ref:`sgi-ati-r300-display`).
+One exception is ``PPLL_REF_DIV`` and ``P2PLL_REF_DIV`` (PLL indexes 3 and ``0x2b``,
 the two heads' pixel clocks): bit 15, the atomic-update flag, reads back clear.
 Linux's ``radeon_pll_write_update`` sets it and
 ``radeon_pll_wait_for_read_update_complete`` polls until it clears (the second
@@ -352,10 +355,11 @@ no option ROM counts the card posted, ``MEM_CNTL`` bits 1:0 read 0,
 ``MC_STATUS`` bit 4 reads set, ``RBBM_STATUS`` shows 64 free FIFO entries and
 ``GUI_ACTIVE`` clear when idle, and ``MC_FB_LOCATION``, ``MC_AGP_LOCATION`` and
 ``AGP_BASE`` read back what they were given, all *software expectation*. The
-register window has no mirror of configuration space: ``radeon`` reads the AGP
-status at ``0xf5c`` through it, and the model returns 0 for that and for the
-second AGP base's store at ``0x15c``, which are noted, an *approximation*; with
-``monitor`` both are plain storage. A byte access at ``0x3c2``, the VGA misc
+register window mirrors one word of configuration space: with ``agp=on``,
+``0xf5c`` reads the capability's status, where ``radeon`` reads it. Without
+it the model returns 0 for that read, and for the second AGP base's store at
+``0x15c``, and notes both, an *approximation*; with ``monitor`` both are plain
+storage. A byte access at ``0x3c2``, the VGA misc
 alias that ``radeon`` reads and clears the VGA RAM enable through, is noted and
 has no effect, an *approximation*; with ``monitor`` it is taken and stored,
 which does not touch the VGA core. The
@@ -434,6 +438,43 @@ acknowledged and at least 6 of the first 8 bytes read are the EDID header
 connected, with default modes. A hot-plug pin exists only on the DVI connector
 and is not read by a polled detect on this chip.
 
+That generic table is not the FireGL X3-256's. The model shows it anyway, an
+*approximation*: it has a ``VGA-1`` that the board does not have, an
+``SVIDEO-1``, and no ``DVI-I-2``. The board's connectors are these; Linux
+builds them only from an AtomBIOS. The ``DVI-I-1`` and ``DVI-I-2`` DAC and DDC
+rows rest on voyager's reading of the ROM's connector table, since the page
+names no ROM image or address for them.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Rating
+   * - Two DVI-I connectors
+     - *established* (the Prism user's guide, 007-4701-002, Figure 1-1 and
+       printed p. 145)
+   * - ``DVI-I-1`` (CRT1 and DFP1): the primary DAC, DDC on ``GPIO_DVI_DDC``
+       (``0x64``)
+     - :re:`voyager software/linux-sn2/r420-delta.md#96-the-video-rom-and-its-connector-table
+       @e78d84480bbe; software expectation; software`
+   * - ``DVI-I-2`` (CRT2 and DFP2): the TV DAC, DDC on ``GPIO_MONID``
+       (``0x68``), a pad the model gives no monitor
+     - :re:`voyager software/linux-sn2/r420-delta.md#96-the-video-rom-and-its-connector-table
+       @e78d84480bbe; software expectation; software`
+   * - ``DVI-I-1`` uses the internal TMDS encoder and ``HPD1``, ``DVI-I-2``
+       the external one and ``HPD2``
+     - *inferred* from the device numbers
+   * - Channel 1 is the left DVI-I connector
+     - *established* (the Prism user's guide, 007-4701-002, printed p. 145)
+   * - ``DVI-I-1`` is channel 1
+     - *inferred*
+
+A ROM of the board's own, supplied by the user with ``romfile``
+(:ref:`sgi-ati-r300-rom`), gives Linux this connector table in place of the
+generic one, a *software expectation*; ``monitor=dvi`` then puts the CRT on
+``DVI-I-1``'s DDC pad. No guest has been run with such a ROM, so whether the
+model satisfies what the ROM's own code asks of the card is *unknown*.
+
 DDC pads
 --------
 
@@ -505,14 +546,16 @@ the rest are the writes of a mode set and of start-up that the definitions lack
        top 8 bits of each, and steps the index like ``PALETTE_DATA``, which
        shares it, an *approximation*: whether the two ports share a table is
        *unknown*. The palette does not change a 24-bit picture
-   * - ``0x278`` ``FP_HORZ_VERT_ACTIVE``, ``0x33c`` ``CRTC2_DISPLAY_BASE_ADDR``
+   * - ``0x278`` ``FP_HORZ_VERT_ACTIVE``
      - written by every mode set of a CRT; stored
    * - ``0x130`` ``HOST_PATH_CNTL``, ``0x170c`` ``R300_DST_PIPE_CONFIG``
      - saved or ORed at start-up; they read back what was written. Bit 27 of
        the first (invalidate the read buffer) and bit 31 of the second (pipe
        auto-configuration) do nothing
    * - ``0x15c`` ``AGP_BASE_2``, ``0xf5c`` ``AGP_STATUS``
-     - stored; the driver ORs bit 3 into the second and any value works
+     - stored; the driver ORs bit 3 into the second and any value works. With
+       ``agp=on`` the second reads the capability's status instead, and a store
+       to it is kept but never read back, an *approximation*
 
 Scan-out
 --------
@@ -521,9 +564,10 @@ The picture Linux sets is the one :ref:`sgi-ati-r300-display` already shows:
 ``CRTC_GEN_CNTL`` bit 25 and the format in bits 11:8 (4 for 16 bits, 6 for 32),
 ``CRTC_H_TOTAL_DISP`` and ``CRTC_V_TOTAL_DISP`` for the size, ``CRTC_PITCH`` in
 units of 8 pixels (the driver writes it into both halves of the register),
-``CRTC_OFFSET`` and ``MC_FB_LOCATION``. A linear surface sets none of the tile
-bits. The legacy pixel clock is not decoded: the PLL writes store, the
-atomic-update flag reads clear (as above) and the picture never waits on a lock.
+``DISPLAY_BASE_ADDR`` plus ``CRTC_OFFSET`` and ``MC_FB_LOCATION``. A linear
+surface sets none of the tile bits. The pixel clock is read only for the
+console's refresh rate: the PLL writes store, the atomic-update flag reads clear
+(as above) and the picture never waits on a lock.
 A running head raises a vertical-blank interrupt once a frame while the driver
 has it enabled (:ref:`sgi-ati-r300-interrupts`), so a wait for one, or a page
 flip, completes; mode set, the frame-buffer console and fences do not wait for
@@ -560,6 +604,12 @@ the value it held, because the guide says shadow values are not reset, an
 *approximation* since the guide names no shadowed register but the tile
 configuration. A count below ``0x100`` is noted and ignored, *inferred* from the
 guide's two sequences.
+
+A CP soft reset (``RBBM_SOFT_RESET`` bit 0) also drops the draw in flight: the
+pixels already drawn stay and the rest of the draw is lost. No source says
+whether the chip drops it or finishes it, so this is an *approximation*
+(``a_cp_soft_reset_drops_the_draw_in_flight_and_the_rest_of_it`` in the
+engine's tests).
 
 The type 3 opcodes the IRIX R300 driver emits
 (:src:`voyager 96b5248b6781 software/model-contract/r300-stream-pm4-packets.md`,
@@ -792,7 +842,7 @@ winding. Both are an *approximation*: AMD's R5xx note says points and
 lines from a polygon-mode triangle are always front-facing, and it names the
 R4xx and R5xx only, so whether the R300 and R350 share the limit is *unknown*
 (:re:`voyager devices/ga/README.md#errata-and-driver-workarounds
-@6eb0684ef04a; unknown; spec page`).
+@2c6e2008f01d; unknown; spec page`).
 
 Clipping and the guard band
 ---------------------------
@@ -1093,11 +1143,15 @@ Textures
 ``TX_OFFSET`` bit 2 (macro) and bits 4:3 (micro: 1 tiled, 2 square at 16 bits)
 tile the whole chain, with the sizes of the table above for the texel size. A
 level that is smaller than a macro tile falls back to macro-linear (micro
-tiled, rows of micro blocks): it is macro tiled when its width and height are
-each at least the macro tile's. AMD's R5xx guide states the rule for the width,
-and that an older part switches on strictly more; Mesa 26.2.4 tests width and
-height for an R350 and never sets the bit that selects the strict rule, so the
-engine uses the first, ignores that bit, and takes the height test as *inferred*.
+tiled, rows of micro blocks). An R300 macro tiles a level whose width and
+height are each greater than the macro tile's, a *software expectation*
+(Mesa and xf86-video-ati agree). On an R350 each need only be at least the
+macro tile's: Mesa says so and xf86-video-ati keeps the strict rule, so
+this is *inferred*. An R420 takes the second rule, a *software expectation*
+(both drivers; :re:`voyager software/linux-sn2/r300-tiling.md#62-macro-switch-and-mip-levels
+@b760e2da4faa; software expectation; software`). AMD's R5xx guide states the rule for
+the width; the engine tests the height too, *inferred*, and ignores the bit
+that selects the strict rule.
 A level's place in memory is Mesa's: levels follow from the largest, each with
 its width rounded to the tile it uses (the macro tile when macro tiled, else the
 micro block) and its height rounded to the same tile; a texture with
@@ -1182,8 +1236,19 @@ driver is not covered, and what the silicon does is *unknown* for each.
   display buffers in video memory too; Mesa's scan-out flag changes a
   texture's layout and not its placement. Whether the display controller can
   fetch through the AGP window is *unknown*: no public AMD document lists
-  ``DISPLAY_BASE_ADDR``. A guest that programs a base past the board's memory
-  gets no picture and a note, not a fetch.
+  ``DISPLAY_BASE_ADDR``. Linux, ``radeonfb`` and X.Org set
+  ``DISPLAY_BASE_ADDR`` (head 2: ``CRTC2_DISPLAY_BASE_ADDR``, stored with or
+  without a monitor) to where video memory starts in the card's address space
+  and ``CRTC_OFFSET`` to an offset from it. A head scans from their sum,
+  decoded through ``MC_FB_LOCATION``, a *software expectation*
+  (:re:`voyager software/linux-sn2/r300-out-of-scope.md#22-whether-the-crtc-address-can-name-the-gtt-is-unknown
+  @b760e2da4faa; software expectation; software`). The model takes bits 26:0
+  of ``CRTC_OFFSET`` as the offset and ignores bits 31:27, an
+  *approximation*: Linux keeps a buffer for this CRTC below ``1 << 27`` and
+  names bits 30 and 31 ``GUI_TRIG_OFFSET`` and ``OFFSET_LOCK``, but whether
+  the hardware masks the offset there is *unknown*, so a head pointed 128 MiB
+  or more past the base shows the wrong memory. A sum outside board memory, the AGP
+  window included, leaves the head's previous picture and logs a note.
 - **Hyper-Z.** Mesa asks for it only on an R5xx part or with
   ``RADEON_HYPERZ``, and its configuration keeps compositors off it. Linux
   refuses the ``ZB_BW_CNTL`` bits unless the process owns Hyper-Z, and
@@ -1201,7 +1266,12 @@ driver is not covered, and what the silicon does is *unknown* for each.
   unless asked (``-samples`` or ``EGL_SAMPLES`` above 0), and a single-sample
   buffer leaves ``GB_AA_CONFIG`` at 0. The kernel does not gate that register.
   A draw with ``GB_AA_CONFIG`` bit 0 set is refused with a note, not drawn with
-  one sample; the register stores either way.
+  one sample, and so is a draw with ``RB3D_AARESOLVE_CTL`` bit 0 set (the
+  resolve mode, *established* as AMD text,
+  :re:`voyager devices/rb3d/registers.md#register-aaresolve_ctl
+  @2c6e2008f01d; established; spec page`), which would otherwise draw into the
+  colour buffer and leave the resolve buffer untouched. Both registers store
+  either way.
 
 Each becomes needed when a test or application sets ``RADEON_HYPERZ`` or asks
 for a multisample visual, or when a driver other than those three runs. Mesa
@@ -1278,6 +1348,36 @@ Not modelled: scan-out from system memory (the CRTC offsets and the cursor stay
 in board memory), byte-swapped buffers (refused, as in board memory) and the
 write-combining of the card's memory controller. The engine stores and samples
 system memory on the host, as it does board memory.
+
+.. _sgi-ati-r300-gtt-gpu:
+
+With x-gpu=on
+-------------
+
+These rules are part of :ref:`sgi-ati-r300-gpu`. A draw's surfaces in system
+memory are copied to the GPU a page at a time when the draw is read, and of a
+texture only the pages its lookups sample. When the batch retires, the 32-bit
+words the draw wrote are written back, before any later guest fence is
+visible; other words of the page are left alone. A page with no valid GART
+entry reads as zero and drops stores, with the notes of the CPU engine, counted
+only for bytes a draw touches. Vertex and index arrays in system memory are
+read again for every draw that uses them.
+
+The pipeline writes back a whole word where the CPU engine writes only the
+1 or 2 bytes of an 8- or 16-bit pixel, an *approximation*. The two agree only
+if the guest writes no part of such a word between the time the draw is read
+and its guest fence: the write-back replaces what the guest wrote there. This
+is untested: the pipeline writes nothing to system memory yet.
+
+The pipeline reads a draw's pages through the GART as it is when the draw is
+read, and writes its words back through the GART as it is when the batch
+retires. The CPU engine has the bridge translate at every access, and it draws
+in slices, between which the guest can rewrite the table. So the two differ
+when the guest rewrites an entry that a queued draw uses, an *approximation*.
+They agree only if the guest leaves such entries alone until the draw's guest
+fence. This is untested. How the real bridge orders a table write against DMA
+already in flight is *unknown*; a bridge specification or a measurement on a
+Prism would settle it.
 
 .. _sgi-ati-r300-linux-3d:
 
@@ -1361,6 +1461,15 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
   The model kills when any of the four components is negative (an
   *approximation*) and draws exactly the pixels GLSL says; a rule that looked
   at ``x``, ``y`` and ``z`` alone would kill nothing.
+- A vertex stream element is one to four floats, four bytes (two colour
+  orders), or two or four 16-bit values (``SHORT_2``, ``SHORT_4``); the fixed
+  types take ``SIGNED`` and ``NORMALIZE``
+  (:src:`amd-r3xx-3d-registers-1.0 pp. 75-77`, *established*).
+  ``VAP_PSC_SGN_NORM_CNTL`` picks one of three signed normalisations for each
+  element. The guide gives the third as ``(2v + 1) / 2^n``, but its examples
+  divide by ``2^n - 1``, which the model does (*inferred*). The two packed
+  10-bit types and the reserved method are refused. How the chip rounds a
+  normalised value is *unknown*; the model cuts toward zero.
 - Mesa gives each vertex stream element its own ``LOAD_VBPNTR`` array and marks
   ``LAST_VEC`` once, on the last element of the stream program (a float4
   position and a float4 colour: two arrays of 4 dwords, one end). The IRIX
@@ -1420,7 +1529,7 @@ The R420 is the chip of the FireGL X3-256. The model draws with the R350's
 engine and adds what the R420 needs of a driver's stream. Every R420 row below
 is a *software expectation*: it is what Linux's ``radeon`` and Mesa's r300 driver
 write and read on an R420
-(:src:`voyager 0fbb8b40 software/linux-sn2/r420-delta.md`), applied to captured R350
+(:src:`voyager 61b710e software/linux-sn2/r420-delta.md`), applied to captured R350
 streams. No R420 was run and no stream from one is held, so what the chip does
 with any of it is *unknown*; the model's behaviour is an *approximation* where
 the rows say so. The X1 and X2 keep their behaviour, byte for byte.
@@ -1654,6 +1763,162 @@ PROM needs bits 3 and 1, and the word is *inferred* from a public R420 capture
 (the vendor driver's printed ``0x7d00023a`` is the bridge's word, not the
 chip's). A Prism board's own value is *unknown*.
 
+.. _sgi-ati-r300-2d:
+
+2D engine
+=========
+
+The model runs the two operations Linux's X driver asks of the 2D engine, the
+solid fill and the screen-to-screen copy, for every product
+(``rust/ati-r300/src/twod.rs``), with ``x-gpu=off`` only
+(:ref:`sgi-ati-r300-gpu`). The sources are Linux's ``radeon_reg.h`` and
+``r100.c`` (:src:`linux a79543c10b20 drivers/gpu/drm/radeon/radeon_reg.h`,
+:src:`linux a79543c10b20 drivers/gpu/drm/radeon/r100.c`), the EXA code of
+xf86-video-ati (``src/radeon_exa_funcs.c`` at ``f317c8908e87``,
+https://gitlab.freedesktop.org/xorg/driver/xf86-video-ati) and QEMU's model of
+the earlier Rage 128 and R100 (``hw/display/ati.c``). All are read as software;
+nothing was run or measured on an R300-family chip. A launch joins the command
+stream's queue, so 2D and 3D stores land in stream order, an *approximation* of
+the chip's two engines and its ``WAIT_UNTIL``.
+
+The ``BITBLT_MULTI`` packet (header ``0xc0009b00`` with the body's dwords less
+one in bits 29:16), which the kernel uses to move buffers, carries the GUI
+control word; a source pitch-offset word if its bit 0 is set and a destination
+one if bit 1; a source scissor dword if bit 2 and two destination scissor dwords
+if bit 3; the brush's colour for a solid brush; then a source, a destination and
+a size for each rectangle, x in the high half and the width in bits 29:16
+(:src:`amd-r5xx-acceleration-1.5 6.2.2`,
+*established*).
+It copies from the top left, left to right and top to bottom, whatever
+``DP_CNTL`` holds (:re:`voyager devices/display/engine-2d.md#bitblt_multi @e78d84480bbe;
+inferred; software`). Another brush, a rectangle past the source scissor, which
+a chip would clip in a way no source gives, and a list that is not whole are
+refused.
+
+The 2D register set is the R100's
+(:re:`voyager devices/display/engine-2d.md#what-differs-from-the-r100-register-set
+@e78d84480bbe; software expectation; software`). Its reset values are *unknown* and the
+model starts them at zero, an *approximation*; what a driver writes at start-up
+is not a reset value. ``RBBM_SOFT_RESET`` of the CP leaves them.
+``RBBM_STATUS`` bits 6:0 count the free FIFO entries, drivers wait for at least
+64, and the model always reads 64 (``0x40`` when idle;
+:re:`voyager devices/display/engine-2d.md#status-while-the-engine-runs
+@e78d84480bbe; inferred; software`).
+
+A store to either size register launches, with the registers as they then are:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 10 46 20
+
+   * - Register
+     - Offset
+     - What the model does
+     - Rating
+   * - ``DP_GUI_MASTER_CNTL``
+     - ``0x146c``
+     - Bits 1 and 0 take the destination and source from their own registers;
+       a clear one loads that side's offset, pitch and tiling from
+       ``DEFAULT_PITCH_OFFSET`` when this word is written (*inferred*,
+       :re:`voyager devices/display/engine-2d.md#split-offset-and-pitch-registers
+       @30c5794386be; inferred; software`); bit 3 takes the ``SC_*`` rectangle,
+       else the default one; bits 7:4 the brush (13, solid colour); bits 11:8
+       the type (2 8-bit, 3 1555, 4 565, 6 32-bit); bits 13:12 and 26:24 the
+       source (3 and 2: pixels from memory); bits 23:16 the ROP3 code; bit 28
+       set turns colour compare off; bit 30 ignores the write mask
+     - *software expectation*
+   * - ``DST_PITCH_OFFSET``, ``SRC_PITCH_OFFSET``, ``DEFAULT_PITCH_OFFSET``
+     - ``0x142c``, ``0x1428``, ``0x16e0``
+     - Bits 21:0 the card address in KiB, bits 29:22 the pitch in 64-byte
+       units, bit 30 macro tiled, bit 31 micro tiled. A card address in board
+       memory or in the AGP window (:ref:`sgi-ati-r300-gtt`)
+     - *software expectation*
+   * - Macro and micro tile layouts
+     -
+     - One address function, the colour buffer's (:ref:`sgi-ati-r300-tiled-3d`),
+       serves 2D sources and destinations, a micro-tiled source included:
+       IRIX and Prism ``fglrx`` read a tiled screen back through one. A 16-bit
+       surface with the micro bit takes the 8 by 2 block; whether the chip
+       takes that or 4 by 4 is *unknown*
+     - :re:`voyager devices/display/engine-2d.md#tiling
+       @30c5794386be; inferred; software`
+   * - ``DST_OFFSET``, ``DST_PITCH``, ``SRC_OFFSET``, ``SRC_PITCH``
+     - ``0x1404``, ``0x1408``, ``0x15ac``, ``0x15b0``
+     - The same card address and the pitch in bytes, the last write winning;
+       tiling is left alone. ``DP_CNTL`` bits 4:3 (macro, micro) set the tile
+       mode of both surfaces, and a later pitch-offset word replaces its own
+       side's. The bits are named for the destination only, so applying them
+       to the source is an *approximation*: drivers also write the mode to
+       ``0x1700``, and a chip that tiles a split source from that alone would
+       read a tiled source differently
+     - :re:`voyager devices/display/engine-2d.md#split-offset-and-pitch-registers
+       @30c5794386be; inferred; software`
+   * - (unnamed)
+     - ``0x1700``
+     - Role *unknown*. ``fglrx`` writes the ``DP_CNTL`` tile mode to it on a
+       tiled screen. A store is kept and logged, and has no effect
+     - :re:`voyager devices/display/engine-2d.md#split-offset-and-pitch-registers
+       @30c5794386be; inferred; software`
+   * - ``DP_BRUSH_FRGD_CLR``
+     - ``0x147c``
+     - The pattern of a solid brush
+     - *software expectation*
+   * - ``DP_WRITE_MASK``
+     - ``0x16cc``
+     - A set bit takes the result, a clear one keeps the destination
+     - *software expectation*
+   * - ``DP_CNTL``
+     - ``0x16c0``
+     - Bit 0 left to right, bit 1 top to bottom. A clear bit means the
+       coordinate given is the rectangle's far edge
+     - *software expectation*
+   * - ``DST_Y_X``, ``SRC_Y_X``
+     - ``0x1438``, ``0x1434``
+     - x in bits 13:0, y in bits 29:16, each signed. A negative scissor edge is
+       sign and magnitude, the sign in bit 15 or 31
+     - :re:`voyager devices/display/engine-2d.md#coordinates-and-scissors
+       @e78d84480bbe; inferred; software`
+   * - ``DST_HEIGHT_WIDTH``, ``DST_WIDTH_HEIGHT``
+     - ``0x143c``, ``0x1598``
+     - The size, the first named in the high half; the store launches
+     - *software expectation*
+   * - ``DEFAULT_SC_BOTTOM_RIGHT``, ``SC_TOP_LEFT``, ``SC_BOTTOM_RIGHT``
+     - ``0x16e8``, ``0x16ec``, ``0x16f0``
+     - A scissor with x in the low half and y in the high. The left and top
+       edges are drawn, the right and bottom ones are not
+     - :re:`voyager devices/display/engine-2d.md#coordinates-and-scissors
+       @e78d84480bbe; inferred; software`
+   * - ``DP_BRUSH_BKGD_CLR``, ``DP_SRC_FRGD_CLR``, ``DP_SRC_BKGD_CLR``
+     - ``0x1478``, ``0x15d8``, ``0x15dc``
+     - Stored, no effect: only monochrome expansion reads them
+     - *approximation*
+
+The raster operation is the usual three-operand code, bit ``p << 2 | s << 1 | d``
+of which is the result for those pattern, source and destination bits
+(``radeon_reg.h``'s ``RADEON_ROP3_*`` names, *software expectation*). The
+driver's uploads and downloads are copies between a buffer in the AGP window and
+the frame buffer (``RADEONBlitChunk``), so they need no register of their own;
+EXA on this chip does not use the ``HOST_DATA`` registers, a *software
+expectation*. ``RBBM_STATUS`` and ``WAIT_UNTIL`` count a queued 2D operation as
+they count a draw, an *approximation*.
+
+Limits, each an *approximation*:
+
+- A pattern brush other than the solid colour, a monochrome or host-data source,
+  colour compare and the 24-bit and packed video types are refused with a note.
+- The other 2D packets and launch registers are not modelled; the command
+  processor refuses the packets.
+- An overlapping copy moves one pixel at a time in the programmed direction, so
+  the wrong direction smears (:re:`voyager devices/display/engine-2d.md#copy-direction
+  @e78d84480bbe; inferred; software`). How many pixels the chip buffers is
+  *unknown*.
+- A rectangle holding more bytes than the board has memory is refused, and one
+  that runs past memory stops there.
+- No 2D register has a known reset value; the model starts them at zero, which
+  leaves the write mask and the scissor closed until a driver sets them.
+- The destination cache controls (``0x1714``, ``0x342c``) store: there is no
+  cache.
+
 .. _sgi-ati-r300-display:
 
 Scan-out
@@ -1669,6 +1934,19 @@ the guest switches off keeps showing its last picture. Flip, stereo and the over
 registers are stored without effect; the cases below are refused by name, with
 the ``CRTC_OFFSET_CNTL`` value in the note.
 
+What a host viewer lists is the model's choice of presentation, not the chip's
+behaviour. Head 1's console has no mode, and sends no frame, until the guest
+first enables ``CRTC_GEN_CNTL`` with a mode the scan-out takes. Head 2's
+console is not created until the guest first enables ``CRTC2_GEN_CNTL``, so an
+output the guest never uses is not listed, and a ``screendump`` of it (``head``
+1) fails until then. A viewer that connects just after that first enable may
+receive head 2 after its handshake, as a head added while it is connected.
+Setting a first mode is not a console refresh: it loads no VGA palette into the
+chip. The VGA palette reaches the chip only when a viewer samples a head that
+has a mode, an *approximation*: until then ``PALETTE_DATA`` reads show the chip
+palette unchanged. Both consoles stay once created, through a device reset too;
+after a migration head 2's exists only if ``CRTC2_GEN_CNTL`` was enabled.
+
 The cursor image is not drawn into the picture, an *approximation*. While
 ``CRTC_CUR_EN`` (bit 16 of ``CRTC_GEN_CNTL`` and ``CRTC2_GEN_CNTL``) is set,
 the shell gives a viewer the image's top-left corner as the guest cursor:
@@ -1676,7 +1954,7 @@ the shell gives a viewer the image's top-left corner as the guest cursor:
 ``0x364`` and ``0x368``), x in bits 30:16 and y in bits 15:0 of each. The
 layout is Linux's radeon driver's (*software expectation*) and the IRIX X
 module writes the same registers (:re:`voyager
-devices/display/bit-layouts.md#bit-layouts @61b710ebd660; inferred; software`);
+devices/display/bit-layouts.md#bit-layouts @2c6e2008f01d; inferred; software`);
 the field widths are *inferred*. With the cursor disabled the viewer is told
 there is none.
 
@@ -1688,8 +1966,21 @@ end of the frame, and ``CRTC_VLINE_CRNT_VLINE`` and its head 2 twin (``0x210``,
 *software expectation*; the diagnostics need the bit to rise and fall in real
 time, :src:`voyager a31c7fd software/diagnostics/olsg-sync-tests.md`).
 The lines per frame and the shown lines come from the head's ``V_TOTAL_DISP``.
-The frame period is fixed at 60 Hz and the phase is device time, not the
-moment the head was enabled, an *approximation*: the pixel clock is not decoded
+The console's refresh rate is the pixel clock over the clocks a frame. The
+clocks are ``CRTC_H_TOTAL_DISP`` in 8s plus the low bits of ``HTOTAL_CNTL``,
+times ``CRTC_V_TOTAL_DISP``. The clock is 27 MHz times the feedback divider of
+the selected ``PPLL_DIV`` (head 2: ``P2PLL_DIV_0``), over the reference and
+post dividers, a *software expectation* (:src:`linux b3b75d4f18c4
+drivers/gpu/drm/radeon/radeon_legacy_crtc.c`). The 27 MHz reference is the
+FireGL option ROMs' table value
+(:re:`voyager software/ucode/option-roms.md#pll-info-slot-0x30
+@2c6e2008f01d; inferred; software`). A head with no divider programmed
+publishes no rate. Interlace, double scan and the PLL's clock source select
+are not decoded, an *approximation*.
+
+The frame period the guest sees in the line and frame counters and the
+vertical-blank interrupt is fixed at 60 Hz and the phase is device time, not the
+moment the head was enabled, an *approximation*: they do not read the pixel clock
 from the PLL, and no source says the counter restarts at the enable. A stopped
 head reads zero. The registers are read at the last pump, which a read of any
 of them runs first, as does a read of the frame counter. The bit
@@ -1736,7 +2027,8 @@ IRIX X server writes ``0x8e00`` (macro tile, micro-tile buffer disabled) and
 (a *software expectation*: ``0x8e00`` was seen in a model run, the rest is
 :src:`voyager a31c7fd devices/display/tiled-scanout.md`). The picture's top left
 pixel is ``CRTC_TILE_X0_Y0`` (``0x350``, head 2 ``0x358``; x in bits 15:0, y in
-31:16), the surface base is ``CRTC_OFFSET`` and the pitch is ``CRTC_PITCH`` in
+31:16), the surface base is ``DISPLAY_BASE_ADDR`` plus ``CRTC_OFFSET`` and
+the pitch is ``CRTC_PITCH`` in
 units of 8 pixels. A macro tile is 2 KB, 8 by 8 micro blocks of 32 bytes; a pixel's
 block inside the tile is the block's column and row bits XOR-mixed (using the
 absolute column and row, so neighbouring tiles differ), micro blocks being one row
@@ -1748,8 +2040,8 @@ order is a *software expectation*: it is what the shipped IRIX GL driver's
 software address routine computes (run in an emulator, both builds agreeing), and
 that the display controller fetches in the same order is *inferred*. No capture
 or silicon check exists. The micro-tile line buffer field (bits 11:10) has no
-effect. The shader-offload back end, kept in the tree and unreachable from QEMU, gets the picture after the
-CPU has read it through the formula into linear rows, so both back ends show the same words.
+effect. The shader-offload back end gets the picture after the CPU has read it
+through the formula into linear rows, so both back ends show the same words.
 
 These cases are refused by name, because no source says what the chip does: a
 tile bit without macro tiling or without X/Y start mode, X/Y mode on a linear
@@ -1817,7 +2109,8 @@ Option ROM
 ==========
 
 The shell serves the file named by ``romfile`` through the expansion ROM BAR,
-and with no file the BAR is absent. The ROM touches the legacy VGA ports and
+and with no file the BAR is absent; the ``ati-r300/romfile`` qtest reads a
+test image back through it. The ROM touches the legacy VGA ports and
 aperture (:ref:`sgi-ati-r300-vga`) and registers no definition names
 (:ref:`sgi-ati-r300-registers`). The model replays the init and the mode 0x107
 set (1280 by 1024 at 8 bits per pixel, linear, 160 characters of pitch) the
@@ -1833,6 +2126,349 @@ A device reset quiesces the engine, returns every register to its reset value
 and restarts the stream. The engine's state is saved as a blob in the device's
 migration stream, with the frame buffer as RAM, after a quiesce.
 
+.. _sgi-ati-r300-gpu:
+
+GPU mode
+========
+
+The model refuses ``x-gpu=on`` at realize (:ref:`sgi-ati-r300-properties`)
+unless the qtest-only ``x-test-gpu=on`` is also set. This section is the contract of the mode, and no run of the model is evidence
+for it.
+
+Only part of the mode is built. Under ``x-test-gpu=on`` these draws run on the
+GPU: points without sprite coordinate stuffing, and triangle and quad
+primitives. A draw the model cannot take from the register state, such as one
+with a LODBIAS lookup of a mipmapped texture, is refused on both engines: it is
+logged as "R300: draw refused: <why>" and nothing is drawn. A draw the CPU
+engine does and the GPU pipeline does not, such as a line, is a device fault.
+Neither is drawn on the CPU instead. Texture lookups, mipmaps included, run
+from board memory; a texture in system memory, one past board memory and one the
+draw writes over are device faults. The vertex program, setup, rasterization,
+the fragment program and the ROP run on the GPU, and draws are batched: the host
+waits for them before a fence or interrupt goes out, a register is read, the CPU
+reaches drawn memory, the stream goes idle, or a save, VM stop or reset. Draw
+counts and notes arrive then, as does the fault for buffers or textures that
+share pages with what the draw stores, whose pixels past the shared row are not
+drawn.
+
+What a draw stores stays in the GPU's copy of board memory until the guest's
+copy is needed. A CPU access anywhere a draw's scissor and surfaces let it
+store brings all drawn words back to BAR 0 first, so guest stores elsewhere
+survive.
+Vertex and index arrays are read by bus DMA on both engines, not from board
+memory.
+
+With ``x-gpu=on`` every graphics stage runs on the host's GPU: vertex fetch and
+the vertex program, assembly, clip, setup and raster, the fragment program and
+texture lookups, the depth, stencil and alpha tests, blending, the stores, the
+clears and the scan-out conversion. The command processor stays on the host.
+There is no hybrid and no fallback: the CPU never draws. ``x-gpu=off`` keeps
+the CPU engine, which defines what both draw.
+
+The 2D engine is not supported in this mode until it has GPU kernels: a launch
+is a device fault (``a_2d_operation_on_a_resident_back_end_faults_and_stores_nothing``
+and the qtest ``ati-r300/gpu-2d-faults``). The raster and colour rules are
+the ones this page rates for the CPU engine.
+
+Terms used below:
+
+- A **batch** is the draws the host submits to the GPU together, and the
+  **batch fence** is the GPU's signal that they have finished. A batch
+  **retires** when its batch fence has signalled and its effects on the guest
+  have been applied.
+- A **guest fence** is what a driver puts in the stream to learn of completion:
+  a ``SCRATCH_REG`` write packet, its write-back to system memory and the
+  software interrupt (``GEN_INT_STATUS``).
+- The engine is **idle** when ``RBBM_STATUS`` bit 31 (``GUI_ACTIVE``,
+  :re:`voyager devices/display/registers.md#register-rbbm_status
+  @2c6e2008f01d; software expectation; software`) and bit 16
+  (``CP_CMDSTRM_BUSY``, :re:`voyager
+  devices/display/registers.md#register-rbbm_status @2c6e2008f01d; inferred;
+  software`) are both clear. Which blocks each bit covers is an
+  *approximation*, as on the CPU engine.
+
+The contract is that a read of ``RBBM_STATUS`` never waits: while a batch is in
+flight it returns at once with ``GUI_ACTIVE`` set (*software expectation*:
+``radeon``'s lockup check reads the register first and takes a clear
+``GUI_ACTIVE`` for an idle chip,
+:src:`linux eb5ca12536d3 drivers/gpu/drm/radeon/r100.c`). That check gives a
+busy chip 10 s (:src:`linux eb5ca12536d3
+drivers/gpu/drm/radeon/radeon_drv.c`) and then resets it.
+
+The model does not do this yet, an open limit that blocks ``x-gpu=on``. Every
+register read, ``RBBM_STATUS`` included, waits for the batch in flight while
+holding QEMU's big lock. No bound on the work of a batch exists: it closes at
+such a wait, at an upload, after 256 draws or at 256 MiB of its buffers, and how
+long the GPU then takes is *unknown*.
+
+The claim is that between draws the two modes leave the same board memory and
+system memory, the same notes and the same draw and fragment counts, apart from
+the differences under `Resets`_ and :ref:`sgi-ati-r300-gtt-gpu`. It holds only
+on the sets that the comparisons with the CPU engine run, all in
+``rust/ati-r300/gpu-parity/tests/``. A software adapter runs a sample of some.
+
+- ``triangles.rs``, setup and raster:
+  ``every_triangle_on_the_sub_pixel_grid_covers_and_interpolates_as_the_engine``,
+  ``random_triangles_slivers_and_edges_on_centres_match_the_engine``,
+  ``clipped_lists_fans_and_strips_match_the_engine``,
+  ``an_empty_box_still_counts_triangles``,
+  ``a_draw_of_several_passes_keeps_primitive_order``,
+  ``the_engines_triangle_scenes_hand_their_fragment_unit_the_same_registers``
+  and ``a_mutated_rule_is_caught``.
+- ``vertex.rs``, vertex fetch and the vertex program:
+  ``random_programs_match_the_cpu``, ``full_length_programs_match_the_cpu``,
+  ``math_and_compare_edges_match_the_cpu``,
+  ``the_unit_test_programs_match_the_cpu``,
+  ``every_vertex_call_of_the_acceptance_scenes_matches_the_cpu``,
+  ``the_mesa_and_linux_stream_programs_match_the_cpu``,
+  ``fetch_matches_the_cpu_from_arrays_and_immediate_data`` and
+  ``sequential_ids_and_output_records_match_the_cpu``.
+- ``fragment.rs`` and ``fp24.rs``, the fragment program:
+  ``the_interpreter_matches_the_cpu_on_every_output_word``,
+  ``interpreter_mutants_are_caught``, ``a_texture_instruction_is_refused``,
+  ``the_pipeline_cache_is_written_and_reused``,
+  ``fp24_loop_ops_match_the_cpu_on_every_word``,
+  ``fp24_unary_ops_match_the_cpu_on_every_word``,
+  ``fp24_binary_ops_match_the_cpu_on_sampled_pairs`` and
+  ``fp24_mutants_are_caught``.
+- ``rop.rs``, the depth, stencil and alpha tests, blending, stores and fills:
+  ``every_depth_function_at_both_widths``,
+  ``depth_rounds_as_the_cpu_does``,
+  ``every_stencil_function_and_operation_over_every_stored_value``,
+  ``every_alpha_function_over_every_value_and_reference``,
+  ``every_blend_function_and_factor_pair_over_every_channel_pair``,
+  ``separate_alpha_and_the_discards_over_random_channels``,
+  ``every_fp24_word_converts_to_the_cpu_lane``,
+  ``random_states_leave_the_board_and_counters_the_cpu_leaves``,
+  ``fills_match_the_cpu_and_a_clear_is_timed``,
+  ``pixels_that_share_a_word_share_a_tile`` and
+  ``draws_a_tile_walk_cannot_order_are_refused``.
+- ``points.rs``, point draws:
+  ``point_draws_leave_the_board_and_counters_the_cpu_leaves``,
+  ``a_resident_engine_draws_points_as_the_cpu_engine_does``,
+  ``a_resident_engine_sets_points_up_as_the_cpu_engine_does``,
+  ``a_resident_back_end_drops_the_pipelines_of_dropped_kernels`` and
+  ``a_run_keeps_each_draws_point_size``.
+- ``draws.rs``, triangle draws and runs of draws:
+  ``a_resident_engine_draws_triangles_as_the_cpu_engine_does``,
+  ``shared_edges_through_pixel_centres_are_drawn_once``,
+  ``colours_round_as_the_engines_interpolation_does``,
+  ``a_resident_engine_shades_gradients_as_the_cpu_engine_does``,
+  ``a_resident_engine_tests_depth_and_stencil_as_the_cpu_engine_does``,
+  ``depth_interpolates_to_the_bit_of_the_engine``,
+  ``a_resident_engine_textures_as_the_cpu_engine_does``,
+  ``merged_draws_keep_their_order_and_their_counts``,
+  ``a_resident_engine_faults_on_what_it_does_not_draw`` and
+  ``a_line_draw_the_engine_refuses_is_refused_not_faulted``.
+- ``compose.rs``, scan-out:
+  ``compose_matches_the_cpu_on_every_format_and_tiling``.
+- ``resident.rs``, board memory:
+  ``a_whole_board_is_written_and_read_across_its_slices``.
+- ``stages.rs``: ``the_stage_kernels_build_on_each_adapter``.
+- ``refusal.rs``:
+  ``a_kernel_that_does_not_build_refuses_the_back_end_by_name``.
+- ``acceptance.rs`` and ``gpu_parity.rs``, the CPU engine with its shader units
+  and scan-out run on the GPU, which is not the pipeline:
+  ``every_scene_gives_the_same_words_on_cpu_and_gpu``,
+  ``every_scan_out_format_gives_the_same_words_on_cpu_and_gpu``,
+  ``a_kernel_that_does_not_compile_is_an_error_and_the_gpu_stays_usable``,
+  ``a_call_over_the_device_limits_is_refused_before_the_device_and_leaves_it_usable``,
+  ``soft_float_ops_match_on_gpu``,
+  ``fp32_floor_of_a_small_positive_is_plus_zero``,
+  ``fragment_programs_match_on_gpu`` and ``vertex_programs_match_on_gpu``.
+
+Most compare one stage. ``points.rs`` and ``draws.rs`` run whole draws through
+the engine, and the qtest ``ati-r300/gpu-drawn-reads`` runs a point draw.
+
+Realize
+-------
+
+``x-gpu=on`` fails at realize, and never draws on the CPU instead, when:
+
+- ``SGI_GPU=off`` is set in the environment: "x-gpu: the GPU back end is
+  disabled (SGI_GPU=off)";
+- no adapter opens;
+- the only adapter is a software one (lavapipe, WARP) and
+  ``SGI_GPU=software`` is not set. ``SGI_GPU=software`` opens a software
+  adapter and only that;
+- ``SGI_GPU`` holds any value other than ``software`` or ``off``; unset and
+  empty select a hardware adapter;
+- one of the kernels built at realize does not build on the adapter: "x-gpu: a
+  GPU kernel does not build on this adapter: <reason>";
+- board memory does not fit two storage bindings of the adapter's largest size
+  (the lesser of ``maxStorageBufferBindingSize`` and ``maxBufferSize``), or
+  cannot be allocated. With lavapipe's 128 MiB bindings the largest board is
+  256 MiB.
+
+Realize waits for the kernels it builds, which depend on no guest program. Two
+kinds are built later, inside the first draw that needs one, which stalls for
+the compile. The fragment kernels that sample textures, with and without
+mipmaps, take seconds each; one that does not build is a device fault in a
+running guest. Each guest vertex program is translated to a kernel of its own,
+an open limit that blocks ``x-gpu=on``: the stall grows with the program. The
+model keeps the last 64 translations. The kernel refusal is checked by
+``a_kernel_that_does_not_build_refuses_the_back_end_by_name``
+(``gpu-parity/tests/refusal.rs``) and by the qtest
+``ati-r300/gpu-kernel-refused``, and a binding size too small for the board by
+``a_whole_board_is_written_and_read_across_its_slices``. No test of this device
+covers the other refusals.
+
+Faults
+------
+
+Any draw the pipeline cannot do exactly as the CPU engine does is a device
+fault. A fault that is known when the draw is read is raised then, before the
+draw is queued; the others are raised when the batch retires or a wait ends. A
+fault stops the engine and the VM, with run state ``internal-error``; the model
+prints "ati-r300: <reason>; stopping the machine", and the reason says to
+restart with ``x-gpu=off``. The causes include:
+
+- a draw whose vertices, indices, triangle records or tile masks exceed the
+  lesser of the adapter's ``maxStorageBufferBindingSize`` and
+  ``maxBufferSize``;
+- a textured fragment kernel that does not build, at the first draw that needs
+  it;
+- a draw whose texture memory overlaps a colour or depth buffer it writes, since
+  the order of those reads and writes within a tile is not fixed;
+- colour and depth surfaces whose pages overlap;
+- any 2D engine launch;
+- a lost device, a failed dispatch, or a wait that takes more than 30 seconds
+  of host time. The 30 s bound is untested.
+
+Two further limits are defensive checks that no guest can reach: a clipped
+polygon of more than 16 corners (the seven clip planes leave at most 10) and a
+rasteriser packet of more than 48 words. Both limits are an *approximation*, a
+choice of the model; the seven planes are those of the CPU engine's clipper
+(``rust/ati-r300/src/clip.rs``). Whether a guest can exceed the kernels' limit
+of fragments for one pixel is *unknown*.
+``draws_a_tile_walk_cannot_order_are_refused`` covers a depth buffer in the
+colour buffer's rows and a surface in system memory; the other faults are
+untested.
+
+A draw the CPU engine refuses with a note, such as one that needs a feature
+under `Limits`_ or whose vertex fetch reaches no memory, is refused with the
+same note and is not a fault.
+
+Board memory and coherence
+--------------------------
+
+Board memory is one buffer on the host GPU, in up to two storage bindings, and
+holds the authoritative copy.
+The RAM behind BAR 0 is the copy the guest sees. Each card has its own buffer,
+batches and batch fences; two cards' batches have no order between them.
+Surfaces in system memory follow :ref:`sgi-ati-r300-gtt-gpu`.
+
+- **Guest stores** to BAR 0 are collected at each doorbell, a guest write of
+  ``CP_RB_WPTR`` however it arrives: the register BAR, ``MM_INDEX`` with
+  ``MM_DATA``, or the I/O BAR. A packet in the ring that writes it is not a
+  doorbell. Until the collect has run, the engine parses nothing new;
+  work it consumed earlier can still retire and write back. A store made before
+  a doorbell is seen by every draw that doorbell starts. A store made after it
+  races the draw, and the guest orders the two with a guest fence.
+- **A read while the collect is pending** does not wait. ``RBBM_STATUS`` bits
+  31 and 16 and ``CP_STAT`` read busy when the doorbell added packets, and
+  ``CP_RB_RPTR`` keeps its value: the ring reads as not drained until the
+  command processor parses it. A CP soft reset, a device reset and a write of
+  ``CP_RB_BASE`` end the wait for the collect.
+- **Surfaces a draw writes** are owned by the GPU from the time the draw is
+  queued. A guest read or write of one retires the batch, copies the surface
+  back to BAR 0 and then completes the access.
+- **Pictures.** The display, a screendump and the DAC signature registers
+  (``0xd18`` and ``0xd1c``) show every finished draw. The display, a
+  screendump and those registers show guest stores as of the last collect, so a store to a scan-out surface can reach
+  them one refresh (1/60 s) after it would on the CPU engine, an
+  *approximation*. The delay is untested.
+
+A guest fence in the stream does not end a batch: the command processor goes on
+parsing, and several draws can share one batch. The guest fence's effects are
+applied when that batch retires, in stream order. Once the command processor
+has parsed to the write pointer or stopped at a wait packet, the host submits
+the batch whatever its size, so a guest fence arrives without a further guest
+access. The following make the host wait for the batch, where they need its
+result:
+
+- a read of ``SCRATCH_REG`` or ``GEN_INT_STATUS`` once the collect has run,
+  which retires the batch before it answers;
+- ``WAIT_FOR_IDLE`` and the wait-until packets, which stop the command
+  processor until the batch retires;
+- an access to a surface the GPU owns, or a picture or signature request;
+- a CP or device reset, a save and a VM stop.
+
+The write-back of a scratch register is a word in system memory, so a guest
+load of it never waits: it changes when the batch retires. A device fault stops
+the write-backs and the software interrupt, since the draws behind a fence may
+not have run. ``CP_RB_RPTR`` is specified not to wait, so it can be ahead of
+completion by up to a batch (the model's read waits, as every register read
+does). Linux's
+``radeon`` reads it to size the free ring space and to detect a lockup
+(*software expectation*,
+:src:`linux eb5ca12536d3 drivers/gpu/drm/radeon/radeon_ring.c`); whether the
+IRIX driver treats it as completion is *unknown*, and reading that driver's use
+of it would settle it.
+
+A DMA of a surface that reaches no memory is logged when its batch retires. The
+bridge latches its error when the DMA is made, which is when the draw is read
+or at the write-back; how the chip orders that error
+against a guest fence is *unknown*.
+
+The wait for the collect has engine tests
+(``a_held_engine_parses_nothing_until_it_is_released`` and the others in
+``rust/ati-r300/src/tests/gate.rs``, among them
+``the_pump_alone_lands_a_fence_after_the_last_draw``), which run the CPU engine
+with its collect gate on, as ``x-test-collect-gate=on`` sets it.
+
+Resets
+------
+
+A 3D reset (``GA_SOFT_RESET`` of ``0x100`` or more, a *software expectation* as
+under :ref:`sgi-ati-r300-cp`) touches no memory and retires nothing. The CPU
+engine can be part way through a draw when it arrives: the pixels already drawn
+stay and the rest of the draw is lost. The pipeline takes a draw whole, so it
+finishes every draw it has read. A reset that arrives while a draw is
+part-drawn is therefore cut short on the CPU engine and finished by the
+pipeline, an *approximation*. A CP soft reset, which also drops the CPU engine's
+part-drawn draw, differs in the same way. What a reset reaching the chip in the
+middle of a draw leaves in memory is *unknown*.
+``a_ga_soft_reset_drops_the_draw_in_flight_the_arrays_and_the_pipeline_state``
+checks the CPU engine's half. The pipeline's half is untested.
+
+A CP soft reset or a device reset drops the batch in flight and the open
+batch: no ``SCRATCH_REG`` write, write-back or software interrupt of either
+lands after the reset. Submitted GPU work cannot be cancelled (wgpu has no call
+for it), so it runs to its end and what it stores in board memory stays; draws
+not yet submitted are never run. This is an *approximation*: no source says
+what a reset does to work the chip has accepted. This is untested. A device reset also copies every surface the GPU owns back to
+BAR 0, which waits for the submitted work. The model does not clear board
+memory on a reset. That it survives a soft reset on the chip is *inferred* from
+the reset sequences, which reload no surface
+(:src:`amd-r5xx-acceleration-1.5 10.2.1`); what a card's memory keeps across a
+bus reset is *unknown*.
+
+Device faults, hot unplug and migration
+---------------------------------------
+
+A VM stop retires everything and copies the surfaces the GPU owns back to BAR 0
+before RAM is saved, and after a load or a restore all board memory is copied to
+the GPU again. A hot unplug copies nothing back: board memory goes with the
+device.
+
+One open limit blocks ``x-gpu=on``. When a drawn surface is remapped, the flush
+of the other vCPUs' TLBs is only queued, so a vCPU still inside a translation
+block could read stale memory after it has seen the fence. No test covers it.
+
+The saved stream is the CPU engine's, so a stream saved with the option on
+loads with it off and the reverse. The contract refuses postcopy and background
+snapshot; the model has no such refusal. None of this is tested with the option
+on.
+
+After a device fault BAR 0 holds an incomplete copy of board memory: it lacks
+the unfinished batch and everything drawn into surfaces that were not copied
+back. The VM stop does not try to copy board memory back. The contract blocks
+save, snapshot and migration with "the GPU faulted; board memory is
+incomplete"; the model registers no such blocker. The chip has no such state:
+it is an *approximation* that follows from keeping board memory on the host
+GPU. This is untested.
+
 .. _sgi-ati-r300-limits:
 
 Model limits
@@ -1841,20 +2477,20 @@ Model limits
 - No x86 option ROM environment: the guest firmware runs the ROM, and the model
   supplies the card's side of its accesses. The card decodes the three BARs and
   the legacy VGA ports and aperture, and nothing else.
-- Display timing is a fixed 60 Hz frame from device time: no pixel clock, no
-  sync or hot-plug interrupt, and the vertical-blank interrupt only for an
-  enabled event (:ref:`sgi-ati-r300-interrupts`).
+- The guest's display timing is a fixed 60 Hz frame from device time: no sync
+  or hot-plug interrupt, and the vertical-blank interrupt only for an enabled
+  event (:ref:`sgi-ati-r300-interrupts`).
 - The 3D path is the subset above; the rest is refused, not emulated.
 - ``RBBM_GUICNTL`` (``0x172c``) and ``ISYNC_CNTL`` (``0x1724``) are plain
   words that start at zero, an *approximation*: no source gives either a
   reset value, and IRIX writes ``ISYNC_CNTL`` without reading it first
-  (:re:`voyager devices/rbbm/README.md#reset-values @6eb0684ef04a;
+  (:re:`voyager devices/rbbm/README.md#reset-values @2c6e2008f01d;
   approximation; software`).
-- The engine draws in the board memory directly, and in system memory through
-  the card's DMA (:ref:`sgi-ati-r300-gtt`); BAR 0 is the board memory, except
-  that the pages of macro-tiled surfaces go through the engine one access at a
-  time (about 20 ns a byte against about 0.3 for the rest). The aperture byte swap has
-  no effect:
+- With ``x-gpu=off`` the engine draws in the board memory directly, and in
+  system memory through the card's DMA (:ref:`sgi-ati-r300-gtt`); BAR 0 is the
+  board memory, except that the pages of macro-tiled surfaces go through the
+  engine one access at a time (about 20 ns a byte against about 0.3 for the
+  rest). The aperture byte swap has no effect:
   ``SURFACE_CNTL`` (``0xb00``) bits 20 to 23 swap the 16- or 32-bit units of
   the two non-surface apertures, and Linux's radeonfb sets them on big-endian
   hosts (``radeon_reg.h``, ``radeon_base.c``), a *software expectation* for the
@@ -1868,6 +2504,14 @@ Model limits
 - The X3's secondary function has the two BARs a Prism shows and nothing behind
   them. Whether the second function is a second head, a window onto the same
   memory or something else is *unknown*.
+- With ``x-gpu=on`` (:ref:`sgi-ati-r300-gpu`) a guest fence arrives after its
+  batch's GPU time and one wake-up of the main loop, later than on the CPU
+  engine.
+- With ``x-gpu=on`` a guest read or write of a surface the GPU owns waits for
+  the batch and a copy of the surface, with the other vCPUs' device accesses
+  queued behind it.
+- With ``x-gpu=on`` collecting guest stores waits for every vCPU, so a stall of
+  one vCPU stalls the machine.
 
 .. _sgi-ati-r300-tests:
 
@@ -1884,8 +2528,9 @@ needs an ``x86_64-softmmu`` build with the card enabled (see
 :ref:`sgi-ati-r300-properties`). It does not run a draw or the shader-offload back end. The
 engine's own tests (``cargo test`` in ``rust/ati-r300``) cover the command
 processor, the registers Linux's ``radeon`` probe reads first, each refusal and
-the draw scenes, which the GPU package (the unreachable back end's parity tests, run by ``cargo``, not
-by QEMU) runs on every adapter and compares word for word with the CPU run. They also drive the
+the draw scenes, which the GPU parity package (run by ``cargo``, not by QEMU)
+runs on every adapter and compares word for word with the CPU run. They also
+drive the
 DDC pads with a bit-banging master written to ``i2c-algo-bit``'s protocol and
 read the EDID back, and check the comparators, the index and data ports, the
 10-bit palette port and the storage registers of :ref:`sgi-ati-r300-monitor`,
@@ -1917,6 +2562,18 @@ vectors of the page, run programs of 64 to 512 ALU instructions and the
 same sum, reach temporaries above 31, compare discards with the thresholds, and
 replay nine of the guest's command buffers with the R420's stream changes
 applied for the same pixels as the R350's.
+
+For the GPU mode, ``ati-r300/gpu-refused`` in ``tests/qtest/ati-r300-test.c``
+checks that ``x-gpu=on`` is refused. ``x-test-gpu=on``, for qtests only, opens
+the unfinished mode: ``ati-r300/gpu-start`` checks that it starts and
+``ati-r300/gpu-kernel-refused`` that a kernel which does not build refuses it,
+``ati-r300/gpu-2d-faults`` that a 2D launch stops the machine and
+``ati-r300/gpu-drawn-reads`` that the guest reads what a GPU draw stored and
+its own stores beside it survive;
+all four skip on a host with no adapter. ``ati-r300/store-doorbell-draw-order`` and
+``ati-r300/draw-adds-no-pages-to-the-next-collect`` check the collect at a
+doorbell on the CPU engine with the collect gate on
+(``x-test-collect-gate=on``), not with ``x-gpu=on``.
 
 .. _sgi-ati-r300-platform:
 
@@ -1989,8 +2646,8 @@ Tests
 and checks its identity and I/O window through the PIC, the ring through the
 bridge's byte swap (``Device`` bit 19 clear reverses each word, set passes the
 bytes unchanged), the second function and the option ROM's published init and
-mode 0x107 register sequence, replayed from the tables of the 6.5.22 ``sg2``
-image (the PROM run in the evidence used the 6.5.30 one), with the console
+mode 0x107 register sequence, replayed from the tables of the 6.5.22
+``usr/gfx/ucode/VOYAGER/sg2.bin`` graphics image (the PROM run in the evidence used the 6.5.30 one), with the console
 checked at 1280 by 1024 and every access handled, the head timing, and BAR 0
 stores through a tiled surface (read back with translation off). It needs a
 build with ``--enable-rust`` and the SGI GPU library.
