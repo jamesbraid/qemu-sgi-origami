@@ -1013,8 +1013,8 @@ rating, the evidence for and against and what would settle it.
      - How to settle
    * - Reset vector ``0xffffffb0``
      - ``cpu.c`` reset, ``altix350.c``
-     - Inferred. For: patent US7305544B2, a Merced trace, the PAL_A layout, and the processor state PAL_A expects at reset entry. Against: no Madison manual states it.
-     - A Madison reset trace or manual text.
+     - Inferred. For: patent US7305544B2, a Merced trace, the PAL_A layout, and the processor state PAL_A expects at reset entry. Against: no Madison manual states it. The Montecito-class types (family ``0x20``) use the same vector, inferred from the SHub 2 PROM's single reset stub and Linux's KVM start address; no 9000-series document numbers it (chips ``software/firmware/snprom/itanium-family-0x20.md``).
+     - A Madison or 9000-series reset trace or manual text.
    * - Unknown MSRs: indices 0 to 2047 are write-through storage, reads return the last write or 0; an index of 2048 or more reads 0 and drops the write
      - ``arch/system.c``
      - Approximation for the storage, inferred from the PROM for the range. For: nothing needs more so far; the PAL executes a ``mov`` with index ``0xf80001`` and goes on, and a Reserved Register/Field fault there stalls the stock PROM. Against: which indices a Madison implements is unknown, and MSR 1536 and 1715 reset values are unknown and steer PAL branches. MSR 1715 bits 15:8 are compared with the PAL_B header revision byte by a signed less-than: 0 accepts every entry, as does any value up to 5, and a value above 5 skips the PAL_B 5.73 entry (inferred).

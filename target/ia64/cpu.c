@@ -753,8 +753,9 @@ static void ia64_cpu_reset_hold(Object *obj, ResetType type)
     cpu->env.fp.fr[IA64_FR_ONE_INDEX] = IA64_FR_ONE;
     cpu->env.pr[IA64_PR_TRUE] = 1;
     cpu->env.psr = 0;
-    /* Inferred Madison PALE_RESET vector. */
-    if (icc->model == IA64_CPU_MODEL_MADISON) {
+    /* Inferred PALE_RESET vector; Montecito-class parts share the stub. */
+    if (icc->model == IA64_CPU_MODEL_MADISON ||
+        icc->model == IA64_CPU_MODEL_MONTECITO) {
         cpu->env.ip = UINT64_C(0xffffffb0);
     }
     cpu->env.ar_rsc = 0;

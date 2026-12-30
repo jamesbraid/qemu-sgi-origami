@@ -89,6 +89,23 @@ static void test_inferred_reset(void)
     qtest_quit(s);
 }
 
+/* The PROM has one reset stub for Madison and the family 0x20 parts. */
+static void test_inferred_reset_montecito_class(void)
+{
+    static const char *const types[] = {
+        "montecito-9010", "montecito-9050", "montvale-9150n", "tukwila-9350",
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = qtest_initf("-machine none -cpu %s -m 16M "
+                                    "-accel tcg -S", types[i]);
+        g_autofree char *registers = qtest_hmp(s, "info registers");
+
+        g_assert_nonnull(strstr(registers, "IP: 0x00000000ffffffb0"));
+        qtest_quit(s);
+    }
+}
+
 static void test_unknown_msr_reads_return_zero(void)
 {
     g_autofree char *trace_file = NULL;
@@ -7059,6 +7076,8 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("ia64/inferred-reset", test_inferred_reset);
+    qtest_add_func("ia64/inferred-reset-montecito-class",
+                   test_inferred_reset_montecito_class);
     qtest_add_func("ia64/diagnostic-msr-policy", test_diagnostic_msr_policy);
     qtest_add_func("ia64/unknown-msr-reads-return-zero",
                    test_unknown_msr_reads_return_zero);
