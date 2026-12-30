@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* An SN2 brick's L1 controller: one link per node. */
+/* An SN2 brick's L1 controller: one link per node, one per CR-brick router. */
 #ifndef HW_MISC_SGI_L1_SN2_H
 #define HW_MISC_SGI_L1_SN2_H
 
@@ -14,6 +14,12 @@ typedef struct Chardev Chardev;
 Chardev *sgi_l1_sn2_link(SGIL1SN2State *s);
 /* The chardev of link @index, which is also the slab its node answers as. */
 Chardev *sgi_l1_sn2_link_at(SGIL1SN2State *s, unsigned index);
+
+/*
+ * The chardev of a CR-brick router's mailbox, @router 0 or 1. The L1 answers
+ * it as slab 4 or 5, after the four nodes.
+ */
+Chardev *sgi_l1_sn2_router_link(SGIL1SN2State *s, unsigned router);
 
 /* An L1 with several links starts, and resets, outside console mode. */
 static inline bool sgi_l1_sn2_starts_at_prompt(uint32_t links)

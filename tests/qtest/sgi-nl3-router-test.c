@@ -33,13 +33,11 @@
 #define LOCK_FREE 0x118
 #define ADVERT 0x100
 #define REG_50000 0x50000
-#define UART(i) (0x240 + 8 * (i))
-#define UART_DATA 0
-#define UART_LCR 3
-#define UART_LSR 5
-#define UART_SCR 7
-#define LSR_READY 0x01
-#define LSR_IDLE 0x60
+/* The controller mailbox: the PROM's UART indices 0 to 3 at 0x240 + 8 * i. */
+#define MBOX_TX_DATA 0x240
+#define MBOX_TX_STATUS 0x248
+#define MBOX_RX_DATA 0x250
+#define MBOX_RX_STATUS 0x258
 /* Ports 1 to 8, as the PROM's register map lists the blocks. */
 static const uint64_t port_block[8] = {
     0x10000, 0x10800, 0x20000, 0x20800, 0x30000, 0x30800, 0x40000, 0x40800,
@@ -49,6 +47,7 @@ static const uint64_t port_block[8] = {
 #define PORT_MASK 0x18
 #define PORT_ERROR 0x88
 #define META_TABLE 0x100
+#define GLOBAL_TABLE 0x100
 #define LOCAL_TABLE 0x200
 
 static QTestState *start_with(const char *args)
@@ -109,6 +108,7 @@ static void test_register0(void)
     g_assert_cmphex(word >> 12 & 0xffff, ==, 0x3017);
     g_assert_cmphex(word >> 28 & 0xf, ==, 1);
     g_assert_cmphex(word >> 52 & 0xf, ==, 5);
+    g_assert_cmphex(word & 1, ==, 1);
     g_assert_cmphex(rr(qts, SHUB_CHIP_WORD), ==, word);
     g_assert_true(refused(qts, SHUB_CHIP_WORD + 8, false));
     g_assert_true(refused(qts, SHUB_CHIP_WORD, true));
@@ -250,26 +250,26 @@ static void test_node_found_through_router(void)
     qtest_quit(qts);
 }
 
-static uint8_t uart_in(QTestState *qts, unsigned reg)
-{
-    return rr(qts, UART(reg));
-}
-
-static void test_uart_registers(void)
+static void test_mailbox_registers(void)
 {
     QTestState *qts = start_with("");
 
-    g_assert_cmphex(uart_in(qts, UART_LSR), ==, LSR_IDLE);
-    rw(qts, UART(UART_SCR), 0x5a);
-    g_assert_cmphex(uart_in(qts, UART_SCR), ==, 0x5a);
-    rw(qts, UART(UART_LCR), 0x83);
-    rw(qts, UART(UART_DATA), 13);
-    g_assert_cmphex(uart_in(qts, UART_DATA), ==, 13);
-    rw(qts, UART(UART_LCR), 0x03);
-    g_assert_cmphex(uart_in(qts, UART_LCR), ==, 0x03);
-    rw(qts, UART(UART_DATA), 0x7e);
-    g_assert_cmphex(uart_in(qts, UART_LSR) & LSR_READY, ==, 0);
-    g_assert_true(refused(qts, UART(8), false));
+    /* Idle and nothing waiting; a word with no L1 attached goes nowhere. */
+    g_assert_cmphex(rr(qts, MBOX_TX_STATUS), ==, 0);
+    g_assert_cmphex(rr(qts, MBOX_RX_STATUS), ==, 0);
+    rw(qts, MBOX_TX_DATA, 0x7e7e7e7e7e7e7e7eULL);
+    g_assert_cmphex(rr(qts, MBOX_RX_STATUS), ==, 0);
+    rw(qts, MBOX_RX_STATUS, 0);
+    /* Each register takes only the access the PROM makes of it. */
+    g_assert_true(refused(qts, MBOX_TX_STATUS, true));
+    g_assert_true(refused(qts, MBOX_TX_DATA, false));
+    g_assert_true(refused(qts, MBOX_RX_DATA, true));
+    g_assert_false(vec_request(qts, ROUTE_END, MBOX_RX_STATUS, true, 1,
+                               &(uint64_t) { 0 }));
+    /* The 16550's other registers, 0x260 to 0x278, are not there. */
+    for (unsigned i = 4; i < 8; i++) {
+        g_assert_true(refused(qts, 0x240 + 8 * i, false));
+    }
     g_assert_true(refused(qts, 0x238, false));
     qtest_quit(qts);
 }
@@ -289,18 +289,45 @@ static unsigned frame_build(uint8_t *out, const uint8_t *payload, unsigned n)
     return len;
 }
 
-static unsigned uart_reply(QTestState *qts, uint8_t *payload)
+/* Send a frame as the PROM does: 8 bytes a word, first byte in bits 7:0. */
+static void mailbox_send(QTestState *qts, const uint8_t *frame, unsigned n)
+{
+    for (unsigned i = 0; i < n; i += 8) {
+        uint64_t word = 0x7e7e7e7e7e7e7e7eULL;
+
+        g_assert_cmphex(rr(qts, MBOX_TX_STATUS) & 1, ==, 0);
+        for (unsigned j = 0; j < 8 && i + j < n; j++) {
+            word &= ~(0xffULL << 8 * j);
+            word |= (uint64_t)frame[i + j] << 8 * j;
+        }
+        rw(qts, MBOX_TX_DATA, word);
+    }
+}
+
+/* Take the reply a word at a time and decode it; 0 when none waited. */
+static unsigned mailbox_reply(QTestState *qts, uint8_t *payload)
 {
     uint8_t raw[256];
     unsigned n = 0, len = 0;
 
-    while (uart_in(qts, UART_LSR) & LSR_READY) {
-        g_assert_cmpuint(n, <, sizeof(raw));
-        raw[n++] = uart_in(qts, UART_DATA);
+    while (rr(qts, MBOX_RX_STATUS) & 1) {
+        uint64_t word = rr(qts, MBOX_RX_DATA);
+
+        /* The word stays until the PROM takes it. */
+        g_assert_cmphex(rr(qts, MBOX_RX_DATA), ==, word);
+        for (unsigned j = 0; j < 8; j++) {
+            g_assert_cmpuint(n, <, sizeof(raw));
+            raw[n++] = word >> 8 * j;
+        }
+        rw(qts, MBOX_RX_STATUS, 0);
     }
     for (unsigned i = 0; i < n; i++) {
         if (raw[i] == 0x7e) {
             if (len) {
+                /* A short last word is padded with the frame flag. */
+                for (unsigned k = i + 1; k < n; k++) {
+                    g_assert_cmphex(raw[k], ==, 0x7e);
+                }
                 break;
             }
             continue;
@@ -317,25 +344,25 @@ static unsigned uart_reply(QTestState *qts, uint8_t *payload)
     return len;
 }
 
-static void test_uart_reaches_the_l1(void)
+static void test_mailbox_reaches_the_l1(void)
 {
     QTestState *qts = start_with(",l1=1");
     static const uint8_t request[] = { 0x05, 0x0f, 0xff, 0xf0, 0x06, 0, 3 };
     uint8_t frame[32], payload[256];
     unsigned n = frame_build(frame, request, sizeof(request));
 
-    g_assert_cmphex(uart_in(qts, UART_LSR), ==, LSR_IDLE);
-    for (unsigned i = 0; i < n; i++) {
-        rw(qts, UART(UART_DATA), frame[i]);
-    }
-    g_assert_cmpuint(uart_reply(qts, payload), ==, 16);
+    /* The PROM clears the receive status once at start. */
+    rw(qts, MBOX_RX_STATUS, 0);
+    g_assert_cmphex(rr(qts, MBOX_RX_STATUS), ==, 0);
+    mailbox_send(qts, frame, n);
+    g_assert_cmpuint(mailbox_reply(qts, payload), ==, 16);
     /* The reply header is 0x20 plus the handle, status 0, two integers. */
     g_assert_cmphex(payload[0], ==, 0x25);
     g_assert_cmphex(ldl_be_p(payload + 1), ==, 0);
     g_assert_cmpuint(payload[5], ==, 2);
     g_assert_cmphex(ldl_be_p(payload + 7), ==, 1 << 6 | 1);
     g_assert_cmphex(ldl_be_p(payload + 12), ==, 'O');
-    g_assert_cmphex(uart_in(qts, UART_LSR) & LSR_READY, ==, 0);
+    g_assert_cmphex(rr(qts, MBOX_RX_STATUS), ==, 0);
     qtest_quit(qts);
 }
 
@@ -357,29 +384,21 @@ static void test_reset(void)
     qtest_quit(qts);
 }
 
-static void test_reset_clears_uart(void)
+static void test_reset_clears_mailbox(void)
 {
     QTestState *qts = start_with(",l1=1");
     static const uint8_t request[] = { 0x05, 0x0f, 0xff, 0xf0, 0x06, 0, 3 };
-    uint8_t frame[32];
+    uint8_t frame[32], payload[256];
     unsigned n = frame_build(frame, request, sizeof(request));
 
-    rw(qts, UART(UART_SCR), 0x5a);
-    rw(qts, UART(UART_LCR), 0x83);
-    rw(qts, UART(UART_DATA), 13);
-    rw(qts, UART(UART_LCR), 0x03);
-    for (unsigned i = 0; i < n; i++) {
-        rw(qts, UART(UART_DATA), frame[i]);
-    }
-    g_assert_cmphex(uart_in(qts, UART_LSR) & LSR_READY, ==, LSR_READY);
+    mailbox_send(qts, frame, n);
+    g_assert_cmphex(rr(qts, MBOX_RX_STATUS), ==, 1);
     qtest_set_irq_in(qts, "/machine/router", "power", 0, 0);
     qtest_set_irq_in(qts, "/machine/router", "power", 0, 1);
-    g_assert_cmphex(uart_in(qts, UART_SCR), ==, 0);
-    g_assert_cmphex(uart_in(qts, UART_LCR), ==, 0);
-    g_assert_cmphex(uart_in(qts, UART_LSR), ==, LSR_IDLE);
-    /* The 16550's reset divisor, 12, is what the latch holds again. */
-    rw(qts, UART(UART_LCR), 0x80);
-    g_assert_cmphex(uart_in(qts, UART_DATA), ==, 12);
+    g_assert_cmphex(rr(qts, MBOX_RX_STATUS), ==, 0);
+    /* The mailbox works again after the reset. */
+    mailbox_send(qts, frame, n);
+    g_assert_cmpuint(mailbox_reply(qts, payload), ==, 16);
     qtest_quit(qts);
 }
 
@@ -404,7 +423,10 @@ static void test_conflicts(void)
                     "SN2 mode and synthetic diagnostics cannot be combined");
 }
 
-static void mig_put(QTestState *q, bool sn2)
+/* The first reply word the source holds, for the target to match. */
+static uint64_t mig_reply_word;
+
+static void mig_put(QTestState *q, bool sn2, bool l1)
 {
     rw(q, ADVERT, 0x77);
     g_assert_cmphex(rr(q, LOCK_POLL) & 1, ==, 0);
@@ -415,13 +437,17 @@ static void mig_put(QTestState *q, bool sn2)
     rw(q, port_block[3] + PORT_STATUS, 0x4000000000ULL | 3);
     rw(q, port_block[3] + LOCAL_TABLE + 16, 0x8000010000000123ULL);
     rw(q, port_block[0] + META_TABLE, 0xabcdefULL);
-    rw(q, UART(UART_SCR), 0x5a);
-    rw(q, UART(UART_LCR), 0x83);
-    rw(q, UART(UART_DATA), 13);
-    rw(q, UART(UART_LCR), 0x03);
+    if (l1) {
+        static const uint8_t request[] = { 0x05, 0x0f, 0xff, 0xf0, 0x06, 0, 3 };
+        uint8_t frame[32];
+
+        mailbox_send(q, frame, frame_build(frame, request, sizeof(request)));
+        g_assert_cmphex(rr(q, MBOX_RX_STATUS), ==, 1);
+        mig_reply_word = rr(q, MBOX_RX_DATA);
+    }
 }
 
-static void mig_check(QTestState *q, bool sn2, bool target_sn2)
+static void mig_check(QTestState *q, bool sn2, bool target_sn2, bool l1)
 {
     g_assert_cmphex(rr(q, ADVERT), ==, 0x77);
     g_assert_cmphex(rr(q, LOCK_POLL) & 1, ==, 1);
@@ -435,10 +461,11 @@ static void mig_check(QTestState *q, bool sn2, bool target_sn2)
                     sn2 ? 0x8000010000000123ULL : 0);
     g_assert_cmphex(rr(q, port_block[0] + META_TABLE), ==,
                     sn2 ? 0xabcdefULL : 0);
-    g_assert_cmphex(rr(q, UART(UART_SCR)), ==, sn2 ? 0x5a : 0);
-    g_assert_cmphex(rr(q, UART(UART_LCR)), ==, sn2 ? 0x03 : 0);
-    rw(q, UART(UART_LCR), 0x83);
-    g_assert_cmphex(rr(q, UART(UART_DATA)), ==, sn2 ? 13 : 12);
+    if (sn2 && l1) {
+        /* A reply word waiting for the PROM crosses with the router. */
+        g_assert_cmphex(rr(q, MBOX_RX_STATUS), ==, 1);
+        g_assert_cmphex(rr(q, MBOX_RX_DATA), ==, mig_reply_word);
+    }
 }
 
 /* A refused stream leaves the target up so its error can be read. */
@@ -449,18 +476,19 @@ static void mig_run(const char *from, const char *to, bool expect_ok,
     g_autofree char *sock = g_build_filename(dir, "m.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", sock);
     bool src_sn2 = strstr(from, "sn2=0") == NULL;
+    bool l1 = strstr(from, "l1=1") != NULL;
     QTestState *src = qtest_initf("-machine x-nl3-router-test%s -S", from);
     QTestState *dst = qtest_initf("-machine x-nl3-router-test%s -S "
                                   "-incoming defer", to);
 
-    mig_put(src, src_sn2);
+    mig_put(src, src_sn2, l1);
     qtest_qmp_assert_success(dst, "{'execute': 'migrate-incoming', "
         "'arguments': {'uri': %s, 'exit-on-error': false}}", uri);
     qtest_qmp_assert_success(src,
         "{'execute': 'migrate', 'arguments': {'uri': %s}}", uri);
     if (expect_ok) {
         sgi_wait_migration(dst, "completed");
-        mig_check(dst, src_sn2, !strstr(to, "sn2=0"));
+        mig_check(dst, src_sn2, !strstr(to, "sn2=0"), l1);
     } else {
         g_autofree char *desc = NULL;
 
@@ -490,6 +518,11 @@ static void test_migrate_on_to_on(void)
     mig_run("", "", true, NULL);
 }
 
+static void test_migrate_reply_word(void)
+{
+    mig_run(",l1=1", ",l1=1", true, NULL);
+}
+
 static void test_migrate_off_to_on(void)
 {
     mig_run(",sn2=0", "", true, NULL);
@@ -516,6 +549,7 @@ static void test_origin_router_unchanged(void)
     uint64_t b = port_block[0];
 
     g_assert_cmphex(rr(qts, REG0) >> 12 & 0xffff, ==, 0x3017);
+    g_assert_cmphex(rr(qts, REG0) & 1, ==, 0);
     g_assert_true(refused(qts, SHUB_CHIP_WORD, false));
     g_assert_true(refused(qts, PORT_WORD, true));
     g_assert_cmphex(rr(qts, PORT_WORD), ==, 0);
@@ -523,9 +557,11 @@ static void test_origin_router_unchanged(void)
     g_assert_false(refused(qts, b + PORT_STATUS, true));
     g_assert_cmphex(rr(qts, b + PORT_STATUS), ==, 0);
     g_assert_true(refused(qts, REG_50000, false));
-    g_assert_true(refused(qts, UART(UART_LSR), false));
+    g_assert_true(refused(qts, MBOX_RX_STATUS, false));
     rw(qts, b + LOCAL_TABLE, 0xfffff5);
-    g_assert_cmphex(rr(qts, b + LOCAL_TABLE), ==, 0x5);
+    g_assert_cmphex(rr(qts, b + LOCAL_TABLE), ==, 0xff5);
+    rw(qts, b + GLOBAL_TABLE, 0xfffff5);
+    g_assert_cmphex(rr(qts, b + GLOBAL_TABLE), ==, 0x5);
     qtest_quit(qts);
 }
 
@@ -542,16 +578,18 @@ int main(int argc, char **argv)
                    test_forwarding_by_absolute_port);
     qtest_add_func("/sgi-nl3-router/forwarding/node-by-nasid",
                    test_node_found_through_router);
-    qtest_add_func("/sgi-nl3-router/uart/registers", test_uart_registers);
-    qtest_add_func("/sgi-nl3-router/uart/reaches-the-l1",
-                   test_uart_reaches_the_l1);
+    qtest_add_func("/sgi-nl3-router/mailbox/registers", test_mailbox_registers);
+    qtest_add_func("/sgi-nl3-router/mailbox/reaches-the-l1",
+                   test_mailbox_reaches_the_l1);
     qtest_add_func("/sgi-nl3-router/reset", test_reset);
-    qtest_add_func("/sgi-nl3-router/reset/uart", test_reset_clears_uart);
+    qtest_add_func("/sgi-nl3-router/reset/mailbox", test_reset_clears_mailbox);
     qtest_add_func("/sgi-nl3-router/conflicts", test_conflicts);
     qtest_add_func("/sgi-nl3-router/migration/on-to-on",
                    test_migrate_on_to_on);
     qtest_add_func("/sgi-nl3-router/migration/off-to-on",
                    test_migrate_off_to_on);
+    qtest_add_func("/sgi-nl3-router/migration/sn2-reply-word",
+                   test_migrate_reply_word);
     qtest_add_func("/sgi-nl3-router/migration/off-to-off",
                    test_migrate_off_to_off);
     qtest_add_func("/sgi-nl3-router/migration/on-to-off",

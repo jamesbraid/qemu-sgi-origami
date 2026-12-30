@@ -628,6 +628,8 @@ static void test_router_table_vector_words(void)
         UINT64_C(0xa5c3f00d17654321), UINT64_C(0x5a3c0ff0fedcba98),
         UINT64_C(0x12345678abcdef09), UINT64_C(0xfedcba9876543210),
     };
+    /* Global entries keep one 4-bit slot, local entries three. */
+    const uint64_t masks[] = { 0xf, 0xfff, 0xf, 0xfff };
 
     for (unsigned i = 0; i < G_N_ELEMENTS(addresses); i++) {
         uint64_t params = addresses[i] | TYPE_WRITE | REQUEST_ID(i + 1);
@@ -641,9 +643,8 @@ static void test_router_table_vector_words(void)
         uint64_t status = vector_launch(s, A_BASE, 0, params, 0);
 
         assert_good_reply(status, params);
-        /* An entry is one 4-bit field; the bits above are not stored. */
         g_assert_cmphex(qtest_readq(s, LB(A_BASE, VECTOR_READ)), ==,
-                        values[i] & 0xf);
+                        values[i] & masks[i]);
         status = vector_launch(s, A_BASE, 0, params + 8, 0);
         assert_good_reply(status, params + 8);
         g_assert_cmphex(qtest_readq(s, LB(A_BASE, VECTOR_READ)), ==, 0);

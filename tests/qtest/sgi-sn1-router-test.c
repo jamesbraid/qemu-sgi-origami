@@ -1089,15 +1089,20 @@ static void test_registers(void)
                         (UINT64_C(0x3017) << 12));
         g_assert_cmphex(qtest_readq(s, BASE + 0x600000), ==,
                         qtest_readq(s, BASE));
+        /* Local entries keep three 4-bit slots, global entries one. */
         for (unsigned i = 0; i < 128; i++) {
-            qtest_writeq(s, BASE + bank[p - 1] + 0x200 + 8 * i, i + p);
+            uint64_t v = (i + p) * UINT64_C(0x1001);
+
+            qtest_writeq(s, BASE + bank[p - 1] + 0x200 + 8 * i, v);
             g_assert_cmphex(qtest_readq(s, BASE + bank[p - 1] + 0x200 + 8 * i),
-                            ==, (i + p) & 0xf);
+                            ==, v & 0xfff);
         }
         for (unsigned i = 0; i < 16; i++) {
-            qtest_writeq(s, BASE + bank[p - 1] + 0x100 + 8 * i, i + p);
+            uint64_t v = (i + p) * UINT64_C(0x1001);
+
+            qtest_writeq(s, BASE + bank[p - 1] + 0x100 + 8 * i, v);
             g_assert_cmphex(qtest_readq(s, BASE + bank[p - 1] + 0x100 + 8 * i),
-                            ==, (i + p) & 0xf);
+                            ==, v & 0xf);
         }
         g_assert_cmphex(qtest_readq(s, BASE + bank[p - 1] + 8), ==, 0);
     }
@@ -1954,18 +1959,18 @@ static void test_route_table_words(void)
     const uint64_t local8 = BASE + bank[7] + 0x200 + 127 * 8;
 
     /*
-     * Each entry holds one 4-bit field (the PROM writes only that);
-     * the bits above are not stored. Approximation: whether silicon
-     * keeps wider words is unknown.
+     * A local entry holds three 4-bit slots and a global one slot (the
+     * PROM's register table); the bits above are not stored.
+     * Approximation: whether silicon keeps wider words is unknown.
      */
     qtest_writeq(s, global1, first);
     qtest_writeq(s, local1, second);
     qtest_writeq(s, global8, second);
     qtest_writeq(s, local8, first);
     g_assert_cmphex(qtest_readq(s, global1), ==, first & 0xf);
-    g_assert_cmphex(qtest_readq(s, local1), ==, second & 0xf);
+    g_assert_cmphex(qtest_readq(s, local1), ==, second & 0xfff);
     g_assert_cmphex(qtest_readq(s, global8), ==, second & 0xf);
-    g_assert_cmphex(qtest_readq(s, local8), ==, first & 0xf);
+    g_assert_cmphex(qtest_readq(s, local8), ==, first & 0xfff);
     g_assert_cmphex(qtest_readq(s, global1 + 8), ==, 0);
     g_assert_cmphex(qtest_readq(s, local1 + 8), ==, 0);
     /* The test adapter's refusal says nothing about a vector error code. */
@@ -1974,7 +1979,7 @@ static void test_route_table_words(void)
     g_assert_cmphex(qtest_readq(s, global1), ==, first & 0xf);
     qtest_writeq(s, BASE + bank[7] + 0x600, UINT64_MAX);
     g_assert_cmpuint(get(s, "result"), ==, 1);
-    g_assert_cmphex(qtest_readq(s, local8), ==, first & 0xf);
+    g_assert_cmphex(qtest_readq(s, local8), ==, first & 0xfff);
     qtest_qmp_assert_success(s, "{'execute':'system_reset'}");
     g_assert_cmphex(qtest_readq(s, global1), ==, 0);
     g_assert_cmphex(qtest_readq(s, local1), ==, 0);
@@ -2029,6 +2034,34 @@ static void test_route_table_words_synthetic(void)
     g_unlink(prom);
 }
 
+/* An R-brick's diagnostic router keeps only the table slots. */
+static void test_route_table_words_rbrick(void)
+{
+    g_autofree char *prom = NULL;
+    g_autoptr(GError) error = NULL;
+    const uint64_t wide = UINT64_C(0xa5c3f00d17654327);
+    const uint64_t global1 = BASE + bank[0] + 0x100 + 3 * 8;
+    const uint64_t local1 = BASE + bank[0] + 0x200 + 5 * 8;
+    QTestState *s;
+    int fd = g_file_open_tmp("sn1-router-rbrick-prom-XXXXXX", &prom, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 1476264), ==, 0);
+    g_assert_cmpint(close(fd), ==, 0);
+    s = qtest_initf(
+        "-M " ORIGIN3400_TWO_ROUTERS " -cpu R12000 -smp 16 "
+        SGI_UNRESERVED_RAM("2048M") " -bios %s -nodefaults -display none "
+        "-device sgi-sn1-router-test,id=test,"
+        "router=/machine/module5/router", prom);
+    qtest_writeq(s, global1, wide);
+    qtest_writeq(s, local1, wide);
+    g_assert_cmphex(qtest_readq(s, global1), ==, wide & 0xf);
+    g_assert_cmphex(qtest_readq(s, local1), ==, wide & 0xfff);
+    qtest_quit(s);
+    g_unlink(prom);
+}
+
 static void test_migration(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sn1-router-migrate-XXXXXX", NULL);
@@ -2065,7 +2098,7 @@ static void test_migration(void)
     g_assert_cmphex(qtest_readq(to, BASE + bank[0] + 0x100 + 3 * 8), ==,
                     UINT64_C(0xa5c3f00d17654321) & 0xf);
     g_assert_cmphex(qtest_readq(to, BASE + bank[7] + 0x200 + 127 * 8), ==,
-                    UINT64_C(0x5a3c0ff0fedcba98) & 0xf);
+                    UINT64_C(0x5a3c0ff0fedcba98) & 0xfff);
     for (unsigned p = 0; p < 8; p++) {
         g_assert_cmphex(qtest_readq(to, BASE + bank[p] + 0x200), ==, p);
         g_assert_cmphex(qtest_readq(to, BASE + bank[p] + 0x100), ==, 7 - p);
@@ -2125,9 +2158,49 @@ static void change_stream_router_profile(const char *path, uint8_t profile)
     g_mapped_file_unref(mapped);
 }
 
+enum { MISMATCH_ORDINARY, MISMATCH_PROFILE, MISMATCH_TABLE_MASKS };
+
+/* Count the table-masks subsections in a saved stream; flip their byte. */
+static unsigned table_masks_subsections(const char *path, bool flip)
+{
+    static const char name[] = "sgi-sn1-router/table-masks";
+    g_autoptr(GError) error = NULL;
+    GMappedFile *mapped = g_mapped_file_new(path, false, &error);
+    const char *stream;
+    gsize size;
+    unsigned matches = 0;
+    int fd = -1;
+
+    g_assert_no_error(error);
+    if (flip) {
+        fd = open(path, O_WRONLY);
+        g_assert_cmpint(fd, >=, 0);
+    }
+    stream = g_mapped_file_get_contents(mapped);
+    size = g_mapped_file_get_length(mapped);
+    /* A subsection is 5, the name length, the name, a version and the byte. */
+    for (gsize i = 2; i + sizeof(name) - 1 + 5 <= size; i++) {
+        gsize at = i + sizeof(name) - 1 + 4;
+
+        if (stream[i - 2] == 5 && (uint8_t)stream[i - 1] == sizeof(name) - 1 &&
+            !memcmp(stream + i, name, sizeof(name) - 1)) {
+            matches++;
+            if (flip) {
+                g_assert_cmpint(pwrite(fd, "\1", 1, at), ==, 1);
+            }
+        }
+    }
+    if (flip) {
+        g_assert_cmpint(close(fd), ==, 0);
+    }
+    g_mapped_file_unref(mapped);
+    return matches;
+}
+
 static void test_migration_profile_mismatch(const void *data)
 {
-    bool synthetic = GPOINTER_TO_INT(data);
+    int kind = GPOINTER_TO_INT(data);
+    bool synthetic = kind != MISMATCH_ORDINARY;
     g_autofree char *dir = g_dir_make_tmp("sn1-router-profile-XXXXXX", NULL);
     g_autofree char *stream = g_build_filename(dir, "stream", NULL);
     g_autofree char *save_uri = g_strdup_printf("exec:cat > %s", stream);
@@ -2169,7 +2242,13 @@ static void test_migration_profile_mismatch(const void *data)
         "{'execute':'migrate','arguments':{'uri':%s}}", save_uri);
     sgi_wait_migration(from, "completed");
     qtest_quit(from);
-    change_stream_router_profile(stream, !synthetic);
+    /* Only a diagnostic-profile router sends the table-masks subsection. */
+    g_assert_cmpuint(table_masks_subsections(stream, false), ==, synthetic);
+    if (kind == MISMATCH_TABLE_MASKS) {
+        table_masks_subsections(stream, true);
+    } else {
+        change_stream_router_profile(stream, !synthetic);
+    }
 
     if (synthetic) {
         g_free(args);
@@ -2192,15 +2271,23 @@ static void test_migration_profile_mismatch(const void *data)
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s,"
         "'exit-on-error':false}}", load_uri);
-    sgi_wait_migration(to, "failed");
+    sgi_wait_migration_failed(to);
     status = qtest_qmp_assert_success_ref(to,
         "{'execute':'query-migrate'}");
-    g_assert_nonnull(strstr(qdict_get_str(status, "error-desc"),
-                            "device 'sgi-sn1-router'"));
-    g_assert_nonnull(strstr(qdict_get_str(status, "error-desc"),
-                            synthetic ? "1 != 0" : "0 != 1"));
+    if (kind == MISMATCH_TABLE_MASKS) {
+        g_assert_nonnull(strstr(qdict_get_str(status, "error-desc"),
+                                "table-masks differs: stream 1, device 0"));
+    } else {
+        g_assert_nonnull(strstr(qdict_get_str(status, "error-desc"),
+                                "device 'sgi-sn1-router'"));
+        g_assert_nonnull(strstr(qdict_get_str(status, "error-desc"),
+                                synthetic ? "1 != 0" : "0 != 1"));
+    }
     qobject_unref(status);
-    g_assert_cmphex(qtest_readq(to, BASE + 0x100), ==, 0xabcdef);
+    /* The subsection loads after the fields, so those are already in. */
+    if (kind != MISMATCH_TABLE_MASKS) {
+        g_assert_cmphex(qtest_readq(to, BASE + 0x100), ==, 0xabcdef);
+    }
     qtest_quit(to);
     g_unlink(stream);
     if (synthetic) {
@@ -2208,6 +2295,51 @@ static void test_migration_profile_mismatch(const void *data)
         g_unlink(image);
         g_unlink(dest_image);
     }
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/* An R-brick router (table-masks on) sends it and migrates masked words. */
+static void test_migration_rbrick(void)
+{
+    g_autofree char *prom = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sn1-router-rbrick-XXXXXX", NULL);
+    g_autofree char *stream = g_build_filename(dir, "stream", NULL);
+    g_autofree char *save_uri = g_strdup_printf("exec:cat > %s", stream);
+    g_autofree char *load_uri = g_strdup_printf("exec:cat %s", stream);
+    g_autofree char *args = NULL;
+    const uint64_t wide = UINT64_C(0xa5c3f00d17654327);
+    const uint64_t global1 = BASE + bank[0] + 0x100 + 3 * 8;
+    const uint64_t local1 = BASE + bank[0] + 0x200 + 5 * 8;
+    int fd = g_file_open_tmp("sn1-router-rbrick-prom-XXXXXX", &prom, NULL);
+    QTestState *from, *to;
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 1476264), ==, 0);
+    g_assert_cmpint(close(fd), ==, 0);
+    args = g_strdup_printf(
+        "-M " ORIGIN3400_TWO_ROUTERS " -cpu R12000 -smp 16 "
+        SGI_UNRESERVED_RAM("2048M") " -bios %s -nodefaults -display none "
+        "-device sgi-sn1-router-test,id=test,"
+        "router=/machine/module5/router", prom);
+    from = qtest_init(args);
+    qtest_writeq(from, global1, wide);
+    qtest_writeq(from, local1, wide);
+    qtest_qmp_assert_success(from,
+        "{'execute':'migrate','arguments':{'uri':%s}}", save_uri);
+    sgi_wait_migration(from, "completed");
+    qtest_quit(from);
+    /* Both of the topology's routers are R-bricks. */
+    g_assert_cmpuint(table_masks_subsections(stream, false), ==, 2);
+
+    to = qtest_initf("%s -incoming defer", args);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", load_uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmphex(qtest_readq(to, global1), ==, wide & 0xf);
+    g_assert_cmphex(qtest_readq(to, local1), ==, wide & 0xfff);
+    qtest_quit(to);
+    g_assert_cmpint(g_unlink(prom), ==, 0);
+    g_assert_cmpint(g_unlink(stream), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
@@ -2269,9 +2401,11 @@ static void test_sn2_mode(void)
         /* The SN1 zero-write allowance for the histograms does not apply. */
         qtest_writeq(s, BASE + bank[2] + 0x20, 0);
         g_assert_cmpuint(get(s, "failure"), ==, 4);
-        /* A 16550 scratch register at index 7 of the UART window. */
+        /* The mailbox ends at 0x258, and its transmit status reads idle. */
+        g_assert_cmphex(qtest_readq(s, BASE + 0x248), ==, 0);
+        g_assert_cmpuint(get(s, "failure"), ==, 0);
         qtest_writeq(s, BASE + 0x278, 0x5a);
-        g_assert_cmphex(qtest_readq(s, BASE + 0x278), ==, 0x5a);
+        g_assert_cmpuint(get(s, "failure"), ==, 4);
         qtest_quit(s);
     }
 }
@@ -2288,7 +2422,7 @@ static void test_sn2_mode_off(void)
     qtest_readq(s, BASE + 0x50000);
     g_assert_cmpuint(get(s, "failure"), ==, 4);
     qtest_writeq(s, BASE + bank[2] + 0x200, 0xfffff5);
-    g_assert_cmphex(qtest_readq(s, BASE + bank[2] + 0x200), ==, 5);
+    g_assert_cmphex(qtest_readq(s, BASE + bank[2] + 0x200), ==, 0xff5);
     qtest_readq(s, BASE + 0x278);
     g_assert_cmpuint(get(s, "failure"), ==, 4);
     qtest_quit(s);
@@ -2311,10 +2445,6 @@ static void sn2_migrate(const char *to_mode, const char *refusal)
     qtest_writeq(from, BASE + bank[3] + 8, 0x4000000003ULL);
     qtest_writeq(from, BASE + bank[3] + 0x200, 0x8000010000000a5aULL);
     qtest_writeq(from, BASE + bank[0] + 0x100, 0xabcdef);
-    qtest_writeq(from, BASE + 0x278, 0x5a);
-    qtest_writeq(from, BASE + 0x258, 0x83);
-    qtest_writeq(from, BASE + 0x240, 13);
-    qtest_writeq(from, BASE + 0x258, 0x03);
     qtest_qmp_assert_success(to, "{'execute':'migrate-incoming','arguments':"
         "{'uri':%s,'exit-on-error':false}}", uri);
     qtest_qmp_assert_success(from,
@@ -2330,10 +2460,6 @@ static void sn2_migrate(const char *to_mode, const char *refusal)
         g_assert_cmphex(qtest_readq(to, BASE + bank[3] + 0x200), ==,
                         0x8000010000000a5aULL);
         g_assert_cmphex(qtest_readq(to, BASE + bank[0] + 0x100), ==, 0xabcdef);
-        g_assert_cmphex(qtest_readq(to, BASE + 0x278), ==, 0x5a);
-        g_assert_cmphex(qtest_readq(to, BASE + 0x258), ==, 0x03);
-        qtest_writeq(to, BASE + 0x258, 0x83);
-        g_assert_cmphex(qtest_readq(to, BASE + 0x240), ==, 13);
     } else {
         QDict *status;
 
@@ -2355,7 +2481,7 @@ static void test_sn2_migration(void)
     sn2_migrate(",sn2-mode=1", NULL);
 }
 
-/* The destination refuses the SN2 subsection before the UART loads. */
+/* The destination refuses the SN2 subsection before the mailbox loads. */
 static void test_sn2_migration_refused(void)
 {
     sn2_migrate("", "pre load hook failed for: 'sgi-sn1-router/sn2'");
@@ -3025,6 +3151,8 @@ int main(int argc, char **argv)
                    test_route_table_words);
     qtest_add_func("/sgi/sn1-router/route-table-words-synthetic",
                    test_route_table_words_synthetic);
+    qtest_add_func("/sgi/sn1-router/route-table-words-rbrick",
+                   test_route_table_words_rbrick);
     qtest_add_func("/sgi/sn1-router/sn2-mode", test_sn2_mode);
     qtest_add_func("/sgi/sn1-router/sn2-mode-off", test_sn2_mode_off);
     qtest_add_func("/sgi/sn1-router/sn2-mode-refusals",
@@ -3033,12 +3161,15 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/sn1-router/sn2-mode-migration-refused",
                    test_sn2_migration_refused);
     qtest_add_func("/sgi/sn1-router/migration", test_migration);
+    qtest_add_func("/sgi/sn1-router/migration-rbrick", test_migration_rbrick);
     qtest_add_data_func(
         "/sgi/sn1-router/migration-profile/ordinary-destination",
-        GINT_TO_POINTER(false), test_migration_profile_mismatch);
+        GINT_TO_POINTER(MISMATCH_ORDINARY), test_migration_profile_mismatch);
     qtest_add_data_func(
         "/sgi/sn1-router/migration-profile/synthetic-destination",
-        GINT_TO_POINTER(true), test_migration_profile_mismatch);
+        GINT_TO_POINTER(MISMATCH_PROFILE), test_migration_profile_mismatch);
+    qtest_add_data_func("/sgi/sn1-router/migration-profile/table-masks",
+        GINT_TO_POINTER(MISMATCH_TABLE_MASKS), test_migration_profile_mismatch);
     qtest_add_func("/sgi/sn1-router/revision-range", test_revision_range);
     qtest_add_func("/sgi/sn1-router/revision-overflow",
                    test_revision_overflow);

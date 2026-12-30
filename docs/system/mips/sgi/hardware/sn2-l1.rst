@@ -33,7 +33,7 @@ Sources
 The source is a reviewed, own-word account of the SN2 PROM-to-L1 link (``software/firmware/l1/sn2-prom-link-1.62.1.md`` in the sysco repository). It
 identifies both stock binaries: the L1 1.62.1 Linux L1 executable, SHA-256
 ``22cb62871e447a394acbd662f4f49f3146580afec93839953b37a5354545bfc5``,
-and the SAL 5.04 runtime in snprom 10.54's ``shub1snprom.bin``.
+and the SAL 5.04 runtime in snprom 10.54's SHub 1 image.
 No firmware bytes are included in QEMU.
 
 Each protocol fact below is a *software expectation*, not a measurement
@@ -171,10 +171,20 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
 
        Type letter ``O``: *inferred* as above.
 
+       A brick type ``c`` L1 (SHub 2) answers the ``slot`` property as the
+       first integer and ``0x0200`` as the second when it has processors, or
+       ``0x0300`` when it has none, the base I/O blade's (chips
+       ``software/firmware/snprom/io-discovery.md`` at ``75be0c51``,
+       *software expectation* for the 0x0300 acceptance and *inferred* for
+       its being the base I/O blade's; the PROM also accepts ``0x007b``,
+       ``0x0a00`` and ``0x0e00`` and refuses others as an unknown board type,
+       chips ``software/firmware/snprom/l1-requests.md`` at ``c249dff5``).
+       ``0x0200`` is a model choice among the accepted values. The real
+       values are *unknown*.
+
        The model returns ``brick-type`` unchanged (*approximation*), so an
        XG2N TIO's slot can be ``l``, ``^`` or ``b``, the letters a TIOCA
-       attach accepts (firmware registry entry
-       ``firmware/snprom-10.54/shub1snprom.bin``, PROM 10.54 at
+       attach accepts (:src:`snprom-10.54-shub1`, PROM 10.54 at
        ``0xffac0420``; chips ``devices/pic/README.md`` at ``ca8d2099``,
        unreviewed: *software expectation*). The letter a real XG2N reports
        is ``b`` (*inferred*, :doc:`/system/ia64/prism`).
@@ -217,11 +227,45 @@ logged under ``LOG_UNIMP``; nothing stops the VM.
      - One integer, 0. The PROM raises anything below 0x800 to 0x800, so
        only the status and the count matter to it.
      - Layout: software expectation (:re:`chips software/firmware/snprom/l1-requests.md#io-discovery-and-the-console-main_three-0xffad7280 @54384fb55f09; software expectation; software`). What the L1 reports is not known.
+   * - ``0005`` firmware revision
+     - Three integers: 1, 50, 5. The SHub 2 PROM (Altix 4700) sends it from
+       its export check and halts below that revision.
+     - Layout and the bound: software expectation (chips
+       ``devices/shub/shub2-to-shell.md``, section 7). The value is the lowest
+       one the check accepts, an *approximation*: the revision a real IRU
+       controller reports is *unknown*.
+   * - ``0016`` node performance weight (no arguments)
+     - One integer, 1. The PROM stores -1 in each node's weight word, sends
+       this request and overwrites the word only with a non-zero answer, then
+       halts as "didn't return valid value" for a node still at -1, so 0 and
+       -1 halt the boot.
+     - Layout and the rejection of 0 and -1: *software expectation* (chips
+       ``devices/shub/shub2-to-shell.md``, section 7). The value is an
+       *approximation*: the real weight is *unknown*; any value up to the
+       limit works.
+   * - ``0017`` performance limit (no arguments)
+     - Status -104 and no arguments, an error answer.
+     - The PROM takes any error as "no limit" (chips
+       ``devices/shub/shub2-to-shell.md``, section 7, *software expectation*);
+       the L1's own answer is an *approximation*: a real reply is two integers
+       and what a 4700's L1 sends is *unknown*.
    * - ``0008`` system serial
-     - Status -104 and no arguments, which is the L1's answer when no serial
-       is set. The PROM falls back to a default text.
-     - Software expectation for an L1 with no serial (:re:`chips software/firmware/snprom/l1-requests.md#io-discovery-and-the-console-main_three-0xffad7280 @54384fb55f09; software expectation; software`). A deployed serial is
-       not known.
+     - Status -104 and no arguments, the answer of an L1 whose serial is empty.
+       The PROM falls back to a default text. The exception is a brick type
+       ``c`` L1 (the Altix 4700 and the Altix 450, which share the code), which
+       answers status 0, one argument of type tag 1 and the string
+       ``N0004700`` with its NUL on both, because the SHub 2 PROM's console
+       set-up wants a string. The text has the form the L1 accepts, a family
+       letter, a digit 0 to 3 and six digits, and is a model choice.
+     - The reply shape (status 0, one argument, tag 1, a NUL-terminated
+       string): *software expectation* (:re:`chips devices/shub/shub2-to-shell.md#the-system-serial-number @2f9dc46508b2; software expectation; software`, for the SHub 2 PROM; the page rates it *established*).
+       That the L1 answers -104 when its serial is empty, the text form with
+       9999999 and 3999999 refused after the letter, and the letter ``N`` for
+       the default and Vortix families: *software expectation* (:re:`chips software/firmware/snprom/l1-system-serial.md#4-the-l1-side-and-linux @2f9dc46508b2; software expectation; software`; *established* there). SGI's guide 007-4016-021
+       prints ``N0000002`` for an Altix, so ``N`` with seven digits is a form
+       real systems print (*established* for that printed example). Which family
+       a 4700 or 450 blade belongs to, and so its letter, is *unknown* (the same page),
+       so ``N0004700`` is an *approximation*. A deployed serial is not known.
    * - ``0010`` processor presence (no arguments)
      - One link: four integers, the node count 1, the processor count (the
        ``cpus`` property, 0 to 2), then the presence word and the enable word

@@ -1257,13 +1257,12 @@ static void test_migration(Fixture *f, gconstpointer data)
     expect_count(log, "invalid", 0);
 }
 
-/* Save the device's state, reset it and load the state back. */
-static void migrate(Fixture *f)
+static GByteArray *migrate_save(Fixture *f)
 {
     const VMStateDescription *vmsd = DEVICE_GET_CLASS(f->dev)->vmsd;
     QIOChannelBuffer *buffer = qio_channel_buffer_new(2048);
     QEMUFile *file = qemu_file_new_output(QIO_CHANNEL(buffer));
-    g_autoptr(GByteArray) saved = g_byte_array_new();
+    GByteArray *saved = g_byte_array_new();
 
     g_assert_cmpint(vmstate_save_state(file, vmsd, f->dev, NULL,
                                        &error_abort), ==, 0);
@@ -1272,8 +1271,15 @@ static void migrate(Fixture *f)
     g_byte_array_append(saved, (const uint8_t *)"", 1);
     qemu_fclose(file);
     object_unref(OBJECT(buffer));
-    device_cold_reset(f->dev);
-    buffer = qio_channel_buffer_new(saved->len);
+    return saved;
+}
+
+static void migrate_load(Fixture *f, GByteArray *saved)
+{
+    const VMStateDescription *vmsd = DEVICE_GET_CLASS(f->dev)->vmsd;
+    QIOChannelBuffer *buffer = qio_channel_buffer_new(saved->len);
+    QEMUFile *file;
+
     memcpy(buffer->data, saved->data, saved->len);
     buffer->usage = saved->len;
     file = qemu_file_new_input(QIO_CHANNEL(buffer));
@@ -1281,6 +1287,15 @@ static void migrate(Fixture *f)
                                        &error_abort), ==, 0);
     qemu_fclose(file);
     object_unref(OBJECT(buffer));
+}
+
+/* Save the device's state, reset it and load the state back. */
+static void migrate(Fixture *f)
+{
+    g_autoptr(GByteArray) saved = migrate_save(f);
+
+    device_cold_reset(f->dev);
+    migrate_load(f, saved);
 }
 
 /* The operator's escape (Ctrl-T) leaves the console in a mode a stream keeps. */
@@ -1353,6 +1368,7 @@ static void test_pending_reply_migration(Fixture *f, gconstpointer data)
 /* A brick of up to four links: each is a Fixture view of one device. */
 typedef struct BrickConfig {
     uint32_t links;
+    uint32_t routers;
     uint32_t type;
     uint32_t cpus[4];
     bool dimms[4];
@@ -1364,6 +1380,7 @@ typedef struct BrickConfig {
 
 typedef struct Brick {
     Fixture link[4];
+    Fixture router[2];
     BrickConfig config;
 } Brick;
 
@@ -1379,6 +1396,11 @@ static const BrickConfig stand_in = {
 static const BrickConfig crbrick = {
     .links = 4, .type = 0x40, .cpus = { 2, 1, 1, 0 },
     .dimms = { true, true, false, true }, .console = true,
+};
+/* A CR-brick: four nodes and the two routers' channels. */
+static const BrickConfig crbrick_routers = {
+    .links = 4, .routers = 2, .type = 0x40, .cpus = { 1, 1, 1, 1 },
+    .dimms = { true, true, true, true },
 };
 /* A C-brick with an IX-brick attached: type 4 answers '=', not '5'. */
 static const BrickConfig io_brick = {
@@ -1403,6 +1425,7 @@ static const BrickConfig slot_letters[] = {
     { .links = 1, .type = '^', .cpus = { 1, 0 }, .dimms = { true, true } },
     { .links = 1, .type = 'b', .cpus = { 1, 0 }, .dimms = { true, true } },
     { .links = 1, .type = 'o', .cpus = { 1, 0 }, .dimms = { true, true } },
+    { .links = 1, .type = 'D', .cpus = { 0, 0 }, .dimms = { false } },
 };
 
 /* A brick letter and the DIMM record its L1 serves. */
@@ -1433,6 +1456,7 @@ static void setup_brick(Brick *b, gconstpointer data)
 
     b->config = *c;
     qdev_prop_set_uint32(dev, "links", c->links);
+    qdev_prop_set_uint32(dev, "router-links", c->routers);
     qdev_prop_set_uint32(dev, "brick-type", c->type);
     qdev_prop_set_uint32(dev, "io-brick-type", c->io_type);
     if (!c->defaults) {
@@ -1468,6 +1492,17 @@ static void setup_brick(Brick *b, gconstpointer data)
         qemu_chr_fe_set_handlers(&f->uart, can_read, receive, NULL, NULL,
                                  f, NULL, true);
     }
+    for (unsigned i = 0; i < c->routers; i++) {
+        Fixture *f = &b->router[i];
+
+        f->rx = g_byte_array_new();
+        f->room = 4096;
+        f->dev = dev;
+        qemu_chr_fe_init(&f->uart, sgi_l1_sn2_router_link(SGI_L1_SN2(dev), i),
+                         &error_abort);
+        qemu_chr_fe_set_handlers(&f->uart, can_read, receive, NULL, NULL,
+                                 f, NULL, true);
+    }
     start_log(&b->link[0]);
 }
 
@@ -1483,9 +1518,16 @@ static void teardown_brick(Brick *b, gconstpointer data)
         g_assert_cmpuint(b->link[i].rx->len, ==, 0);
         g_byte_array_free(b->link[i].rx, true);
     }
+    for (unsigned i = 0; i < b->config.routers; i++) {
+        g_assert_cmpuint(b->router[i].rx->len, ==, 0);
+        g_byte_array_free(b->router[i].rx, true);
+    }
     qdev_unrealize(dev);
     for (unsigned i = 0; i < b->config.links; i++) {
         qemu_chr_fe_deinit(&b->link[i].uart, false);
+    }
+    for (unsigned i = 0; i < b->config.routers; i++) {
+        qemu_chr_fe_deinit(&b->router[i].uart, false);
     }
     object_unparent(OBJECT(dev));
     object_unref(OBJECT(dev));
@@ -1881,6 +1923,50 @@ static void test_four_link_stream(Brick *b, gconstpointer data)
     g_assert_true(stream_has(&b->link[0], "sgi-l1-sn2/upper-links"));
 }
 
+/* The routers' channels migrate: a reply queued for router B survives. */
+static void test_router_links_migration(Brick *b, gconstpointer data)
+{
+    const uint32_t slab = 5;
+    Fixture *f = &b->router[1];
+
+    g_assert_true(stream_has(&b->link[0], "sgi-l1-sn2/router-links"));
+    set_room(f, 0);
+    send_request(f, 5, 0x000e, 0, NULL, 0);
+    migrate(&b->link[0]);
+    set_room(f, 4096);
+    qemu_chr_fe_accept_input(&f->uart);
+    expect_ints(f, 1, &slab);
+}
+
+/*
+ * A reset clears a router channel's length but not its bytes, so only a
+ * different reply sent in between shows whether the saved bytes come back.
+ */
+static void test_router_links_migrate_bytes(Brick *b, gconstpointer data)
+{
+    const uint32_t slab = 5;
+    Fixture *f = &b->router[1];
+    g_autoptr(GByteArray) saved = NULL;
+
+    set_room(f, 0);
+    send_request(f, 5, 0x000e, 0, NULL, 0);
+    saved = migrate_save(&b->link[0]);
+    device_cold_reset(b->link[0].dev);
+    send_request(f, 5, 0x0010, 0, NULL, 0);
+    set_room(f, 4096);
+    qemu_chr_fe_accept_input(&f->uart);
+    g_byte_array_set_size(f->rx, 0);
+    migrate_load(&b->link[0], saved);
+    qemu_chr_fe_accept_input(&f->uart);
+    expect_ints(f, 1, &slab);
+}
+
+/* A brick without routers sends no router subsection. */
+static void test_no_router_stream(Brick *b, gconstpointer data)
+{
+    g_assert_false(stream_has(&b->link[0], "sgi-l1-sn2/router-links"));
+}
+
 /* A router's mailbox sends 8-byte words padded with 0x7e and reads the same. */
 static void send_words(Fixture *f, const uint8_t *payload, unsigned len)
 {
@@ -2211,12 +2297,17 @@ int main(int argc, char **argv)
     BRICK("four-link-console", crbrick, test_four_link_console);
     BRICK("four-link-migration", crbrick, test_four_link_migration);
     BRICK("four-link-stream", crbrick, test_four_link_stream);
+    BRICK("router-links-migration", crbrick_routers,
+          test_router_links_migration);
+    BRICK("router-links-migrate-bytes", crbrick_routers,
+          test_router_links_migrate_bytes);
+    BRICK("no-router-stream", crbrick, test_no_router_stream);
     BRICK("three-links", three_links, test_three_links);
     BRICK("default-links", default_links, test_default_links);
     BRICK("io-brick-type", io_brick, test_io_brick_type);
     BRICK("io-brick-type-default", crbrick, test_io_brick_type_default);
     BRICK("controller-type-logged", crbrick, test_controller_type_logged);
-    static const char *const letter_names[] = { "l", "caret", "b", "o" };
+    static const char *const letter_names[] = { "l", "caret", "b", "o", "D" };
 
     for (unsigned i = 0; i < ARRAY_SIZE(slot_letters); i++) {
         g_autofree char *name = g_strdup_printf("/sgi-sn2-l1/brick/"

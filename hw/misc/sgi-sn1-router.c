@@ -6,6 +6,7 @@
 #include "hw/misc/sgi-l1.h"
 #include "hw/mips/sgi/net-cable.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -26,15 +27,11 @@
 #define DEBUG_ADDRESS_MASK ((UINT64_C(1) << 10) - 1)
 #define DEBUG_ADDRESS_FIXED (UINT64_C(0xffff) << 10)
 /*
- * A route table entry holds one 4-bit field per link, which is all the
- * stock firmware writes. Approximation: that the entry stores nothing above
- * bit 3 is inferred from that, and the silicon's width is unknown. The
- * synthetic diagnostics keep whole words, as their experiments need. The
- * machine builder gives every router of the Origin 300 expansion, Origin
- * 3400 and Origin 3900 topologies that profile, so this mask applies to a
- * router made with -device only.
+ * Three 4-bit slots in a local entry, one in a global; the SN2 mode and the
+ * Origin 300 module router keep whole words (see full_tables()).
  */
-#define TABLE_FIELD_MASK UINT64_C(0xf)
+#define LOCAL_TABLE_MASK UINT64_C(0xfff)
+#define META_TABLE_MASK UINT64_C(0xf)
 #define TABLE_TURN_MASK 7
 #define ROLE_FIELD (UINT64_C(3) << 20)
 #define LOCAL_ENTRIES 128
@@ -60,6 +57,8 @@ struct SGISN1RouterState {
     /* The role nibble an L1 would drive onto the router's role pins. */
     uint8_t role;
     uint8_t synthetic_diagnostics;
+    /* Keep only the table slots even in the diagnostic profile. */
+    bool table_masks;
     /* Not migrated: only keeps the refused-destination log to one line. */
     bool meta_destination_logged;
     uint64_t diagnostic[3];
@@ -103,7 +102,7 @@ void sgi_sn1_router_set_changed(SGISN1RouterState *s,
 /* The SN2 entry width is unknown: keep all 64 bits, as the diagnostics do. */
 static bool full_tables(const SGISN1RouterState *s)
 {
-    return s->synthetic_diagnostics || s->sn2.enabled;
+    return (s->synthetic_diagnostics && !s->table_masks) || s->sn2.enabled;
 }
 
 static bool router_offline(const SGISN1RouterState *s)
@@ -140,6 +139,9 @@ static uint64_t router_status(SGISN1RouterState *s, unsigned ingress)
 
     if (s->synthetic_diagnostics) {
         value |= (UINT64_C(0x24) << 1) | 1;
+    } else if (s->sn2.enabled) {
+        /* Bit 0 is forced to 1 in the PROM's register table. */
+        value |= 1;
     }
 
     for (unsigned p = 1; p <= SGI_SN1_ROUTER_PORTS; p++) {
@@ -347,11 +349,11 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
             if (address >= bank[p] + 0x100 &&
                 address < bank[p] + 0x180) {
                 table = &s->meta[p][(address - bank[p] - 0x100) / 8];
-                mask = full_tables(s) ? UINT64_MAX : TABLE_FIELD_MASK;
+                mask = full_tables(s) ? UINT64_MAX : META_TABLE_MASK;
             } else if (address >= bank[p] + 0x200 &&
                        address < bank[p] + 0x600) {
                 table = &s->local[p][(address - bank[p] - 0x200) / 8];
-                mask = full_tables(s) ? UINT64_MAX : TABLE_FIELD_MASK;
+                mask = full_tables(s) ? UINT64_MAX : LOCAL_TABLE_MASK;
                 destination = (address - bank[p] - 0x200) / 8;
             }
         }
@@ -635,13 +637,13 @@ static int router_post_load(void *opaque, int version_id)
     for (unsigned p = 0; p < SGI_SN1_ROUTER_PORTS; p++) {
         for (unsigned i = 0; !full_tables(s) && i < LOCAL_ENTRIES;
              i++) {
-            if (s->local[p][i] & ~TABLE_FIELD_MASK) {
+            if (s->local[p][i] & ~LOCAL_TABLE_MASK) {
                 return -EINVAL;
             }
         }
         for (unsigned i = 0; !full_tables(s) && i < META_ENTRIES;
              i++) {
-            if (s->meta[p][i] & ~TABLE_FIELD_MASK) {
+            if (s->meta[p][i] & ~META_TABLE_MASK) {
                 return -EINVAL;
             }
         }
@@ -678,6 +680,61 @@ static const VMStateDescription vmstate_router_lines = {
     .fields = (const VMStateField[]) {
         VMSTATE_BOOL(unpowered, SGISN1RouterState),
         VMSTATE_BOOL(reset_held, SGISN1RouterState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+typedef struct RouterTableMasksTmp {
+    SGISN1RouterState *parent;
+    bool table_masks;
+} RouterTableMasksTmp;
+
+static bool router_table_masks_needed(void *opaque)
+{
+    return ((SGISN1RouterState *)opaque)->synthetic_diagnostics;
+}
+
+static int router_table_masks_pre_save(void *opaque)
+{
+    RouterTableMasksTmp *tmp = opaque;
+
+    tmp->table_masks = tmp->parent->table_masks;
+    return 0;
+}
+
+/* The wire value only checks the profile; the property stays as realized. */
+static bool router_table_masks_post_load(void *opaque, int version_id,
+                                         Error **errp)
+{
+    RouterTableMasksTmp *tmp = opaque;
+
+    if (tmp->table_masks != tmp->parent->table_masks) {
+        error_setg(errp, "table-masks differs: stream %d, device %d",
+                   tmp->table_masks, tmp->parent->table_masks);
+        return false;
+    }
+    return true;
+}
+
+static const VMStateDescription vmstate_router_table_masks_tmp = {
+    .name = TYPE_SGI_SN1_ROUTER "/table-masks/tmp",
+    .pre_save = router_table_masks_pre_save,
+    .post_load_errp = router_table_masks_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(table_masks, RouterTableMasksTmp),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+/* Only the diagnostic profile reads the property, so only it sends this. */
+static const VMStateDescription vmstate_router_table_masks = {
+    .name = TYPE_SGI_SN1_ROUTER "/table-masks",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = router_table_masks_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_WITH_TMP(SGISN1RouterState, RouterTableMasksTmp,
+                         vmstate_router_table_masks_tmp),
         VMSTATE_END_OF_LIST()
     },
 };
@@ -741,6 +798,7 @@ static const VMStateDescription vmstate_router = {
     .subsections = (const VMStateDescription * const []) {
         &vmstate_router_lines,
         &vmstate_router_sn2,
+        &vmstate_router_table_masks,
         NULL
     },
 };
@@ -810,7 +868,11 @@ void sgi_sn1_router_enable_sn2_mode(SGISN1RouterState *s)
 {
     g_assert(!DEVICE(s)->realized);
     if (!s->sn2.enabled) {
-        sgi_sn1_router_sn2_enable(&s->sn2, OBJECT(s));
+        static const Property chardev_prop =
+            DEFINE_PROP_CHR("chardev", SGISN1RouterState, sn2.chr);
+
+        sgi_sn1_router_sn2_enable(&s->sn2);
+        qdev_property_add_static(DEVICE(s), &chardev_prop);
     }
 }
 
@@ -861,6 +923,7 @@ static const Property router_properties[] = {
     DEFINE_PROP_UINT8("chip-revision", SGISN1RouterState, revision, 1),
     DEFINE_PROP_UINT8("role", SGISN1RouterState, role, 0xf),
     DEFINE_PROP_UINT8("disabled-ports", SGISN1RouterState, disabled_ports, 0),
+    DEFINE_PROP_BOOL("table-masks", SGISN1RouterState, table_masks, false),
 };
 
 static void router_class_init(ObjectClass *oc, const void *data)
