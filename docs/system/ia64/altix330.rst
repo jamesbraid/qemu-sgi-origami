@@ -11,11 +11,15 @@ the PIC that carries the board's base I/O. It builds the node, the L1 and the
 PIC from the same models as :ref:`altix350`, and puts the SAS controller
 (:doc:`/system/mips/sgi/hardware/mptsas1064`) on PIC head 0 and the DVD-ROM's
 SiI680 IDE controller (:doc:`/system/mips/sgi/hardware/sii680`) on head 1. The
-board's Ethernet and USB controllers are not modelled, so no network is
-present. A ``-drive if=ide,media=cdrom`` is the PROM's DVD; a SLES 9
-installer kernel read it by PIO (in one model run, :ref:`altix330-linux`). The
-catalogue lists the SAS controller as a disk adapter and the SiI680's primary
-channel as an ``ide`` adapter
+board's Ethernet pair is a dual-function BCM57xx whose part is *unknown* (the
+BCM5704C is the best fit, *inferred*; see the table near the end), fitted only
+when a ``-nic`` names a ``bcm570x``; the USB
+controllers are not modelled. The catalogue offers one default network, the
+first port, so a launcher supplies that ``-nic``; a second port needs a second
+``-nic user,model=bcm570x`` of your own. A ``-drive if=ide,media=cdrom`` is
+the PROM's DVD; a SLES 9 installer kernel read it by PIO (in one model run,
+:ref:`altix330-linux`). The catalogue lists the SAS controller as a disk
+adapter and the SiI680's primary channel as an ``ide`` adapter
 (:ref:`altix330-disks`) and lists ``linux`` as its guest: an installed RHEL 5.11
 disk boots through the launcher (:ref:`altix330-linux`).
 
@@ -33,6 +37,9 @@ table is from the sysco repository's ``software/firmware/l1/sn2-brick-packages.m
 (commit ``3a634e2``). The firmware is the one the Altix 350 runs, described
 on :ref:`altix350`.
 
+A chips page cited without a commit of its own is as of ``0915cc84``, except
+``software/firmware/snprom/efi-qlogic.md``, which is as of ``a5d52987``.
+
 The module
 ----------
 
@@ -44,8 +51,9 @@ The module
    * - One node on an IP67 board, its chip labelled "SHub 1.2 ASIC"
      - The label is *established* (the guide's Figure 3-4, p. 76).
    * - The node runs the SHub 1 firmware image
-     - *established*: SGI's package statement for ``shub1snprom.bin`` lists
-       the 330. No boot of a 330 on that image has been observed.
+     - *software expectation*: SGI's package statement for the SHub 1 firmware
+       image lists the 330, which is vendor intent. No boot of a 330 on that
+       image has been observed.
    * - One or two processors, up to 16 GB on four or eight DIMMs
      - *established* (guide p. 70, p. 78). The model takes ``-smp 1`` or
        ``-smp 2`` and exactly 2 GiB, an *approximation*: the guide names no
@@ -132,7 +140,14 @@ What the board carries behind the PIC is known only in part:
      - Two functions of one device at ``0000:02:01.0`` and ``.1`` are
        *inferred* from interrupt lines; no driver line names the part. Its
        part and ids are *unknown*.
-     - Absent.
+     - With a ``-nic ...,model=bcm570x`` (a second ``-nic`` gives the second
+       port), the dual-function ``bcm570x`` of
+       :ref:`sgi-bcm570x-5704` at device 1 of head 1: INTA to PIC input 0 and
+       INTB to input 4 by the PROM's rule (*inferred*), on a conventional PCI
+       bus (*inferred*). The device and its ids are an *approximation*. Each
+       function's station address loads from the part's NVRAM at power-up
+       (*software expectation*, see the device page).
+       Without a ``-nic`` the slot is empty.
    * - NEC USB host, behind a bridge on B1
      - Three functions at ``0000:d0:02.0``, ``.1`` and ``.2`` are *inferred*
        from interrupt lines. Its part and ids are *unknown*.
@@ -192,12 +207,12 @@ booted to a login prompt three times through ``run linux``
        adapter with the one target the model takes: the machine claims only
        an ``if=ide`` CD-ROM at index 0, so the secondary channel, unit 1 and
        any hard disk are left out. A DVD there carried the RHEL 5.11
-       install (in one model run at ``b952e780581``, hand-typed launch). No
+       install (in one model run, hand-typed launch). No
        boot target: the PROM boots the SAS disk.
    * - Bus type ``sas``
      - The catalogue types the bus ``sas``: a launcher gives each disk on it a
-       non-zero ``wwn``, its SAS address. This is seen in one model run at
-       ``b952e780581``, by a hand-typed launch: the RHEL 5.11 installer
+       non-zero ``wwn``, its SAS address. This is seen in one model run, by a
+       hand-typed launch: the RHEL 5.11 installer
        listed no drive with the address 0 and listed ``sda`` with
        ``wwn=0x5000c50012345678``. A driver dropping a phy whose attached
        address is 0 is a *software expectation* (mainline ``mptsas``); a
@@ -206,10 +221,11 @@ booted to a login prompt three times through ``run linux``
        (in a model run, :ref:`altix330-linux`).
    * - Disk vendor ``ATA``
      - *observed*: the 2005 console prints an ``ATA`` vendor for the disk,
-       a SATA drive behind the controller. The model's disk answers INQUIRY
-       with QEMU's default vendor unless the user binds it with
-       ``--disk FILE,vendor=ATA``. No default is listed: the console gives
-       neither the product string nor the revision (*unknown*).
+       a SATA drive behind the controller, and the product ``HDT722525DLA380``
+       and revision ``A80A`` (*observed*, one console). The model's disk
+       answers INQUIRY with QEMU's default vendor and product unless the user
+       binds the vendor with ``--disk FILE,vendor=ATA``; QEMU's ``scsi-hd``
+       also has ``product`` and ``ver`` properties. No default is listed.
    * - Linux on the model
      - in a model run: a login in 3 of 3 runs of an installed RHEL 5.11 disk
        through the launcher, and in 6 of 6 earlier runs with a hand-rebuilt
@@ -237,7 +253,7 @@ modelled.
 Running the PROM
 ----------------
 
-The stock ``shub1snprom.bin`` (SAL 5.04, SHA256
+The stock SHub 1 PROM image (SAL 5.04, SHA256
 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``) runs
 from reset to the EFI shell prompt with ``-smp 1`` and 2 GiB (in a model run: one
 run, which took 28 s of wall time to reach ``Shell>`` on a loaded host). The
@@ -250,8 +266,8 @@ by a launcher from the catalogue, reached ``Shell>`` the same way
 in 74 s on a host at load 167 (in a model run).
 
 With a SAS disk on the controller the stock PROM publishes it (in a model run,
-one session on a build of ``f7e5a21e35e9`` plus a draft of the catalogue
-change that lists the SAS controller as the disk adapter): ``map -r`` lists
+one session with a draft of the catalogue that lists the SAS controller as
+the disk adapter): ``map -r`` lists
 ``fs0:``, ``fs0:`` and ``ls`` work, and ELILO's default entry loads the
 ``sn2`` kernel and initrd. The stock initrd then stops with "No root device
 found", as it loads no driver for the controller, so that session reached no
@@ -263,20 +279,19 @@ Linux
 -----
 
 An installed RHEL 5.11 disk (kernel 2.6.18-398.el5) booted to ``login:`` in 3
-of 3 runs through ``run linux`` on QEMU ``9c82a31dd65``, with the stock PROM,
-one processor and 2 GiB (in a model run; run ids ``linux-20261205T082607-c15c19``,
-``linux-20261205T084642-75a7e3`` and ``linux-20261205T090212-731ef0``). The
-launcher typed ``fs0:``, ``cd EFI\redhat`` and ``elilo.efi linux
-console=ttyS0,38400n8 console=ttySG0,38400n8``. The first two runs used one disk
+of 3 runs through ``run linux``, with the stock PROM, one processor and 2 GiB
+(in a model run). The launcher typed ``fs0:``, ``cd EFI\redhat`` and
+``elilo.efi linux console=ttyS0,38400n8 console=ttySG0,38400n8``. The first two runs used one disk
 path and the launcher's default ``wwn`` ``0x3cb779aed2d9c553`` although their
 emu-ids differed, and ``mptsas`` attached that SAS address as ``sda`` (21475
 MB). The third passed ``wwn=0x5000c50012345678`` and also reached the login. The
 runs took about 11 to 12 minutes at a host load of 200 to 400. They do not
 cover a copy of the disk under another path (it gets another address), a
 second disk, target 1 or the install through the launcher, and the console
-showed ``timer tick before it's due`` lines of unknown cause (83, 1 and 8 in
-the three runs). The disk was installed once by a hand-typed launch (725
-packages, 3 h 15 min, seen at ``b952e780581``).
+showed ``timer tick before it's due`` lines (83, 1 and 8 in the three runs; none was
+traced, so their cause is unknown; the Altix 350 page's Guest time section
+explains part of one 350 boot's lines). The disk was installed once by a hand-typed launch (725
+packages, 3 h 15 min).
 
 Linux login in 6 of 6 earlier model runs on the 330 with a hand-rebuilt boot image,
 not installed from media (the first with an in-guest initrd rebuild, five with
@@ -333,16 +348,9 @@ those five was 312, 354, 295, 254 and 255 s, a mean of 294 s. The first run's
 login came about five minutes after ELILO started. The host's load average was
 67 to 135, so the times are loose.
 
-The last five runs used QEMU ``63d5a2571bd9``, which is ``f7e5a21e35e9`` plus
-the draft of the catalogue change, and the stock PROM above. The first run used
-a binary built from ``699996d6641``: the same source plus the same draft under
-another commit id. The sources under ``hw/ia64``, ``hw/scsi``, ``include``,
-``target``, ``accel`` and ``system`` equal ``f7e5a21e35e9``'s. The draft also
-listed ``linux`` as a guest, which the launcher's disk path does not read.
-
-What the runs do not cover: one source tree (two binaries), one disk family and
-one processor (``maxcpus=1``: ``-smp 2`` was not tried). The model has no NIC,
-so nothing probed one and no ping ran. Nothing was done past the login prompt
+What the runs do not cover: one source tree, one disk family and
+one processor (``maxcpus=1``: ``-smp 2`` was not tried). The runs had no
+``-nic``, so nothing probed one and no ping ran. Nothing was done past the login prompt
 beyond those commands, and no deliberate write test: the guest mounted the root
 partition read-write, so boot and login did write to the disk. The runs show
 what the model does. They do not show that a real 330 boots this disk.
@@ -394,9 +402,12 @@ one is held.
 Model limits
 ------------
 
-- No Ethernet or USB controller and no bridges: see the table above. The IDE
-  controller is stages 1 and 2a only and takes one ATAPI CD (``-drive
-  if=ide,media=cdrom,index=0``), refusing any other ``if=ide`` drive. The
+- No USB controller and no bridges: see the table above. The Ethernet pair
+  is present only with a ``-nic``; the launcher adds one for the first port
+  only. The IDE
+  controller is stages 1, 2a and 2b (2c, the configuration registers, is not
+  built) and takes one ATAPI CD (``-drive if=ide,media=cdrom,index=0``),
+  refusing any other ``if=ide`` drive. The
   SAS controller takes ``-drive if=scsi`` disks, and the catalogue lists
   its bus (:ref:`altix330-disks`).
 - No L2, and the L1's answers are the 350's (*approximation*).
@@ -404,8 +415,8 @@ Model limits
 - Only one processor has run. ``-smp 2`` builds, and no firmware has been
   tried on it.
 - ``emu-id`` and ``mac`` are accepted and range-checked, as on the Altix 350,
-  so a launch can give them. Nothing reads them: the machine has no NIC, and
-  the L1 takes no serial from them, so the PROM's warning that it cannot
+  so a launch can give them. The first Ethernet port takes ``mac``, and the L1
+  takes no serial from them, so the PROM's warning that it cannot
   retrieve the system serial number stays (*approximation*; a real 330's
   identity record would settle it). ``serial`` and ``hostid`` are not taken.
 
@@ -449,3 +460,212 @@ with no PROM outside qtest are refused.
 head 1's INTx wiring.
 ``tests/functional/ia64/test_altix330_prom.py`` runs the stock PROM when
 ``ALTIX330_PROM`` names it.
+
+.. _altix330-open-rows:
+
+Open rows
+---------
+
+Each row is a statement this page rates *approximation* or *unknown*, with
+where its evidence stands: "cited" names a source (chips paths are from the
+root of the chips repository, at ``0915cc84``), "reached" says a recorded boot
+takes the path, and a row with no source says what would settle it.
+Manufacturer-only fields no supported guest reads stay deferred until one
+does.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 12 60
+
+   * - Row
+     - Rating
+     - Disposition
+   * - 2 GiB memory, ``-smp`` 1 or 2
+     - *approximation*
+     - Cited for the range only: the guide gives 16 GB on 4 or 8 DIMMs (chips
+       ``platforms/sn2/altix-330.md``). The default size is the
+       model's; every boot uses it. A memory line from a 330 console
+       would settle it; none is held.
+   * - Madison at 1600 MHz
+     - *approximation*
+     - The 330 guide names no clock. The 350 guide revision -002 lists 1.5
+       and 1.6 GHz parts (chips ``platforms/sn2/altix-350.md``), so
+       1.6 GHz is a clock this family shipped, not one shown for the
+       330. Every boot uses it.
+   * - SHub revision field reads 3
+     - *inferred*
+     - The SAL 5.04 runtime names revision 3 "SHub 1.2" and revision 2 "SHub
+       1.1" (*software expectation*: read from the firmware image),
+       and Figure 3-4 labels the 330's chip "SHub 1.2 ASIC" (chips
+       ``devices/shub/README.md``, revision paragraph). That the two
+       agree is the chips page's own inference. This is the 330 only:
+       no source gives the revision of a 350's chip, so the 350 and
+       SHub pages rate the same 3 *approximation*. The existing qtest
+       reads revision 3.
+   * - Revision a real SHub 1.2 reports
+     - *inferred*
+     - The same evidence gives 3, by the runtime's name table (*software
+       expectation*). Only the mapping, not a register capture, backs
+       it.
+   * - L1 link at rack 1, bay 1, partition 0
+     - *approximation*
+     - Cited: the PROM takes the rack from ten bits of the module word and
+       requires a bay below 256; a blank L1 answers 0 and the brick type
+       (chips ``software/firmware/snprom/l1-requests.md``, request 3,
+       inferred). The 330's node board is the IP67 (guide
+       007-4790-001, Figure 3-4, p. 76, established), and request 3's
+       type letter is M if the board record names IP67 (inferred, from
+       the sysco brick table). The 330's rack and bay values are
+       unknown; the 1 and 1 are the model's. A 330 L1 image or a
+       published 330 console capture would settle them (chips
+       ``software/firmware/snprom/l1-requests.md`` (section "Altix 330
+       L1: what the held documents settle", ``0915cc84``)).
+   * - Other L1 answers copied from the 350
+     - *approximation*
+     - Every boot reaches the answers. Whether the 330's L1 answers each
+       request as the 350's ARM 1.62.1 does is unknown, and the 350's
+       answers are not evidence for the 330 (chips
+       ``software/firmware/snprom/l1-requests.md`` (section "Altix 330
+       L1: what the held documents settle", ``0915cc84``)). A 330 L1
+       image or a published 330 console capture would settle it.
+   * - SiI680 at device 4 on bus ``d1``
+     - *approximation*
+     - Cited: the 2005 console puts it at ``0000:d1:04.0``, rev 2, driving
+       the DVD-ROM (chips
+       ``platforms/sn2/altix-330-onboard-devices.md``, observed). Only
+       its PIC slot is the model's.
+   * - Empty PIC slots read all ones
+     - *approximation*
+     - Cited: the PROM's protected read survives either an all-ones reply or
+       a contained machine check (chips ``devices/pic/README.md``,
+       ``0915cc84``, a software expectation); what a 330's PIC returns is unknown. Same row as
+       the 350's.
+   * - LSI controller values differ from the real part
+     - *approximation*
+     - Cited: the part and its ids are a software expectation from the console and the
+       Linux drivers (chips ``devices/lsisas1064/README.md``, no data
+       sheet held). The values that differ are listed on the device
+       page; a ``/proc/mpt`` capture would settle them.
+   * - Broadcom GigE part and ids
+     - *unknown*
+     - Cited: BCM5704C (``14e4:1648``) leads, inferred and weak (chips
+       ``platforms/sn2/altix-330-onboard-devices.md`` and
+       ``devices/bcm5704/README.md``). Modelled as that part with the
+       ids above, an *approximation* until a 330's ``lspci`` is held.
+   * - NEC USB part and ids
+     - *unknown*
+     - Cited: µPD720101, ``1033:0035`` and ``1033:00e0``, inferred from three
+       functions (chips ``devices/upd720101/README.md``). Not modelled
+       (the table above lists it as absent).
+   * - SiI680 at device 4 of head 1, stages 1, 2a and 2b
+     - *approximation*
+     - Cited: chips ``devices/sii680/README.md``; stage 2b is built and
+       tested (``sgi-altix330-sii680-test``). Only stage 2c is
+       missing, a *software expectation* from ``pata_sil680``.
+   * - PCI-to-PCI bridge parts
+     - *unknown*
+     - Cited: bridge parts, device numbers and interrupt rotation are unknown
+       (chips ``platforms/sn2/altix-330-onboard-devices.md``, what is
+       still unknown). Not modelled, and no boot reads one: the model
+       puts the devices on the heads directly.
+   * - PIC device numbers and wiring beyond the SAS controller
+     - *unknown*
+     - Cited: the console fixes the device numbers (LSI 1, Broadcom 1 on bus
+       02, NEC 2 on ``d0``, SiI680 4 on ``d1``) as readings of the
+       capture. The slot behind each bridge is the open part.
+   * - SiI680 device 4 as its PIC slot
+     - *approximation*
+     - Cited as the row above: the number is the device on bus ``d1``, behind
+       a bridge whose own device number the console does not give.
+   * - SiI680 INTA on PIC input 3
+     - *approximation*
+     - The hardware input is *unknown*; input 3 is the model's choice. Chips
+       puts a device behind a bridge on pin ``d_bridge - 1`` (pin 1
+       for a bridge at device 2, pin 2 for device 3), not on its own
+       device number. Figure 3-4 draws two 33 MHz PCI bridges, the NEC
+       behind one and the SiI680 behind the other, with no device
+       numbers (*established*; chips
+       ``platforms/sn2/altix-330-onboard-devices.md``, section "The
+       two bridges on head 1: held-document check", ``0915cc84``).
+       Input 3 would need a bridge at device 4, which no source shows.
+       A 330 boot log with bridge lines or a klconfig dump would
+       settle it.
+   * - Phys wired out; which holds the system disk
+     - *unknown*
+     - Cited: four phys, one disk (chips ``devices/lsisas1064/README.md``);
+       the wiring needs ``/proc/mpt`` or ``lsscsi -t`` output, none
+       held. The guest sees the one disk the user binds, so a
+       different wiring changes nothing it can observe.
+   * - Boot target 1
+     - *approximation*
+     - A model choice that every boot uses; the PROM boots whatever the EFI
+       shell names. No 330 capture shows the target. Test that would
+       settle it: a 330's ``lsscsi``.
+   * - Real 330 disk SAS address
+     - *unknown*
+     - No source held. The model derives one and the guest takes any non-zero
+       address (*software expectation*, mainline ``mptsas``), so a
+       different value changes nothing it can observe.
+   * - Disk product string and revision
+     - *observed*
+     - The 2005 console prints the disk as ``ATA HDT722525DLA380 A80A``:
+       vendor, product and revision (chips
+       ``devices/lsisas1064/README.md``, the console lines of the
+       first bringup, ``0915cc84``). One console; another 330 may
+       carry another disk. The model's disk answers with QEMU's
+       default product unless the user binds its ``vendor``,
+       ``product`` and ``ver`` properties, so the model's own value is
+       an approximation; no default is listed.
+   * - No PCI-X capability on the controller
+     - *approximation*
+     - Cited: the PROM's diagnostic reads a PCI-X status dword at config
+       ``0x6c`` and passes on bit 17 (chips
+       ``software/firmware/snprom/efi-lsisas.md``, section 1,
+       a software expectation); the capability at ``0x68`` is inferred. Only the
+       PROM's ``drvdiag`` reaches it, not a boot to Linux, and a
+       manufacturer-only diagnostic field stays deferred until a
+       supported guest reads it. A qtest reading ``0x6c`` would settle
+       it.
+   * - Cause of the installer's disc-search failure
+     - *unknown*
+     - Not reached by a supported guest: the SLES 9 installer is not the
+       claimed guest (RHEL 5.11 is), and the run predates stage 2b of
+       the SiI680. Not rerun. A rerun of the installer boot on the
+       current model would settle it.
+   * - I/O brick line and class from SHub link bit 13
+     - *approximation*
+     - Cited: the PROM reads bit 13 of the II link register as an I/O brick
+       attached (chips ``devices/shub_ii/README.md``, a software expectation).
+       That the real 330 sets it for its onboard PIC is the inference.
+   * - What a real 330's console prints at those points
+     - *unknown*
+     - No source: the only 330 capture is a Linux log, not a PROM console
+       (chips ``platforms/sn2/altix-330.md``). The model's PROM
+       console is what every boot prints.
+   * - Whether a real 330's PROM console differs
+     - *unknown*
+     - As the row above. Not settled by evidence held.
+   * - L1 answers copied from the 350; no L2
+     - *approximation*
+     - Cited: the guide says the 330's L1 runs in emulated L2 mode (p. 47,
+       established). What the emulated L2 returns to the PROM probe at
+       ``0x1ffff003`` is unknown, and the 350's answers are not
+       evidence for the 330 (chips
+       ``software/firmware/snprom/l1-requests.md`` (section "Altix 330
+       L1: what the held documents settle", ``0915cc84``)). A 330 L1
+       image or console capture would settle it.
+   * - Serial-number warning stays
+     - *approximation*
+     - Cited: the PROM accepts status 0 and one 8-character string, and an L1
+       with an empty serial answers -104, which is what the model answers
+       (chips ``software/firmware/snprom/l1-system-serial.md`` at
+       ``2f9dc46508b2``, a software expectation; *established* there).
+       The warning is what a blank L1 produces. The L1 firmware's letter for
+       type ``M``, the 330's IP67 board, is ``T`` and a real 330's digits are
+       unread (the same page, section 4, *established* there). Filling in a
+       serial would invent the digits.
+   * - Reset order on a real 330
+     - *unknown*
+     - No source. The model's order (L1 then SHub, processor held once) is
+       checked by a qtest from trace events; hardware reset order has
+       no held evidence.

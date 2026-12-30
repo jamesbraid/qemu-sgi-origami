@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * SGI Altix 330: one SHub 1 module on the IP67 board, with its L1 and base
- * I/O PIC. Only the SAS controller and the DVD-ROM's IDE controller are
- * fitted: no other part is identified.
+ * I/O PIC. Only the SAS controller, the DVD-ROM's IDE controller and, when a
+ * "-nic" names it, the Ethernet pair are fitted: no other part is identified.
  */
 
 #include "qemu/osdep.h"
@@ -13,6 +13,8 @@
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/loader.h"
+#include "net/net.h"
+#include "net/util.h"
 #include "system/address-spaces.h"
 #include "system/qtest.h"
 #include "system/reset.h"
@@ -44,7 +46,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(Altix330State, ALTIX330_MACHINE)
 struct Altix330State {
     MachineState parent_obj;
     SGIXioLink pic_link;
-    /* mac= and emu-id=: checked, then unused, as the machine has no NIC. */
+    /* mac= and emu-id=: the first Ethernet port's address. */
     char *mac;
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
@@ -92,6 +94,34 @@ static void altix330_add_sas(Altix330State *s, SGIPICState *pic)
     scsi_bus_legacy_handle_cmdline(
         SCSI_BUS(QLIST_FIRST(&DEVICE(sas)->child_bus)));
     sgi_pic_wire_prom_intx(pic, 0, OBJECT(s), "pic");
+}
+
+/* One two-function BCM5704 at device 1 of head 1, fitted only for a -nic. */
+static void altix330_add_nic(Altix330State *s, SGIPICState *pic)
+{
+    g_autofree char *text = NULL;
+    MACAddr address;
+    PCIDevice *nic;
+    NICInfo *nd = qemu_find_nic_info("bcm570x", false, NULL);
+
+    if (!nd) {
+        return;
+    }
+    nic = pci_new(PCI_DEVFN(1, 0), "bcm570x");
+    qdev_prop_set_string(DEVICE(nic), "model", "bcm5704");
+    /* No pci-x: the 66 MHz bus is conventional PCI (inferred). */
+    qdev_prop_set_bit(DEVICE(nic), "pm-cap", true);
+    qdev_prop_set_bit(DEVICE(nic), "link-change-status", true);
+    text = sgi_board_mac(s->mac, &s->identity.id, 0, &error_fatal);
+    net_parse_macaddr(address.a, text);
+    if (!nd->mac_generated && memcmp(nd->macaddr.a, address.a, 6)) {
+        error_setg(&error_fatal, "altix330: -nic mac= conflicts with the "
+                   "machine's address %s; set the machine's mac= instead",
+                   text);
+    }
+    qemu_configure_nic_device(DEVICE(nic), false, NULL);
+    qdev_prop_set_macaddr(DEVICE(nic), "mac", address.a);
+    pci_realize_and_unref(nic, sgi_pic_pci_bus(pic, 1), &error_fatal);
 }
 
 /*
@@ -164,6 +194,9 @@ static void altix330_init(MachineState *machine)
         error_setg(&error_fatal,
                    "altix330: an Itanium 2 CPU model is required");
     }
+    /* The family only picks the rule's carry check; no serial is modelled. */
+    sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_TEXT, s->mac,
+                               &error_fatal);
 
     /* The SN2 L1 answers the PROM's requests; its link is the node's 16550. */
     l1 = qdev_new(TYPE_SGI_L1_SN2);
@@ -210,6 +243,7 @@ static void altix330_init(MachineState *machine)
     sgi_sn2_fabric_add_node(sgi_sn2_fabric_new(memory), node);
     pic = altix330_add_pic(s, node);
     altix330_add_sas(s, pic);
+    altix330_add_nic(s, pic);
     altix330_add_ide(s, pic);
 }
 
@@ -237,8 +271,8 @@ static void altix330_class_init(ObjectClass *oc, const void *data)
     mc->no_parallel = true;
     mc->no_serial = true;
     sgi_board_mac_class_add_property(oc, offsetof(Altix330State, mac),
-        "A NIC's station address; the machine has no NIC, so nothing reads "
-        "it");
+        "The first Ethernet port's station address; the second port's is the "
+        "next one");
     sgi_board_identity_class_add_properties(oc,
         offsetof(Altix330State, identity), NULL);
     sgi_storage_class_add_property(oc, offsetof(Altix330State, storage),

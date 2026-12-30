@@ -184,6 +184,74 @@ static void test_l1_identity(void)
     qtest_quit(qts);
 }
 
+/* The Ethernet pair is device 1 of head 1: function f at +0x100 * f. */
+#define NIC_CFG(fn) (PIC_CFG(1, 1) + (fn) * 0x100)
+#define NIC_NIC "-nic user,model=bcm570x "
+
+static void nic_ind_write(QTestState *qts, unsigned fn, uint32_t reg,
+                          uint32_t val)
+{
+    qtest_writel(qts, NIC_CFG(fn) + 0x78, reg);
+    qtest_writel(qts, NIC_CFG(fn) + 0x80, val);
+}
+
+static uint32_t nic_sram_read(QTestState *qts, unsigned fn, uint32_t off)
+{
+    qtest_writel(qts, NIC_CFG(fn) + 0x7c, off);
+    return qtest_readl(qts, NIC_CFG(fn) + 0x84);
+}
+
+/* Absent without a -nic; with one, two BCM5704 functions on INTA and INTB. */
+static void test_nic_placement_and_pins(void)
+{
+    QTestState *qts = altix330_start("");
+
+    g_assert_cmphex(qtest_readl(qts, NIC_CFG(0)), ==, 0xffffffff);
+    qtest_quit(qts);
+
+    qts = altix330_start(NIC_NIC);
+    for (unsigned fn = 0; fn < 2; fn++) {
+        g_assert_cmphex(qtest_readl(qts, NIC_CFG(fn)), ==, 0x164814e4);
+        g_assert_cmphex(qtest_readb(qts, NIC_CFG(fn) + 0x3d), ==, 1 + fn);
+        /* Conventional PCI: the bus-mode bit stays set. */
+        g_assert_cmphex(qtest_readl(qts, NIC_CFG(fn) + 0x70) & 4, ==, 4);
+    }
+    g_assert_cmphex(qtest_readl(qts, NIC_CFG(2)), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
+/* INTA reaches PIC input 0 and INTB input 4 of head 1. */
+static void test_nic_interrupt_inputs(void)
+{
+    QTestState *qts = altix330_start(NIC_NIC);
+    uint64_t status = PIC_HEAD(1) + 0x100;
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    g_assert_cmphex(qtest_readq(qts, status) & 0xff, ==, 0);
+    for (unsigned fn = 0; fn < 2; fn++) {
+        /* Unmask mailbox 0, then Set Interrupt. */
+        nic_ind_write(qts, fn, 0x0204, 0);
+        nic_ind_write(qts, fn, 0x6808, 4);
+        g_assert_cmphex(qtest_readq(qts, status) & 0xff, ==, fn ? 0x10 : 1);
+        nic_ind_write(qts, fn, 0x0204, 1);
+        qtest_writeq(qts, PIC_HEAD(1) + 0x110, 0xff);
+        g_assert_cmphex(qtest_readq(qts, status) & 0xff, ==, 0);
+    }
+    qtest_quit(qts);
+}
+
+/* mac= is port 0's address and port 1's is the next. */
+static void test_nic_station_addresses(void)
+{
+    QTestState *qts = qtest_init("-machine altix330,mac=08:00:69:e1:02:a0 "
+                                 NIC_NIC);
+
+    g_assert_cmphex(nic_sram_read(qts, 0, 0x0c14), ==, 0x484b0800);
+    g_assert_cmphex(nic_sram_read(qts, 0, 0x0c18), ==, 0x69e102a0);
+    g_assert_cmphex(nic_sram_read(qts, 1, 0x0c18), ==, 0x69e102a1);
+    qtest_quit(qts);
+}
+
 /* Only the SAS controller and the SiI680 are fitted: the rest read ones. */
 static void test_pic_buses_are_empty(void)
 {
@@ -1061,6 +1129,11 @@ static void test_refusals(void)
                            "format=raw,file=%s", bios, bios);
     expect_startup_error(args, "machine type does not support "
                          "if=ide,bus=0,unit=1");
+    g_free(args);
+    args = g_strdup_printf("-bios %s -machine altix330,mac=08:00:69:e1:02:a0 "
+                           "-nic user,model=bcm570x,mac=52:54:00:12:34:56",
+                           bios);
+    expect_startup_error(args, "-nic mac= conflicts");
     /* This runs outside qtest, where a bare machine is refused. */
     expect_startup_error("", "no boot PROM: pass -bios");
     g_unlink(flash);
@@ -1152,6 +1225,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix330/l1/identity", test_l1_identity);
     qtest_add_func("/sgi-altix330/pic/buses-are-empty",
                    test_pic_buses_are_empty);
+    qtest_add_func("/sgi-altix330/nic/placement-and-pins",
+                   test_nic_placement_and_pins);
+    qtest_add_func("/sgi-altix330/nic/interrupt-inputs",
+                   test_nic_interrupt_inputs);
+    qtest_add_func("/sgi-altix330/nic/station-addresses",
+                   test_nic_station_addresses);
     qtest_add_func("/sgi-altix330/sas/pci-config", test_sas_pci_config);
     qtest_add_func("/sgi-altix330/sas/memory-bar", test_sas_memory_bar);
     qtest_add_func("/sgi-altix330/sas/ready-at-power-up",
