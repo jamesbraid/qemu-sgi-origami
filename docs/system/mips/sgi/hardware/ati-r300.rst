@@ -227,8 +227,10 @@ Onyx4's card.
 
 ``vga-posted=on`` makes function 0 reset, and be reset, in colour text mode
 3: miscellaneous output ``0x67``, the sequencer, graphics controller and CRTC
-registers of the standard mode, the CRTC unlocked, so the CRTC answers at
-``0x3d4`` and ``0x3d5`` and a character cell written at ``0xb8000`` reads back.
+registers of the standard mode, the CRTC unlocked, the attribute controller's
+palette with video enabled, the DAC's 64 colours and an 8 by 16 font in plane 2
+(QEMU's own, not a board ROM's), and a blank screen, so the CRTC answers at ``0x3d4`` and ``0x3d5``
+and a character cell written at ``0xb8000`` reads back and shows.
 It stands in for the option ROM, which the model does not run, for firmware
 whose text console needs the card already in that mode (:ref:`prism-graphics`),
 a *software expectation*. Whether a real board is in text mode before its ROM
@@ -382,14 +384,27 @@ The card answers the legacy VGA ports ``0x3b0`` to ``0x3df`` in PCI I/O space
 and the aperture at ``0xa0000`` to ``0xbffff`` in PCI memory space, each only
 while the command register enables I/O or memory, *inferred* from how a PCI
 card's legacy decode behaves. The Bochs VBE ports of QEMU's VGA cards are not
-present: no R300 has them. The registers and the aperture are QEMU's VGA core with
-no console of its own: the sequencer, CRTC, graphics and attribute controllers
-and the DAC keep what the ROM writes and the aperture reads back through them.
-The aperture is video memory of its own, one megabyte, not a window onto the
-frame buffer of BAR 0: no source says how the chip's two window registers
-(``0x38`` and ``0x3c``) bank VGA memory into it, *unknown*. Text and VGA
-graphics modes are never shown: scan-out follows the CRTC registers of the chip
-alone.
+present: no R300 has them. The registers and the aperture are QEMU's VGA core:
+the sequencer, CRTC, graphics and attribute controllers and the DAC keep what
+the ROM writes and the aperture reads back through them. The aperture is video
+memory of its own, one megabyte, not a window onto the frame buffer of BAR 0:
+no source says how the chip's two window registers (``0x38`` and ``0x3c``) bank
+VGA memory into it, *unknown*.
+
+``CRTC_EXT_DISP_EN``, bit 24 of ``CRTC_GEN_CNTL``, picks what the first head
+shows. Linux's radeon mode set and IRIX's X module set it with their modes
+(:src:`linux db2ddb871435 drivers/gpu/drm/radeon/radeon_legacy_crtc.c`;
+:re:`voyager devices/crtc/README.md#pixel-formats-and-arithmetic
+@30c5794386be; software expectation; software`), and the Onyx4 option ROMs'
+text mode set turns the CRTC on (bit 25) with bit 24 clear
+(:re:`voyager software/ucode/option-roms.md#text-mode-3-what-the-mode-set-writes-to-the-display-controller
+@30c5794386be; software expectation; software`). So while bit 24 is clear the
+head shows the VGA core's text or graphics mode, whatever bit 25 says, a
+*software expectation*, and a core never set up shows black. The model resets
+the bit clear; the chip's reset value is *unknown*. The second head is
+unaffected. No AMD document held describes the R300's display block. The picture is QEMU's VGA core's, without
+the chip's cursor or gamma, an *approximation*, and it reaches QEMU's console
+(``screendump``, VNC, a local window) but not a ``display-shm`` viewer.
 
 A guest that loads the palette through the VGA DAC ports (the mask at ``0x3c6``,
 an index at ``0x3c8`` and three values, shifted right by 2, at ``0x3c9``) treats
