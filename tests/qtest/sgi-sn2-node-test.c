@@ -200,6 +200,28 @@ static void test_nasid_write_and_reset_replace_claims(void)
     qtest_quit(qts);
 }
 
+/*
+ * A reset zeroes every node's memory to its last byte, as the PROM's memory
+ * init zero-fills DRAM. The fixture gives each node a plain RAM region, not
+ * the alias into machine RAM that real machines use.
+ */
+static void test_reset_clears_memory(void)
+{
+    QTestState *qts = start("0:2:4");
+
+    for (unsigned k = 0; k < 3; k++) {
+        put(qts, RAM_WINDOW(k) + 0x40, 0xa1 + k);
+        put(qts, RAM_WINDOW(k) + NODE_RAM_SIZE - PATTERN_SIZE, 0xc3 + k);
+    }
+    qtest_system_reset(qts);
+    for (unsigned k = 0; k < 3; k++) {
+        g_assert_true(holds(qts, RAM_WINDOW(k) + 0x40, 0));
+        g_assert_true(holds(qts, RAM_WINDOW(k) + NODE_RAM_SIZE - PATTERN_SIZE,
+                            0));
+    }
+    qtest_quit(qts);
+}
+
 /* Node 0's own memory follows its NASID in node 0's view. */
 static void test_own_memory_follows_the_nasid(void)
 {
@@ -1023,6 +1045,8 @@ static void test_alat_loses_an_entry_to_a_store_through_another_view(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    qtest_add_func("/sgi-sn2-node/reset-clears-memory",
+                   test_reset_clears_memory);
     qtest_add_func("/sgi-sn2-node/claims/follow-nasids",
                    test_claims_follow_nasids);
     qtest_add_func("/sgi-sn2-node/claims/shared-nasid-disables-both",

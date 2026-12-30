@@ -186,6 +186,9 @@ slow_qtests = {
   # 33 s alone, 104 s at load average 300 with three tests running; three
   # times that, rounded up.
   'sgi-altix3000-test': 330,
+  # The two file-backed reset cases zero 2 GiB each: 24 to 44 s in a loaded run
+  # against the 60 s default.
+  'sgi-altix330-test': 180,
   # The 16-module layouts take 90 to 240 s each at load average 200: the
   # sum of the cases, rounded up.
   'sgi-altix350-multimodule-test': 900,

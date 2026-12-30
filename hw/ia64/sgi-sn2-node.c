@@ -19,6 +19,7 @@
 #include "hw/misc/sgi-l1-sn2.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
+#include "system/ramblock.h"
 #include "system/reset.h"
 
 /* The node's 16550 is device 4 on the SHub junk bus (offset 0x7fed40000). */
@@ -72,6 +73,7 @@ struct SGISN2NodeState {
     uint32_t nr_cpus;
     char *cpu_type;
     MemoryRegion *ram;
+    bool reset_seen;
     MemoryRegion *fabric;
     uint32_t rack;
     uint32_t bay;
@@ -602,6 +604,7 @@ static void sn2_node_realize(DeviceState *dev, Error **errp)
         s->nasid_notifier.notify = sn2_node_nasid_changed;
         sgi_sn2_node_add_nasid_notifier(s, &s->nasid_notifier);
         sn2_node_place_ram(s);
+        qemu_register_resettable(OBJECT(s));
     }
     /* The CPU's architectural reset path enters the shipped PAL. */
     for (unsigned i = 0; i < s->nr_cpus; i++) {
@@ -653,12 +656,53 @@ static const Property sn2_node_properties[] = {
                      TYPE_SGI_NET_CABLE, SGINetCableState *),
 };
 
+/*
+ * Only Linux zeroes pages on MADV_DONTNEED, and a file-backed block would get
+ * a hole punched in its file.
+ */
+static bool sn2_node_discard_zeroes(RAMBlock *block)
+{
+#ifdef CONFIG_LINUX
+    return qemu_ram_get_fd(block) < 0;
+#else
+    return false;
+#endif
+}
+
+/* The PROM's memory init zero-fills DRAM, which the model skips: clear it. */
+static void sn2_node_reset_hold(Object *obj, ResetType type)
+{
+    SGISN2NodeState *s = SGI_SN2_NODE(obj);
+    size_t size;
+    ram_addr_t offset;
+    RAMBlock *block;
+    void *host;
+    bool first = !s->reset_seen;
+
+    s->reset_seen = true;
+    if (!s->ram) {
+        return;
+    }
+    host = memory_region_get_ram_ptr(s->ram);
+    size = memory_region_size(s->ram);
+    block = qemu_ram_block_from_host(host, false, &offset);
+    if (sn2_node_discard_zeroes(block) &&
+        !ram_block_discard_range(block, offset, size)) {
+        return;
+    }
+    /* Not at power-on: memset would make all of the RAM resident. */
+    if (!first) {
+        memset(host, 0, size);
+    }
+}
+
 static void sn2_node_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
 
     dc->realize = sn2_node_realize;
     dc->user_creatable = false;
+    RESETTABLE_CLASS(oc)->phases.hold = sn2_node_reset_hold;
     device_class_set_props(dc, sn2_node_properties);
 }
 

@@ -139,7 +139,11 @@ action runs before the SHub 2's whichever order the two are registered in
 (*inferred*, from the order the three reset phases run in). The order on a real
 IRU is *unknown*. A reset clears a processor's state whole and puts ip at
 ``0xffffffb0``, Madison's reset entry (*inferred*; the vector was already the
-model's choice). No guest has reset this machine yet.
+model's choice). A Debian 7 guest's ``reboot`` came back to the login prompt
+in every restart with the :ref:`node memory clear <altix350-sn2-node>` (in model
+runs: 5 of 5 on a 4700, 2 of 2 in another set, and 2 of 2 in a review of this
+change). With the clear disabled the one restart run hung in the PROM with
+processor 0 at ``0xff4207b0``.
 
 The PROM's run to the EFI shell
 -------------------------------

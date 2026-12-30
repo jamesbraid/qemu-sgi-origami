@@ -54,6 +54,14 @@ static QTestState *altix330_start(const char *extra)
     return qtest_initf("-machine altix330 %s", extra);
 }
 
+static QTestState *altix330_start_with_ram_file(const char *path,
+                                                const char *share)
+{
+    return qtest_initf("-machine altix330,memory-backend=ram "
+                       "-object memory-backend-file,id=ram,size=2G,"
+                       "mem-path=%s,share=%s", path, share);
+}
+
 static void assert_running(QTestState *qts)
 {
     QDict *reply = qtest_qmp(qts, "{'execute': 'query-status'}");
@@ -1076,6 +1084,56 @@ static void test_reset_order(void)
     g_ptr_array_free(w.enter, TRUE);
 }
 
+/*
+ * File-backed RAM is zeroed by memset, not discarded: a discard punches a hole
+ * in the file, private or shared, and power-on leaves the file as it is.
+ */
+static void reset_clears_file_backed_memory(const char *share)
+{
+    g_autofree char *path = g_build_filename(tmp_dir, "ram.raw", NULL);
+    /* A marker in the file near the start and in its last byte. */
+    const uint64_t at[] = { 0x300000, 2 * GiB - 1 };
+    uint8_t mark = 0xee, on_disk;
+    QTestState *qts;
+    int fd = open(path, O_CREAT | O_RDWR, 0600);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 2 * GiB), ==, 0);
+    for (int i = 0; i < 2; i++) {
+        g_assert_cmpint(pwrite(fd, &mark, 1, at[i]), ==, 1);
+    }
+
+    qts = altix330_start_with_ram_file(path, share);
+    for (int i = 0; i < 2; i++) {
+        g_assert_cmphex(qtest_readb(qts, at[i]), ==, mark);
+    }
+    qtest_writeb(qts, 0x300040, 0xa1);
+    qtest_system_reset(qts);
+    for (int i = 0; i < 2; i++) {
+        g_assert_cmphex(qtest_readb(qts, at[i]), ==, 0);
+    }
+    g_assert_cmphex(qtest_readb(qts, 0x300040), ==, 0);
+    qtest_quit(qts);
+
+    /* Only a shared mapping reaches the file. */
+    for (int i = 0; i < 2; i++) {
+        g_assert_cmpint(pread(fd, &on_disk, 1, at[i]), ==, 1);
+        g_assert_cmphex(on_disk, ==, !strcmp(share, "on") ? 0 : mark);
+    }
+    close(fd);
+    unlink(path);
+}
+
+static void test_reset_clears_private_file_memory(void)
+{
+    reset_clears_file_backed_memory("off");
+}
+
+static void test_reset_clears_shared_file_memory(void)
+{
+    reset_clears_file_backed_memory("on");
+}
+
 int main(int argc, char **argv)
 {
     g_autofree char *directory = NULL;
@@ -1128,6 +1186,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix330/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix330/refusals", test_refusals);
     qtest_add_func("/sgi-altix330/reset-order", test_reset_order);
+    qtest_add_func("/sgi-altix330/reset-clears-private-file-memory",
+                   test_reset_clears_private_file_memory);
+    qtest_add_func("/sgi-altix330/reset-clears-shared-file-memory",
+                   test_reset_clears_shared_file_memory);
     ret = g_test_run();
     rmdir(directory);
     return ret;
