@@ -12,8 +12,9 @@ adapter and an optional BCM5701 Ethernet adapter. The processor executes the
 unmodified SGI PROM image from its reset entry. The PROM prints its console
 text through the L1 controller to the first serial port, tests memory and the
 processor, and reaches its EFI shell. A Linux kernel booted from there
-reaches a login prompt: in our runs a community 7.0 kernel with a Debian
-userland on an ISP12160 disk did so at ``-smp 1`` and ``-smp 2``. The machine
+reaches a login prompt: in our runs a Debian 7 (wheezy) userland on Debian's
+3.14 kernel, with an ISP12160 disk, did so at ``-smp 1`` and ``-smp 2``. The
+stock 7.11 installer kernel (3.2.78) does not work on this model. The machine
 supplies no PAL, SAL, EFI or boot tables and does not change the processor's
 reset entry.
 
@@ -25,7 +26,7 @@ Sources
 -------
 
 The chips repository's firmware qualification
-(``software/firmware/snprom/qualification.md``) identifies the image, its
+(``software/firmware/snprom/images.md``) identifies the image, its
 flash placement and the early RAM accesses. It covers the firmware's
 accesses, not undocumented SHub reset values or read/write semantics. The
 chips repository's SN2 address map (``platforms/sn2/address-map.md``) and
@@ -33,6 +34,9 @@ SHub description (``devices/shub/README.md``) distinguish public Linux
 definitions from unknown hardware behavior. The reads of a real Altix 350
 quoted on these pages are inferred: their owner has not published them and chips
 holds none of the output (``platforms/sn2/altix-350.md`` at ``87bcf9ec7``).
+
+A chips page cited without a commit of its own is as of ``7e7f3d68caf9``, except
+``software/firmware/snprom/efi-qlogic.md``, which is as of ``a5d52987``.
 
 Machine and firmware
 --------------------
@@ -63,14 +67,17 @@ The base I/O card is modelled as far as the firmware needs: head 0 carries the
 IOC4 at PCI device 1 and a QLogic ISP12160 SCSI adapter at device 3, the
 windows the firmware scans for them. The other slots of both heads are empty.
 The ISP's two buses are ``scsi.0`` and ``scsi.1``, and a disk goes on one with
-``-device scsi-hd,drive=...,bus=scsi.0,scsi-id=1``. The model accepts ids 0
-to 15 and reserves none for the adapter; without ``scsi-id`` the lowest free
-id, 0, is taken. The EFI shell booted from a disk at id 1 and at id 3 and
-listed a CD-ROM at id 2 (*observed*). A disk at id 0 has not been tried and
-the id the EFI driver gives the adapter is *unknown*, so use an id from 1 up.
+``-device scsi-hd,drive=...,bus=scsi.0,scsi-id=1``. The EFI shell booted from a
+disk at id 1 and at id 3 and listed a CD-ROM at id 2 (in a model run). The EFI
+driver sets the adapter's initiator ID to 0 on both buses, a default of its own
+with no table, variable or NVRAM read behind it (*software expectation*, chips
+``software/firmware/snprom/efi-qlogic.md`` section 4, ``a5d52987``). The model
+accepts that command, and refuses a disk at id 0 with an error; a disk with no
+``scsi-id`` takes the lowest free id from 1 up (qtests). The launcher offers ids
+1 to 15 and boots from 1.
 
-The qualified input is the unmodified 6,291,456-byte ``shub1snprom.bin``
-from snprom 10.54 build 70399, SAL 5.04. Its SHA256 is
+The qualified input is the unmodified 6,291,456-byte image
+:src:`snprom-10.54-shub1` (build 70399, SAL 5.04). Its SHA256 is
 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``.
 Product compatibility is vendor intent, not boot proof. No firmware bytes
 are distributed with QEMU. The image of SAL 4.56, SHA256
@@ -111,7 +118,7 @@ A flash file therefore needs the firmware and the PROM's variable area built
 into it. The PROM keeps its variables, such as ``NoACPIIO``, in the 2 MiB
 below the firmware. The layout is *inferred* from the PROM's reader (the
 chips repository's ``software/firmware/snprom/efi-boot.md``, commit
-``efef3fe93b11``), not measured except where the text says *observed*: two
+``efef3fe93b11``), not measured; the text marks what single model runs showed: two
 64 KiB blocks, at ``0`` and ``0x10000``, each with a 0x100-byte header, and
 the block with the higher generation word is active. The header is 16 erased
 bytes, the magic ``IOLP`` at ``0x10``, the version word ``1`` at ``0x14`` and
@@ -131,34 +138,36 @@ entries are in a separate EFI store that this image does not hold.
 
 The EFI variable store at ``0x100000`` to ``0x1fffff`` is rewritten on every
 boot, so a persistent flash, bound or ``-drive``, changes under every plain
-boot (*observed*, see below). Keep a copy of the file to start from the same
+boot (in a model run, see below). Keep a copy of the file to start from the same
 state again.
 
 On the model, with a stock PROM and an image built that way holding
 ``NoACPIIO=1``, the DSDT that the XSDT reaches has zero bytes where the AML
-starts, after its 36-byte header (*observed*). The same image without the
-record has the AML there, which opens a ``\_SB`` scope (*observed*). So the
+starts, after its 36-byte header (in a model run). The same image without the
+record has the AML there, which opens a ``\_SB`` scope (in a model run). So the
 PROM took the record from block 0 with the generation erased and block 1
-erased (*observed*). The PROM leaves block 0 unchanged during a run to the EFI
-shell (*observed*) and writes about 700 bytes elsewhere between ``0x100000``
+erased (in a model run). The PROM leaves block 0 unchanged during a run to the EFI
+shell (in a model run) and writes about 700 bytes elsewhere between ``0x100000``
 and ``0x1f0000``, which are *unknown*. The console showed no ``NoACPIIO``
 message at the shell. What would settle the layout on real hardware is a
 capture of a real flash's variable area.
 
+.. _altix350-variable-first-record:
+
 The first record's slot is the open question. At the EFI shell, ``pod``
-reaches the PROM's POD prompt (*observed*), where ``setenv NoACPIIO "1"``,
+reaches the PROM's POD prompt (in a model run), where ``setenv NoACPIIO "1"``,
 with the value quoted, makes the PROM write the record itself and takes effect
-on the next boot (*observed*). On a flash holding only the header, that record
+on the next boot (in a model run). On a flash holding only the header, that record
 landed at ``0x140`` and left ``0x100`` erased, and a later ``setenv`` of
-``Verbose`` went to ``0x180`` (*observed*: stock PROM
-``snprom-10.54/shub1snprom.bin``, SAL 5.04, one run each). The PROM does read
+``Verbose`` went to ``0x180`` (in a model run: stock PROM,
+SHub 1 image of snprom 10.54, SAL 5.04, one run each). The PROM does read
 a record built at ``0x100``: ``printenv`` lists it and the console omits the
-``SAL ACPI`` generation messages, as for the record at ``0x140`` (*observed*,
+``SAL ACPI`` generation messages, as for the record at ``0x140`` (in a model run,
 one run each), so an erased slot 0 does not end its search, which the ``0xf``
 end-of-log reading did not predict. Changing ``NoACPIIO`` from ``1`` to ``0``
 rewrote the value in place at ``0x100``, and changing it from ``0`` to ``2``
 set the old record's type byte to ``0`` and appended the new record at
-``0x140`` (*observed*, one run). Why the first write skips ``0x100`` is
+``0x140`` (in a model run, one run). Why the first write skips ``0x100`` is
 *unknown*, and the builder keeps ``0x100``. Whether the PROM appends correctly
 after two builder-made records is untested (*unknown*).
 
@@ -230,7 +239,7 @@ MSR 1225 is kept as storage (see below). Each CPU stores MSR indices 0 to
 value written, or zero. An index of 2048 or more reads zero and drops the
 write: the PAL executes a ``mov`` with index ``0xf80001`` and goes on (PAL_B
 5.73 near ``0xfff01370``), and raising Reserved Register/Field for it stalls the
-stock PROM at "Switching to RAM and testing CPU" (*observed*, ``-smp 1`` and
+stock PROM at "Switching to RAM and testing CPU" (in a model run, ``-smp 1`` and
 ``-smp 2``). Which indices a Madison implements is *unknown*. Every
 unimplemented access is logged under ``-d unimp`` with the PC and value, and the
 ``ia64_unimplemented_msr`` trace event records every access, with the value a
@@ -704,7 +713,7 @@ stayed 0 after the SAL_A write at ``0xff674b80`` (evidence directory
 ``altix-msr1559-2026-11-26``, step0-base). Both processors then wrote 1 to the
 election alias at ``0xff674690``.
 
-A second run of the same PROM (``shub2snprom`` 10.54, sha256
+A second run of the same PROM (the SHub 2 image of snprom 10.54, sha256
 ``3ea833181fda8968a5297043f2260d2fc255983ecca1d418292ee008b5e2c793``) changed
 only this register's model (evidence directory
 ``altix-4700-election-proof-2026-11-26``). It showed this:
@@ -734,8 +743,8 @@ values stay a *software expectation*, and the encoding in silicon stays
 
 Not observed: the PAL's ``r33`` at the SAL_A entry ``0xff674030`` (no guest
 breakpoint was set there; the ``r33`` of ``0x60`` seen at ``0xff674690`` is
-later code) and which processor takes the final fault. The run's tree was the
-Altix 4700 rows branch plus only the ``system.c`` hunk of this change, not the
+later code) and which processor takes the final fault. The run's tree was
+an Altix 4700 tree plus only the ``system.c`` hunk of this change, not the
 tree of the commit that carries it, and the qtests were not run on it.
 
 MSR 1552 completion
@@ -799,16 +808,56 @@ a per-CPU offset, and the interval timer is a QEMU timer per CPU on the same
 clock that also wakes a halted CPU. With ``-icount`` the whole machine is
 deterministic; without it the virtual clock runs at host time, so a guest
 that executes far slower than silicon (by a factor no source gives) sees time
-pass relative to its own instructions. A known consequence: a 2.6.5 timer
-handler can outlast a tick, and the kernel logs ``Oops: timer tick before it's
-due`` and goes on. The SHub real-time clock runs from the same clock.
+pass relative to its own instructions. Some runs of the RHEL 5.11 kernel
+print ``Oops: timer tick before it's due`` and the kernel goes on; two
+independent boots (a 350 and a 330, in model runs) logged none. A trace of ``ia64_itm`` and
+``ia64_sapic_vector`` over a two-processor boot (4.2 million timer interrupts)
+printed 1212 such lines. 627 of them show a ``cr.itm`` value the trace has
+armed, and each is a tick pending behind the one in service, by the mechanism
+below. The other 585 print a value the trace does not show written to
+``cr.itm``; their cause is *unknown*. The mechanism: the handler writes ``cr.itm`` ahead
+and the ITC passes the old match before its end of interrupt, so one more tick
+is pending behind the one in service and is taken at once, with ``cr.itm``
+still ahead of the ITC. The SDM says nothing that withdraws a pending tick when
+``cr.itm`` is rewritten, so the model keeps it. The ITC runs on host time: the
+median gap from a tick to the handler's ``cr.itm`` write is 55 microseconds of
+ITC, 0.33% of the gaps outlast a tick and the longest is one second, which the host
+holding the thread would explain (*inferred*). This is seen in a model run; the model cannot hide it
+short of counting instructions with ``-icount``, which the launcher takes for
+these machines only as a pass-through argument. With ``-icount
+shift=0,sleep=off`` the same boot printed none up to the service start-up
+(``Starting autofs``), where the run above had printed 67; it did not reach the
+login prompt in the hour allowed, so the rest is untested. The SHub real-time
+clock runs from the same clock.
+
+The limit, as measured in model runs. A trace of a two-module boot shows the
+steady state (interrupt fires, is raised, accepted, ``cr.itm`` armed, end of
+interrupt) about 1.45 million ITC ticks apart, one kernel tick. The ``Oops`` chain
+starts when the handler's work after it arms ``cr.itm`` outlasts one tick,
+which a host stall of a millisecond or more does: the next match fires while
+the handler is in service, the interrupt latches, and it is taken right after
+the end of interrupt with the ITC still below the new ``cr.itm``. The kernel
+then prints the ``Oops`` line, which takes one to three milliseconds on the
+serial console and so recreates the same state, and the chain continues. The
+interval timer's fire lateness over that trace had a median of 24 microseconds
+and 4% of the fires were more than one millisecond late. A one-module boot
+printed 78 ``Oops`` lines and a 16-module boot, 32 vCPUs on 16 host CPUs at a
+host load average of 165 to 290, printed 78652. The arm and fire arithmetic
+matched the written ``cr.itm`` exactly in every event checked; 33 of the 78
+lines of that one-module boot did not match an arm event, which may be a
+``cr.itm`` written with the ITC already past it (that traces nothing); the
+cause is *unknown*. The model does not hide this, and the ``sn_console.c:975``
+``WARNING`` the 2.6.18-398.el5 kernel prints is called from ``timer_interrupt``
+through ``printk`` inside that ``Oops`` print; which test in that kernel raises it
+was not read (its source was not available, and the mainline 2.6.18 file has no
+``WARN_ON``).
 
 The PROM's PAL_B self-test needs an *approximation*. It reads the ITC, writes
 the ITC and ``cr.itm`` 100 ticks ahead, rewinds the ITC, spins on it and
 requires exactly one delivery of the interrupt (PAL_B 5.73 at ``0xffeebde0``,
 read in the stock image). Silicon covers the first writes in a few cycles;
 the model, on a wall-clock-driven clock, can take thousands of ticks between
-those instructions (*observed* under host load). So a write of the ITC arms the
+those instructions (in a model run under host load). So a write of the ITC arms the
 match from the value written, not from the clock after the write; a write of
 ``cr.itm`` that the ITC has already passed arms nothing, as the SDM says; and a
 read of ``ar.itc`` that returns a value at or past an armed match raises the
@@ -901,12 +950,8 @@ instrumentation, not a claim about the hardware's error response. Unknown
 registers never return successful zero reads or acknowledge writes as if they
 had implemented hardware effects.
 
-A failed processor access is a checkstop, not a machine check. The CPU logs the
-cause under ``-d unimp``, halts, and QEMU reports a guest panic, so
-``-action panic=pause|shutdown|exit-failure|none`` decides what the VM does (the default
-shuts it down); this is an *approximation* (see the estimates table). Nothing
-else stops the VM on guest behaviour: a guest that loops on a fault or an MSR
-is the guest's business.
+A failed processor access is a checkstop, not a machine check; see
+:ref:`ia64-refused-access` and the estimates table.
 
 What the stock PROM does with a machine check is read from its code in the
 chips notes (``software/firmware/snprom/pal-b-halts.md`` and
@@ -998,7 +1043,7 @@ rating, the evidence for and against and what would settle it.
      - A description of the register.
    * - MSR 1559 bits 26:22 report ``itc_frequency_hz / frequency_base_hz`` (16)
      - ``arch/system.c``
-     - Approximation. For: values 8 to 23 take the same PAL path and 16 matches the model's clock ratio. Against: the register is unknown.
+     - Approximation for the register. A *software expectation* from the PAL code (chips ``software/firmware/snprom/smp-and-timers.md``, ``7e7f3d68caf9``; what the model-specific register holds is unknown): PAL_FREQ_RATIOS returns M/2 for M in bits 26:22, SAL_FREQ_BASE is the constant 200 MHz, so M 16 gives the 1.6 GHz ITC a RHEL 5.11 boot prints (base 200 MHz, ratio 16/2, ITC 1600 MHz). The CPU class's own base (100 MHz) and ratio (16/1) are the model's factorisation of the same product. Against: the register's definition is unknown.
      - The register's definition.
    * - MSR 1559 bits 21:19 are the slice from ``sapic-id`` bits 8:7, its two bits swapped
      - ``arch/system.c``
@@ -1102,11 +1147,11 @@ rating, the evidence for and against and what would settle it.
      - The registers' definitions or a trace of a real SHub.
    * - A flash file built with the PROM's variable area (the header at ``0x10``, records of 64 bytes from ``0x100``) is read as the PROM's own variables
      - ``initial-flash.c``
-     - Inferred from the chips repository's reader notes, not measured. The text above has what single runs observed and what stays unknown.
+     - Inferred from the chips repository's reader notes, not measured. The text above has what single model runs showed and what stays unknown.
      - A capture of a real flash's variable area, or the PROM's writes to a blank one.
    * - The EFI variable store at ``0x100000`` to ``0x1fffff`` of a persistent flash is rewritten on every boot
      - the PROM
-     - Observed: sixteen 64 KiB blocks, each starting with ``vbrl`` and a block number, with a counter record appended on every boot.
+     - In a model run: sixteen 64 KiB blocks, each starting with ``vbrl`` and a block number, with a counter record appended on every boot.
      - A run that boots the same persistent file twice and compares the store.
    * - The PROM flash reports AMD manufacturer and device ID words ``0x0001`` and ``0x227e``
      - ``sgi-shub.c``
@@ -1118,7 +1163,7 @@ rating, the evidence for and against and what would settle it.
      - A trace of a real board's fetches during the PROM's flash probe, or a read of the window while the chip is in autoselect mode.
    * - An II interrupt packet goes to the processor the pid in bits 19:4 of the matching ``SH_II_INT0_CONFIG`` or ``SH_II_INT1_CONFIG`` (``0x1_1000_0080`` and ``0x1_1000_0180``) names. Until the PROM has written that register the packet goes to the first processor; with one processor every pid names it
      - ``sgi-shub.c``
-     - Approximation. For: the packet carries no processor field, and the PROM programs the two config registers with the pids of slice 0 and slice 2, so the register layout and the roles come from its stores. Against: whether the real II also reads the config's other fields (agent, type, base) for delivery is not modelled, and a pid no processor has stops the guest.
+     - Approximation. For: the packet carries no processor field, and the PROM programs the two config registers with the pids of slice 0 and slice 2, so the register layout and the roles come from its stores. The config's fields are a *software expectation* from the PROM and kernel code (processor id, type, agent that must be 0, a 2 MiB base area, enable bit; the PROM writes type 0, base 0; chips ``devices/shub/interrupts.md``, ``7e7f3d68caf9``), and that delivery obeys them is *inferred*. Against: the model reads only the pid, and a pid no processor has stops the guest.
      - The II's behaviour for a config pid no processor answers, or a capture of a packet's delivery.
    * - SH_SCRATCH2 holds the node's identity after reset: rack in bits 34:26 (and rack >> 6 in 35:32), bay in 25:20, slab 0 in 18:16, partition in 15:8 and ``0x6c`` in 7:0, from the L1's ``rack``, ``bay`` and ``partition`` properties (``0x0410006c`` for rack 1, bay 1, partition 0)
      - ``sgi-sn2-node.c`` (gives the SHub the word at realize), ``sgi-shub.c`` (loads it at reset), ``altix350.c``
@@ -1140,37 +1185,41 @@ rating, the evidence for and against and what would settle it.
      - ``sgi-pic.c`` (``pic-rev3-shub-compat``)
      - Inferred. The 3.2 kernel's flush forces such an interrupt and waits for ``0x10f`` at the word, which only reads back if the word is stored in the processor's order. The SHub's real byte order for the data of an interrupt written to memory is not documented.
      - A trace of the data word a real node's memory receives, or the hub's interrupt-packet format.
-   * - The IOC4's ATA channel is a programmed-I/O ATA and ATAPI bus on QEMU's memory-mapped IDE device, one register per word, with the drive's interrupt in bit 0 of the IOC4's other status word; the first two ``-drive if=ide`` drives are its master and slave. With no drive attached the task file reads as a floating bus (a byte ``0x7f``, the data register ``0xff7f``) and writes go nowhere, so the old IDE driver's probe ends at once. There is no DMA
+   * - The IOC4's ATA channel is a programmed-I/O ATA and ATAPI bus on QEMU's memory-mapped IDE device, one register per word, with the drive's interrupt in bit 0 of the IOC4's other status word; the first two ``-drive if=ide`` drives are its master and slave. With no drive attached the task file reads as a floating bus (a byte ``0x7f``, the data register ``0xff7f``) and writes go nowhere, so the old IDE driver's probe ends at once. The IOC4's DMA block at ``0x140`` walks a table of big-endian 16-byte descriptors (an address word, a word of end-of-list flag ``0x80000000`` and a 16-bit length, where 0 means 64 KiB, *inferred* from the driver writing a 32-bit count whose bit 16 is the 64 KiB case) on the IDE core's DMA hooks; START and STOP control bits, a byte count for the device and the memory side, and a 128-byte end block are written back when the transfer ends
      - ``sgi-ioc4.c`` (``ata``), ``altix350.c``
-     - *approximation*. The register map, the lane (a byte at the base of its word, the 16-bit data register at the base of word 0, as the PIC swaps lanes) and the interrupt come from ``devices/ioc4/ata.md`` in the chips repository and the public drivers. The IOC4's own DMA block at ``0x140`` is not modelled, so a driver that starts a DMA transfer (the 2.6.5 IDE driver, which sets multiword DMA mode 2) will not finish it, and the 7.x libata port, which forces PIO, works. Whether the chip clears its status bit when the drive's status is read is unknown; here the line follows the drive's own request. The drive's interrupt level (bit 0 of the IOC4's other status word) is not in the migration stream.
-     - The DMA block's behaviour, which needs the table walk the contract describes and access to the IDE core's buffer state.
+     - *approximation*. The register map, the lane (a byte at the base of its word, the 16-bit data register at the base of word 0, as the PIC swaps lanes) and the interrupt come from ``devices/ioc4/ata.md`` in the chips repository and the public drivers. The DMA block's register map, descriptor layout and control bits are *software expectation*, from the public ``sgiioc4`` driver in Linux (what it writes, polls and reads back); no hardware document describes them. What the chip writes into the end block, what the two byte counts mean after an abort, and what a table fault does are unknown: the model writes the big-endian word ``0x80000000`` plus the bytes moved, counts the bytes in both counters, and on a fault sets the control ERROR bit and the memory-error bit (bit 1) of the other status word the driver clears by writing 3. Rated *approximation*. Whether the chip clears its status bit when the drive's status is read is unknown; here the line follows the drive's own request. The drive's interrupt level (bit 0 of the IOC4's other status word) is not in the migration stream. The block takes 32-bit accesses only: a byte, halfword or doubleword access is refused and logged like any other IOC4 register. An ignored write (a read-only word, a control bit other than start, stop and direction) and the timing word, which is only stored, are logged, as is every table, data or end-block fault. A table with no end flag in 256 entries stops (a model cap; the public driver's table is 256 entries on 16 KiB pages). A reset clears every DMA register, which no source describes (*approximation*). The registers and the engine's cursor are migrated, and the IDE core's retry path is expected, from reading it and without a run, to restart a transfer in flight from the start of its table on resume; the engine's callback is not migrated. The Altix CPU cannot be migrated, so no shipped machine reaches this, and no test exercises it.
+     - A trace of a real transfer's end block and counters, or a description of the chip's error reporting and reset. The DMA block's registers are migrated whenever any is non-zero.
    * - The IOC4's INT_OUT register (BAR offset ``0x28``), with the ``attach-compat`` property, keeps its control bits and, in toggle mode (mode field 7), reads bit 31 as a square wave off the virtual clock, one half-period every 520 IOC4 clocks; the other modes read the stored value
      - ``sgi-ioc4.c``, ``altix350.c``
      - Approximation. The kernel's clock probe (``drivers/misc/ioc4.c`` in Linux, ``ioc4_clock_calibrate``) writes toggle mode and counts the output's level changes to measure the PCI clock. Against: how the real output behaves in the other modes, and the 520-clock period, which is chosen to give a plausible clock, are not sourced. Without the property the offset is unsupported, as on the MIPS machines.
      - A trace of the real INT_OUT output, or a description of its modes.
    * - SIO_CR (BAR offset ``0x20``) reads bits 7 and 8, the serial and ATA request-idle indications, set
      - ``sgi-ioc4.c``, ``altix350.c``
-     - Bit 7 is established as polled until set (``devices/ioc4/registers-extra.md`` in the chips repository); bit 8's role is inferred from the public driver's name for it (``drivers/tty/serial/ioc4_serial.c`` in Linux). The model reports both set because nothing ever has a request in flight there. Rated *inferred*.
+     - Bit 7 is a *software expectation*, polled until set (``devices/ioc4/registers-extra.md`` in the chips repository, ``7e7f3d68caf9``); bit 8's role is inferred from the public driver's name for it (``drivers/tty/serial/ioc4_serial.c`` in Linux). The model reports both set because nothing ever has a request in flight there. Rated *inferred*.
      - The register's description, or a read during DMA on a real board.
    * - The IOC4 (device 1) and the ISP12160 (device 3) drive PIC inputs 0 and 2 with their INTA; a card plugged into device 2 drives input 1. INTB to INTD follow the PROM's rule
      - ``altix350.c``
-     - *software expectation* for the rule, *inferred* for the riser. The stock PROM (firmware registry entry ``firmware/snprom-10.54/shub1snprom.bin``, SAL 5.04, SHA-256 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``, loaded at ``0xffa00000``) routes the INTA and INTC of PCI device *d* to PIC pin *d* - 1 and the INTB and INTD to pin (*d* + 3) & 7, for devices 1 to 4 only, in its routine at ``0xffb6c460``; the rule is the same on every PIC bus, and the model wires INTA to INTD of devices 1 to 4 that way, joining the two lines that share an input with an OR gate so a level held by one is not dropped by the other. The SAL 4.43 image, which has no registry entry, has an identical body in a reading that has not been independently reviewed. The Altix riser's wiring is unmeasured on hardware. Device 2 holds no card of the base I/O board.
+     - *software expectation* for the rule, *inferred* for the riser. The stock PROM (:src:`snprom-10.54-shub1`, SAL 5.04, SHA-256 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``, loaded at ``0xffa00000``) routes the INTA and INTC of PCI device *d* to PIC pin *d* - 1 and the INTB and INTD to pin (*d* + 3) & 7, for devices 1 to 4 only, in its routine at ``0xffb6c460``; the rule is the same on every PIC bus, and the model wires INTA to INTD of devices 1 to 4 that way, joining the two lines that share an input with an OR gate so a level held by one is not dropped by the other. The SAL 4.43 image, which has no registry entry, has an identical body in a reading that has not been independently reviewed. The Altix riser's wiring is unmeasured on hardware. Device 2 holds no card of the base I/O board.
      - The PROM's per-device interrupt records (the input each device reports), or a capture of the PIC's interrupt-device register.
    * - A force-always write (``+0x180`` plus 8 per input) sends its interrupt packet whether or not the input is enabled. A force-with-pin write (``+0x1c0`` plus 8 per input) sends only for an enabled input that is high
      - ``sgi-pic.c`` (``pic-rev3-shub-compat``), ``altix350.c``
-     - Approximation. The kernel's DMA flush programs an input's destination to a node memory word, forces it and waits for the packet's value there, and never sets the input's enable bit itself (a software expectation about Linux). The PROM builds the flush record and may set the bit, and that the chip sends for a disabled input is not even inferred. The MIPS PIC models keep sending nothing.
-     - The PROM routine behind SAL service ``0x5a`` (the DMA flush list, near ``0xffb3d290``) to see whether it sets the enable, or a force write to a disabled input on a real PIC.
+     - *inferred* for force-always (chips ``devices/pic/README.md``, the flush records): the kernel's DMA flush programs an input's destination to a node memory word, forces it and waits for the packet's value there, and never sets the input's enable bit itself (a software expectation about Linux). The PROM routine that builds the flush record is at ``0xffb6f4a0`` and makes no enable write, so the chip must send for a disabled input for the flush to work on hardware. Both kernels expect ``0x10f`` in a 64-bit word, low byte first. Force-with-pin on a disabled input is *unknown*, and the model sends nothing for it (approximation). The MIPS PIC models keep sending nothing.
+     - A force write to a disabled input on a real PIC; for force-with-pin, any description of the pin gate.
    * - The node's 16550 console UART follows the stock 16550 core's rules: a 16-byte FIFO, the transmit-holding interrupt only when the FIFO is empty, the interrupt identification read clearing it, and a 115200 baud clock
      - ``sgi-shub-uart.c``
      - *inferred*. The firmware and the Linux console driver run on it, and ``software/firmware/snprom/l1-requests.md`` in the chips repository describes the behaviour the console code relies on without naming the part. The real part, its FIFO depth and its clock (the notes call the clock unknown, 12 MHz weak) are not known, and no qtest would fail if the FIFO depth or the clock changed.
      - A datasheet or capture of the node's console UART.
+   * - A console chunk the PROM accepts after the interrupt handler's transmit-ready report and before its transmit-interrupt disable stays in the PROM's frame buffer, unsent, until the next console request or received byte
+     - ``sgi-shub-uart.c``
+     - *established* for the PROM's code, *inferred* for a real node. The PROM's transmit-off call takes the console and link locks, clears the slot's want-mask bit and, when the mask is zero, IER bit 1. It never reads the send position or length, and no lock spans the caller's decision to turn transmit off; bytes leave only from the status loop (chips ``software/firmware/snprom/l1-requests.md``, "The off call does not look for a pending frame (established)", revision ``e78d1ab9a94c``). The Debian guest's console driver (observed kernel 3.14-0.bpo.1-itanium; the source read was 3.14.12) reads the status before it takes the port lock, so a second processor's chunk can slip in between. In 8 runs of the Altix 3300 with that guest on a loaded host, 2 stopped at a half-written ``login:`` prompt until a byte arrived. The trace shows the status read and IER 3 to 1 on processor 0 with the chunk's IER 3 to 3 on processor 3 between them, then no data-register write. The model adds no rule of its own, so a real two-processor node has the same window. Against: the window's width on a real node is unknown, and the model's PROM calls take longer than the part's (unmeasured). The Altix 350 at two processors stopped in 4 of 10 launches of that guest and the Altix 330 at two processors in 11 of 74 (three build and disk configurations, on a loaded host). The five 330 stops whose UART accesses were traced show the sequence above, and the other six were not traced. The 330 at one processor did not stop in 10 launches.
+     - A trace of a real node's UART around the transmit-off call.
    * - A forced PIC packet is delivered 1000 ns after the force write, not in the same instruction
      - ``sgi-pic.c`` (``pic-rev3-shub-compat``), ``altix350.c``
      - *approximation*. A guest that forces an input from its interrupt exit, as the SN2 kernels do, would otherwise take the interrupt again before it ran another instruction. The value is a choice and the real flight time is unknown. Forces in flight migrate with the PIC.
      - A trace of a force write and the resulting interrupt on a real node.
    * - SH_EVENT_OCCURRED bit 20 latches a rising edge of the node UART's interrupt line, sends one message, and an acknowledge through the alias clears it even while the line is still high (no re-latch)
      - ``sgi-shub.c``
-     - *approximation*. For: it is an edge latch, one message per setting, which is what every kernel we run needs. The chips notes (``software/firmware/snprom/l1-requests.md``, the Linux 2.6.18 and 2.6.5 subsection, revision 809eb279bb54) read the public kernel source: from 2.6.x the interrupt entry acknowledges first (reads the register, writes every pending bit in the mask to the alias), runs the driver handlers, and then ``sn_end_irq`` reads the register again and sends itself a fresh message if bit 20 is set. A re-latch on an acknowledge with the line still asserted therefore loops until something clears the UART source. On 2.6.18 the console driver, whose handler reads the console status first, registers last, after ``snsc`` and ``mmtimer``; the handlers registered before it on that vector do not read the console status, and whether the PROM's interrupt-router status call drains the UART is unread. So a re-latching UART has nothing known to clear it in that window, which is the *inferred* mechanism for a guest stalling before ``SGI Altix RTC Timer``: it is derived from mainline 2.6.18 source and was not seen in a run, and the RHEL tree itself was not read. The notes also say 3.2.78 has no end hook and never re-checks the bit, and that 3.4 and later drain in the handler; those two and the 2.6.5 reading come from the notes and were not independently confirmed (*inferred*). The model's rule suits CentOS 4.7 (2.6.9), RHEL 5.11, SLES 9, the Debian 3.2 kernel and a 7.0 kernel, which reach a login in our runs. Against: no source line gives the re-latch rule, so the real chip may behave differently. A source left asserted and undrained stays quiet until it drops and rises again; no kernel here relies on that. Whether the real bit is a latch or a sticky level is unknown.
+     - *approximation*. For: it is an edge latch, one message per setting, which is what every kernel we run needs. The chips notes (``software/firmware/snprom/l1-requests.md``, the Linux 2.6.18 and 2.6.5 subsection, revision 809eb279bb54) read the public kernel source: from 2.6.x the interrupt entry acknowledges first (reads the register, writes every pending bit in the mask to the alias), runs the driver handlers, and then ``sn_end_irq`` reads the register again and sends itself a fresh message if bit 20 is set. A re-latch on an acknowledge with the line still asserted therefore loops until something clears the UART source. On 2.6.18 the console driver, whose handler reads the console status first, registers last, after ``snsc`` and ``mmtimer``; the handlers registered before it on that vector do not read the console status, and whether the PROM's interrupt-router status call drains the UART is unread. So a re-latching UART has nothing known to clear it in that window, which is the *inferred* mechanism for a guest stalling before ``SGI Altix RTC Timer``: it is derived from mainline 2.6.18 source and was not seen in a run, and the RHEL tree itself was not read. The notes also say 3.2.78 has no end hook and never re-checks the bit, and that 3.4 and later drain in the handler; those two and the 2.6.5 reading come from the notes and were not independently confirmed (*inferred*). The model's rule suits CentOS 4.7 (2.6.9), RHEL 5.11, SLES 9, and the Debian 7 guest's 3.14 kernel, which reach a login in our runs. Against: no source line gives the re-latch rule, so the real chip may behave differently. A source left asserted and undrained stays quiet until it drops and rises again; no kernel here relies on that. Whether the real bit is a latch or a sticky level is unknown (chips ``devices/shub/interrupts.md`` agrees: Linux works with either).
      - The SHub's event semantics for the UART source, or a trace of the real bit after an acknowledge with the line still high. A run of the RHEL 5.11 guest with a re-latching build that logs the alias write, bit 20, IIR and IER per message at the stall would confirm the loop.
    * - The IO9's NIC is a BCM5701 at PCI device 4, its INTA on PIC input 3, present only when a ``-nic`` names the model (``-nic user,model=bcm570x``)
      - ``altix350.c``
@@ -1182,8 +1231,8 @@ rating, the evidence for and against and what would settle it.
      - A read of a real board's NIC address.
    * - An unclaimed PIC type 0 configuration read completes with all ones
      - ``sgi-pic.c``, ``altix350.c``
-     - Approximation. For: the PROM reads an empty slot as vendor ``0xffff`` and cannot recover a bus error that is not a machine check. Against: no source says the PIC returns all ones. The chips notes recommend a synchronous machine check (the PIC's error latch, then a bus-check machine check through PALE_CHECK, contained), SGI's SN2 error handling expects a bus error or machine check, and all-ones sends the PROM down a different path (the slot is marked in its valid-device mask).
-     - A trace of what the PIC returns for an empty slot, or the machine-check route through PALE_CHECK.
+     - Approximation. For: the PROM does a protected four-byte read of each slot and survives either vendor ``0xffff`` or a contained machine check (a *software expectation* from the PROM code, chips ``devices/pic/README.md``, ``7e7f3d68caf9``). Against: what the PIC returns is *unknown*; software expects a bus error with status bit 11 (PCI) or 34 (PCI-X) latched, and all-ones sends the PROM down a different path (the slot is marked in its valid-device mask). The machine-check route is SAL_B+0x20, then ``0xffa01080``, ``0xffa02ff0``, ``0xffa07230``; the PAL tests MSR 1640 bit 56 and takes its error exit (``r30`` 2) when clear (chips ``software/firmware/snprom/smp-and-timers.md``). The other MSR values it reads on that path are *unknown*, so a delivered machine check stays unmodelled.
+     - A trace of what the PIC returns for an empty slot, or the MSR values (1640 and the others the handler reads) a PIO bus error latches.
    * - A write to ``SH_SCRATCH1_ALIAS`` takes effect only while ``SH_SCRATCH1`` reads 0
      - ``sgi-shub.c``
      - Approximation. For: the PROM's election needs exactly one winner among the processors, and it writes the alias, then reads ``SH_SCRATCH1``. Against: how the pair relates in hardware (alias, latch or separate stores) is not known.
@@ -1239,11 +1288,12 @@ around the operation of interest.
 Running it
 ----------
 
-A PROM boot to the EFI shell, with the console on the terminal:
+A PROM boot to the EFI shell, with the console on the terminal; ``prom.bin`` is
+the stock SHub 1 PROM image:
 
 .. code-block:: shell
 
-   qemu-system-ia64 -M altix350 -m 2G -bios shub1snprom.bin \
+   qemu-system-ia64 -M altix350 -m 2G -bios prom.bin \
        -display none -serial stdio
 
 A fuller machine: two processors, a disk on the ISP12160, an IDE CD-ROM on the
@@ -1251,7 +1301,7 @@ IOC4, a persistent 8 MiB PROM flash image and a BCM5701 network adapter:
 
 .. code-block:: shell
 
-   qemu-system-ia64 -M altix350 -m 2G -smp 2 -bios shub1snprom.bin \
+   qemu-system-ia64 -M altix350 -m 2G -smp 2 -bios prom.bin \
        -display none -serial stdio \
        -drive if=none,id=d0,file=disk.img,format=raw \
        -device scsi-hd,drive=d0,bus=scsi.0,scsi-id=1 \
@@ -1264,7 +1314,7 @@ with no ``-bios``:
 
 .. code-block:: shell
 
-   qemu-sgi-machine-init --machine altix350 --boot-prom shub1snprom.bin \
+   qemu-sgi-machine-init --machine altix350 --boot-prom prom.bin \
        --prom-variable NoACPIIO=1 vm0
    qemu-system-ia64 -M altix350,node0-flash=node0-flash -m 2G \
        -blockdev driver=raw,node-name=node0-flash,file.driver=file,file.filename=vm0/node0-flash.raw \
@@ -1284,9 +1334,18 @@ and any cable belong to the board or brick and are not part of the node.
 A machine reset clears the node's memory (an *approximation*). The stock SHub 1
 PROM zero-fills each bank when it initializes memory (*software expectation*:
 chips ``devices/shub/memory-init.md@a889454f4``); the model accepts those engine
-operations without running them, and clears at reset instead. That memory
-initialization on hardware leaves DRAM zeroed is *inferred*. ``qtest``
-``/sgi-sn2-node/reset-clears-memory``.
+operations without running them, and clears at reset instead. The stock SHub 2
+PROM zero-fills each bank in its "Initializing memory" step (command ``0x30``,
+pattern 0) and never checks the result (*software expectation*: chips
+``devices/shub/shub2-memory-test.md@42a1d16c1``, section 4). The model clears on
+both generations. That memory initialization on hardware leaves DRAM zeroed is
+*inferred* for both. The clear runs in the reset hold phase, before any CPU
+runs again, and touches node RAM only, so the cache-as-RAM window at
+``0x100_0000`` (the PAL's table, held in the cache array) is not affected.
+Tests: ``/sgi-altix350/reset-clears-memory`` covers SHub 1 at machine level, and
+``/sgi-sn2-node/reset-clears-memory`` at node level.
+``/sgi-altix4700/hard-reset-clears-node-memory`` covers SHub 2 at machine
+level: a store of 1 to the hard reset register, then node RAM read back as 0.
 
 On a Linux host, anonymous RAM is cleared by giving its pages back to the host,
 which also releases pages a ``prealloc=on`` backend had committed (in a model
@@ -1408,8 +1467,10 @@ refuses what the hardware would fail (*inferred*: no source describes the
 path). The region does not move when a NASID changes: the SHub looks the NASID
 up in its own map. The node holds no routing state of its own. Its
 ``ni0-cable`` and ``ni1-cable`` properties are set before realize; the node
-hands them to a SHub 1 and the fabric reads them through the node. The model
-builds no remote region for a SHub 2 yet.
+hands them to its SHub, a SHub 1 or a SHub 2, and the fabric reads them through
+the node. A SHub 2 node maps the same region (*inferred*: only the model's
+code shows it, and the path's rating above applies). The Altix 350 builds SHub 1 nodes
+only; the SHub 2 nodes are the Altix 4700's (:doc:`altix4700`).
 
 .. _sn2-node-shub2:
 
@@ -1497,24 +1558,24 @@ given before realize, placed at its start and erased (``0xff``) past its end
 shorter image sits and the erased tail are an *approximation*, since real
 images fill the window and the ``short-image`` test pins the model's choice).
 The model makes the window read-only and refuses and logs a write
-(*approximation*: no source shows the access type). It builds no flash device
-on the SHub 2 (*unknown*: no source read shows one).
+(*approximation*: no source shows the access type). The SHub 2 also builds the
+16 MiB flash whose top 12 MiB the window shows (*software expectation*, chips
+``devices/shub/shub2.md``; :ref:`altix4700-flash`).
 
 Where the node departs from the design:
 
 - The ``ni0-cable`` and ``ni1-cable`` links are properties of the node, passed
-  to a SHub 1 at realize, because an alias cannot point at two device types.
-  The SHub 1 behaves as before. The model builds no NUMAlink port on the SHub 2
-  yet (*unknown*: no source read shows one); its network package must pass the
-  cables on to it.
-- The test fixture ends a cable on a stand-in port, since the model's SHub 2 is
-  not a network port yet. The cable tests prove the claims through cables the
-  node holds, not any SHub 2 port (*approximation*).
+  to its SHub at realize, because an alias cannot point at two device types.
+  The SHub 2 has its own NI0 and NI1 ports (*software expectation*,
+  :ref:`sgi-shub2`), and the Altix 4700 cables them to its routers
+  (:doc:`altix4700`).
+- The test fixture ends a SHub 2 node's cables on a stand-in port rather than
+  on the SHub 2's own ports, because the node's accessor for the SHub 1 returns
+  none for a SHub 2 node and not because the SHub 2 lacks ports, so the cable
+  tests prove the claims through cables the node holds, not through any SHub 2
+  port (*approximation*).
 - A NASID beyond V's bits turns off the claim and the cacheable alias, as the
   node's own check (*approximation*, as above).
-- A SHub 2 node with an ``l1`` link or a ``flash-node`` fails to realize, since
-  the model builds neither (*unknown*: no source read shows either on a
-  SHub 2). The L1 word-link package lifts the ``l1`` refusal.
 - Realize drops the hub and UART children the node does not build, a workaround
   for the machine's check that every device is realized.
 - The node's build selects ``SGI_SHUB2`` in Kconfig, since it embeds the SHub 2.
@@ -1567,12 +1628,15 @@ processor reads back the ``cr.lid`` bits 31:16 it was given.
 Several modules
 ---------------
 
-``-M altix350 -smp N`` builds N / 2 modules joined by NUMAlink 4 cables: one
-module, a ring of 2 to 8, or 16 on two planes of routers, the layouts the
-guide prints. Another count of processors is refused with those counts. The
-single-plane layout of 16 modules, and any other, is built from modules
-(:ref:`sgi-composition`): sixteen ``altix350-module`` and one
-``altix350-router``. ``-smp`` and ``-m`` are
+``-M altix350 -smp N`` builds one module for ``-smp 1`` or ``-smp 2``, and N / 2
+modules joined by NUMAlink 4 cables for the larger counts: a ring of 2 to 8
+modules, or, for ``-smp 32``, 16 modules on one router, the single plane. These
+are the layouts the guide prints. Another count of processors is refused with
+those counts. The dual plane has no processor count of its own. It is built
+from modules (:ref:`sgi-composition`): sixteen ``altix350-module`` and two
+``altix350-router``, the routers at module numbers 17 and 18, as
+``/sgi-altix350/multi/dual-plane`` lists them with ``modules.N.type=`` and
+``modules.N.at=``. ``-smp`` and ``-m`` are
 totals: two processors and 2 GiB for every module of a ring or plane, one or
 two processors for a single module. QEMU refuses ``-numa`` ("NUMA is not
 supported by this machine-type"), since the PROM builds its own NUMA
@@ -1594,12 +1658,11 @@ drive would name a later module.
        -serial chardev:l1 -serial chardev:l1_node1 ...
 
 ``hw/mips/sgi/sgi-compose.c`` holds the cabling below, and the qtests compare it
-with the printed tables. Only PROM
-boots of them are recorded, no guest.
+with the printed tables. Only PROM boots of them are recorded, no guest.
 
 A module adds its L1 and two NUMAlink 4 connectors to the single module. The
 connectors are the SHub's two network interfaces: port 0, NI0, is the left
-rear connector and port 1, NI1, the right (007-4660-001 Figure 1-27, printed
+rear connector and port 1, NI1, the right (007-4660-002 Figure 1-27, printed
 page 48). Each module is one node: its own SHub, two processors, 2 GiB, flash,
 junk-bus 16550, IO9 riser and L1. When a ``-nic`` names ``bcm570x``, every
 riser has a BCM5701 at device 4 with the station address offset by its module,
@@ -1629,8 +1692,9 @@ Rings
 2-5 to 2-11, printed pages 75 to 80), calls them "some examples" and states no
 rule. ``n.p`` is module ``n``, port ``p``. Every figure uses each port once, so
 a ring needs no router and its SHubs pass requests through. Each wiring is
-*established* as the guide's drawn example, read from the figures in the chips
-repository's ``platforms/sn2/altix-350.md`` and not independently reviewed. The
+*established* as the guide's drawn example, read from its figures in the chips
+repository's ``platforms/sn2/altix-350.md`` (``7e7f3d68caf9``) and not independently
+reviewed. The
 catalogue records each size's cables as drawn, because the two- and four-module
 layouts differ from the pattern of the others.
 
@@ -1668,13 +1732,15 @@ boots under Open below show node 0 at ``Shell>`` and node 1 stopping earlier.
 Sixteen modules
 ~~~~~~~~~~~~~~~
 
-The guide prints router cable tables for 16 modules only, so layouts of 8 to 15
+The guide prints router cable tables for 16 modules only, so layouts of 9 to 15
 modules are neither recorded nor modelled. The two printed layouts use
 NUMAlink 4 routers of eight ports, connectors A to H being ports 1 to 8, and
 modules paired on NUMAlink 0: 1 with 5, 2 with 6, 3 with 7, 4 with 8, 9 with 13,
 10 with 14, 11 with 15 and 12 with 16. Each router is an ``sgi-nl4-router``
-with an L1 of its own for its mailbox, named as its catalogue module number
-(17 and 18), with no console line since no processor runs behind it: that L1's
+with an L1 of its own for its mailbox, named by its place in the module list,
+17 for the first router and, in a layout of two, the place that layout gives
+(``/sgi-altix350/multi/dual-plane`` uses 18), a model choice like the module
+numbers, with no console line since no processor runs behind it: that L1's
 answers are a stand-in choice, an *approximation*, as :ref:`sgi-nl4-router`
 describes. The router part is the one the PROM reads (``0x239``). That a router's pins make it an ordinary router is an
 *approximation*, since no source gives them for either plane.
@@ -1696,10 +1762,7 @@ Dual plane
 Memory is 2 GiB for each module, an *approximation* as for the single module,
 so a 16-module layout asks for 32 GiB of guest RAM, and a host with less
 memory refuses it (``Cannot set up 32 GiB of guest memory``) unless the RAM is
-a ``memory-backend-ram`` with ``reserve=off``, which the qtest uses. Starting a 16-module
-layout under qtest took 30 to 70 s of wall time on a host at load average 250,
-mostly in re-rendering the processors' address views as each node is added
-(in a model run, not profiled).
+a ``memory-backend-ram`` with ``reserve=off``, which the qtest uses.
 
 Open
 ~~~~
@@ -1710,13 +1773,10 @@ into both flash stores by ``qemu-sgi-machine-init``, ``-M
 altix350,node0-flash=...,node1-flash=...``,
 ``-cpu madison-1600-3m -smp 4 -m 4G``, no ``-nic``, and one boot at a time.
 
-- This change, built from 0870946baf15, whose code is the same as this
-  commit's (they differ only in this page, the commit message and a Python
-  test): a fast ``-O2`` build without ``debug_tcg`` or diagnostic patches,
+- A fast ``-O2`` build without ``debug_tcg`` or diagnostic patches,
   ``-accel tcg,thread=multi``, ``-d unimp,guest_errors``, host load 68 to 139
-  when each boot started, 20 boots started by the evidence driver, one at a
-  time. ``tools/origami run`` cannot start this topology on the current trunk,
-  so the boots have no run ids. Node 0 printed ``Loading EFI`` and reached
+  when each boot started, 20 boots started by a driver script, one at a
+  time. Node 0 printed ``Loading EFI`` and reached
   ``Shell>`` in 58 to 70 s in the driver's results for all 20, which classed
   none as a PAL fault, a halt in the PAL or a peer timeout (in a model run). No unpatched
   control was run. The node 0 and node 1 consoles were kept raw for boots 1 to
@@ -1728,7 +1788,7 @@ altix350,node0-flash=...,node1-flash=...``,
   Both nodes print non-fatal EEPROM-read failure messages in the kept
   consoles, two lines each in all three boots: node 0 for NASID 0 in both,
   node 1 for NASID 0 and then NASID 2. Their cause is *unknown*. This is
-  evidence for that tip, not acceptance of the final stack.
+  evidence for that build, not acceptance of the final stack.
 - An older composition of the ring (three ALAT commits, two SHub commits and
   the earlier multi-module commit on an older base, default accelerator),
   20 boots at host load 107 to 631: 19 reached ``Shell>`` in 303 to 397 s and
@@ -1748,13 +1808,14 @@ Node 1's console ended after ``Discovering local I/O on nasid 2 ... DONE`` in
 all 20 boots, with no ``Loading EFI`` or ``Shell>``, watched for 60 s after
 node 0's ``Shell>``. What it does later was not observed. The chips
 repository (``software/firmware/snprom/smp-and-timers.md``, revision
-7107d637) reads the SHub 1 PROM image as choosing one boot processor,
+7e744a12) reads the SHub 1 PROM image as choosing one boot processor,
 the present one with the lowest NASID and slice, and parking every other
 processor in a polling loop before EFI: a *software expectation* for the
 code. That this holds across both modules, so node 1 parks and prints no
 shell, is *inferred*. What a processor that is not the boot master prints is
-*unknown*, and so is what real hardware or a SHub 2 node does. Nothing here is
-measured for more than two modules in those runs.
+*unknown*, and so is what real hardware or a SHub 2 node does. No ring of more
+than eight modules exists; the two 16-module layouts reach the EFI shell in a
+model run (see below).
 
 Boots on the build with the SHub values read from a real Altix 350
 (:ref:`sgi-shub`), one of each, all with SAL 5.04 on an eight-processor host (in
@@ -1780,7 +1841,134 @@ a model run):
   to a login prompt, with both processors, the disk and the BCM5701 working.
 - The ring of two modules booted the same disk to a login prompt.
 
-Whether the PROM's discovery found the printed wiring is *unknown*. The single module is unchanged:
+Whether the PROM's discovery found the printed wiring is *unknown*.
+
+Both 16-module layouts reach ``Shell>`` on node 0 in a model run, with the
+router L1s reporting brick type ``D``. On a fast build with
+``-d unimp,guest_errors`` and 32 vCPUs on 16 host CPUs (run 26 December 2026),
+three dual-plane runs of three reached ``Shell>`` and one
+single-plane run did (the other two single-plane repeats were not started, so a
+single plane has been seen to boot once). Node 0 prints ``Found 18 objects (16
+chipsets, 2 routers, 0 iochipsets)`` on the dual plane and ``Found 17 objects
+(16 chipsets, 1 routers, 0 iochipsets)`` on the single plane, then ``32 CPUs on
+16 nodes found.`` No console prints ``timed out locking`` and the model logs
+no quiesce store. A traced dual-plane run shows each router L1 receiving ``0x0003``, ``0x0013`` and ``0x000e`` once each
+and no ``0x0006``, and the router's lock taken and freed ten times. The Linux
+kernel has not booted on the single plane. One attempt (26 December 2026) ended with the emulator exiting
+with status 0 about 3.5 minutes in, after node 0 printed ``Switching to RAM and
+testing CPU ... DONE``, without ``-d unimp``. Two later single-plane launches with
+``-d unimp`` (one Linux, one PROM) ended the same way, on the processor self-test
+failure tail: the model logged the firmware's store to
+``SH_CRB_MESSAGE_CONTROL`` that the model refuses, from ``0xffaf5f20`` with ``b0``
+``0xffaf5da0`` on one processor (CPU 9 and CPU 29), and the guest-panic request
+that follows ends the emulator with status 0. The history words end ``0x4236c1fd``.
+Read against the stock image, ``0x36`` is PAL_TEST_PROC starting, ``0xc1`` its
+non-zero return and ``0xfd`` (-3) the code for a failed group (*software
+expectation*, chips ``software/firmware/snprom`` at ``75b2422456eb``); which group failed
+is *unknown*. Of ten single-plane launches run with ``-d unimp`` (nine PROM, one Linux), two
+ended this way; the rest reached ``Shell>`` (host load average at launch 128 to 309).
+The failure has not been reproduced on demand and a model change for it waits for
+the group. Evidence directory ``ia64-multimodule-lane-20261224``, files under
+``round6-planes``.
+
+The dual plane booted the installed RHEL 5.11 disk to ``login:`` in a model run
+(a fast build, 16 modules and 32 processors, 16 host CPUs, 1 run of 1; the
+licensed disk is local; the console is kept in the evidence store, directory
+``ia64-multimodule-lane-20261224``, under ``round6-linux``). The kernel printed ``Number of logical nodes in system = 16``,
+``Number of memory chunks in system = 16``, ``32 CPUs available, 32 CPUs total``,
+``Brought up 32 CPUs`` and ``Memory: 31491088k/31680768k available``, which is
+the 16 x 2 GiB the machine holds, and found the IO9 card of each of the 16
+modules. The console also carried 78652 ``Oops: timer tick before it's due``
+lines (see Guest time), one ``sn_console.c:975`` ``WARNING`` and ``unable to
+retrieve system serial number``, none of which stopped the boot. Nobody logged
+in, so how the kernel uses the memory of each node, and whether the later
+modules' network works, was not looked at.
+
+Repeats on one build (a fast build, 12G and 16 host CPUs, 26 December 2026):
+three of four launches reached ``login:`` and passed all ten assertions of the
+acceptance check. The fourth (no ``-d unimp``) ended about 2.7 minutes in, with the console
+stopped after ``Switching to RAM and testing CPU ... DONE``, which is where the
+single-plane failures below stop; its cause was not logged. The three passing boots took 3486, 3813 and 4076
+seconds from container start to the ``login:`` bytes, at host load averages of
+168, 189 and 380 at launch; the third run had a gdb attached (one conditional breakpoint, never hit) for its first 25 minutes. The
+98 minutes the first boot showed was the harness waiting out its repeat timeout
+after the prompt. About 23 minutes of the first repeat were the sixteen interfaces'
+DHCP waits (about 87 seconds each; the ITC advanced 294 and 302 seconds over two
+301-second wall windows, so that is guest wall time and not host load). Each
+interface line ends ``failed.`` rather than ``no link present``: the model's BCM570x
+port reports link up with no peer behind it. The acceptance check judges the
+boot and passes on the saved console.
+
+Before the router L1s were typed ``D`` neither layout got that far (in a model
+run). Every module console printed ``cache_advert: timed out locking`` (``0x21``
+or ``0x2`` is the vector route to the router, not an error code), and the
+PROM's die routine then stored ``0x0001000100000000`` to
+``SH_CRB_MESSAGE_CONTROL`` from every node, with history words ending ``0x8d``
+or ``0x8d8b`` (22 stores on the single plane). Some
+runs instead stopped on the processor self-test failure tail (``0xffaf5f20``) of one processor on the dual
+plane (CPU 19 and CPU 13 in two runs; the single-plane run with the same
+build passed that test on every node). The chips repository
+(``software/firmware/snprom/numalink-neighbours.md`` at ``37ce2d2b1daf``,
+sections "Sixteen modules on one router" and "What the holder does between
+the lock and its two writes") reads the cause as follows (*software
+expectation*): with the default letter ``O`` the PROM reads the router L1's
+board information area first, and the model's answer is rejected eleven times,
+so the lock holder is slow, the other nodes' ten-second wait expires, their
+mailbox traffic interleaves, replies are lost and each node dies with code
+``0x8d``. That the ``D`` letter is what removed the stop is what the runs before and
+after the change show (in a model run, with one change between them); that a
+real 350's router reports ``D`` is *inferred*. The processor self-test failure
+came and went between runs of one build, and its cause is *unknown*.
+
+An installed RHEL 5.11 disk (kernel 2.6.18-398.el5) boots through ELILO on every
+ring from two to eight modules, ``-smp`` and ``-m`` two processors and 2 GiB a
+module, to its ``login:`` prompt (one boot of each size in a model
+run on a fast build with the default accelerator; the consoles are kept in the
+evidence store, directory ``ia64-multimodule-lane-20261224``). On each the
+kernel counts every module as a logical node with its own memory chunk, brings
+up every processor and finds every module's IOC4 (``IO9 card detected``) and
+QLA12160:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Modules
+     - ``Number of logical nodes``, ``Brought up``
+     - ``Memory:`` (available/total)
+   * - 2
+     - 2, 4 CPUs
+     - 3845152k/3926848k
+   * - 3
+     - 3, 6 CPUs
+     - 5819888k/5909280k
+   * - 4
+     - 4, 8 CPUs
+     - 7794608k/7891696k
+   * - 5
+     - 5, 10 CPUs
+     - 9769312k/9874128k
+   * - 6
+     - 6, 12 CPUs
+     - 11744016k/11856544k
+   * - 7
+     - 7, 14 CPUs
+     - 13718752k/13838992k
+   * - 8
+     - 8, 16 CPUs
+     - 15693440k/15821392k
+
+Each console has the kernel line ``AP wakeup using external interrupt vector
+0x12`` (in a model run). That the other nodes' processors park in the PROM until
+that wake arrives over the cables is *inferred*. Rings of five to eight
+modules print one ``WARNING: at drivers/serial/sn_console.c:975
+sn_sal_console_write()`` with a call trace, next to the ``timer tick before it's
+due`` lines described above; rings of two to four do not (in a model run, one
+boot each; the cause is *unknown*). In rings 5, 7 and 8 a timer-tick line splits
+the ``Welcome to Red Hat Enterprise Linux Server`` banner, so a literal match of
+that banner misses it there. No login was made, so per-node
+memory use at run time (``/proc/zoneinfo``), the later modules' network and a
+second boot of each size were not looked at. The node consoles after the first
+show only the PROM text up to ``Discovering local I/O``. The single module is unchanged:
 ``-smp 2`` reaches ``Shell>`` and prints ``Found 1 objects (1 chipsets, 0 routers, 0
 iochipsets)`` and ``2 CPUs on 1 nodes found.`` (in a model run).
 
@@ -1825,3 +2013,527 @@ of its processor test and to its EFI shell prompt. ``ALTIX350_PROM`` names
 the image, which is never part of the tree. Without that variable the test is
 skipped silently, so CI does not run it. Run it by hand with the variable set
 before changing anything the PROM touches.
+
+.. _altix350-open-rows:
+
+Open rows
+---------
+
+Each row is a statement this page rates *approximation* or *unknown*, with
+where its evidence stands: "cited" names a source (chips paths are from the
+root of the chips repository, at ``7e7f3d68caf9``), "reached" says a recorded boot
+takes the path, and a row with no source says what would settle it.
+Manufacturer-only fields no supported guest reads stay deferred until one
+does.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 12 60
+
+   * - Row
+     - Rating
+     - Disposition
+   * - Whether the Origin 350 PIC quirks apply to the Altix riser
+     - *unknown*
+     - No source separates the two. The boots reached only the PROM's
+       crossbow reads, the interrupt round trip and DMA, which the
+       qtests cover; a quirk outside those is not shown to be reached
+       by a recorded boot. A PROM trace of the riser's PIC would
+       settle it.
+   * - EFI driver's SCSI id for the ISP12160 adapter; id 0 not tried
+     - *inferred*
+     - The EFI driver's initialisation sends mailbox ``0x30`` (set initiator
+       ID) once per channel, with ID 0 on both: a default of its own,
+       with no table, EFI variable or NVRAM read behind it
+       (*software expectation* from the decompile, chips
+       ``software/firmware/snprom/efi-qlogic.md`` section 4,
+       ``a5d52987``). That the chip accepts 0 is *inferred* from the
+       shipping PROM doing it; the ISP12160A data sheet does not say,
+       and the QLA12160 guide gives a board default of 7. The ids 1
+       and 3 seen in boots to the EFI shell are device targets (a
+       pass-through target is channel * 16 + SCSI ID, inferred), not
+       initiator IDs. The model accepts the command with ID 0 and
+       refuses a disk at target 0, as a SCSI target cannot share the
+       initiator's ID (qtests). The ID is fixed at realize: Linux's qla1280
+       sends its own initiator ID (default 7) once it attaches, and the model
+       does not follow it, so 0 stays refused and 7 stays open to a disk.
+   * - Behaviour of a board with an empty flash
+     - *unknown*
+     - No recorded boot starts an erased flash; only a qtest does, and
+       nothing runs from it. Silicon behaviour has no source.
+   * - Bytes the PROM writes between 0x100000 and 0x1f0000
+     - *unknown*
+     - Cited: the store layout in chips
+       ``software/firmware/snprom/efi-boot.md``. The stock PROM writes
+       the bytes on every run to the EFI shell; one model run shows it
+       and what they mean is not known.
+   * - Why the first ``setenv`` record skips 0x100
+     - *unknown*
+     - Seen in one model run per stock PROM; no source for the skip. Only a
+       ``setenv`` at the POD prompt reaches it, a boot to Linux does
+       not.
+   * - Whether the PROM appends correctly after two builder-made records
+     - *unknown*
+     - Untested and not on a boot path (builder-made stores are a tool). Test
+       that settles it: boot a builder-made store, ``setenv`` twice,
+       reboot.
+   * - RAM answers from reset, so the SAL table at 0x1000000 works before
+       memory init
+     - *approximation*
+     - The PROM stores and reads the table before training memory (the page's
+       own account). DRAM training is not modelled, by design.
+   * - Which MSR indices a Madison implements
+     - *unknown*
+     - In a model run the stock PROM faults on index ``0xf80001``. Chips
+       ``software/firmware/snprom/pal-msrs.md`` tabulates the indices
+       the PAL images use. Which others silicon implements has no
+       source.
+   * - Reset values of MSR 1536 and 1715
+     - *unknown*
+     - Reached on every boot (the PROM reads and branches on both). Chips
+       ``software/firmware/snprom/pal-msrs.md`` gives 1715 bits 15:8
+       as compared with a PAL_B header byte; no reset value is given.
+   * - Whether the microcode behind ``br.ia`` runs the same image check with
+       the same key
+     - *unknown*
+     - Reached on every boot. Chips
+       ``software/firmware/snprom/pal-authentication.md`` describes
+       the check in the PAL images; what the microcode does has no
+       source.
+   * - Error code the processor returns when an image check fails
+     - *unknown*
+     - No recorded boot reaches it: the stock image verifies. Chips
+       ``software/firmware/snprom/pal-authentication.md`` gives the
+       PAL routine's own failure return, not the microcode's.
+   * - Whether the ``br.ia`` table load succeeds on hardware and what it
+       changes
+     - *approximation*, *unknown*
+     - Not shown to be on a boot path; the page describes the call. A PAL
+       trace of its call site would settle it.
+   * - Real Itanium 2 behaviour for the reserved M word and B word
+     - *unknown*
+     - Cited: chips ``software/firmware/snprom/pal-instructions.md``. The
+       PROM's PAL executes both; hardware behaviour has no held
+       source.
+   * - M word ``0x108000000``: cache-array command, or no-op
+     - *approximation*
+     - Cited: chips ``software/firmware/snprom/pal-instructions.md``. Reached
+       by the PROM's PAL on every boot.
+   * - B word ``0x48000000`` as a return from interruption
+     - *approximation*
+     - Cited: chips ``software/firmware/snprom/pal-instructions.md`` (12
+       PAL_B sites). The stock boot to the EFI shell reaches none of
+       the 12 sites, so the rule rests on the page's tests.
+   * - Both words run with no fault on family 0x1f, PL0, qp 0
+     - *approximation*
+     - In a model run on a throwaway build: 86 sites per CPU under the stock
+       PROM. The M word is reached, the B word is not.
+   * - Other reserved-word sites follow the same rule
+     - *approximation*
+     - Cited: chips ``software/firmware/snprom/pal-instructions.md`` (one
+       site, ``0xfffca400``); the same 86-site run. Reached.
+   * - Hardware effect of the M word no-op reading
+     - *unknown*
+     - Cited: chips ``software/firmware/snprom/pal-instructions.md`` grades
+       the reading *inferred*. Reached on every boot.
+   * - Third reserved word ``0x21b0000000`` runs as a no-op
+     - *approximation*
+     - Cited by the page: SDM volume 3, Table 4-45 (not re-read in this
+       pass). Reached; the first site is ``0x21b1c00000``. The model
+       has no cache line state to write back, which bounds the
+       approximation.
+   * - Hardware effect of the third reserved word
+     - *unknown*
+     - Cited by the page: SDM volume 3, Table 4-45 (not re-read in this
+       pass), and the PAL images. A cache-line operation whose effect
+       the model does not carry.
+   * - MSR 1212 bit 14 set after a ``0x9021`` command
+     - *approximation*
+     - Reached: three PAL images issue the command and poll msr 1212 bit 14
+       (chips ``software/firmware/snprom/pal-instructions.md``, entry
+       K). The poll never ends without the bit, so the model sets it;
+       whether silicon clears it is unknown.
+   * - MSR 1212 bits 13:0 ``0x317c`` and MSR 1226 constant on hardware
+     - *unknown*
+     - Reached in the same poll. The constants come from PAL 7.79, 5.73 and
+       2.25 (chips ``software/firmware/snprom/pal-instructions.md``);
+       the images never show silicon varying them.
+   * - Three store cases treated as no change
+     - *approximation*
+     - Not shown to be reached by a recorded boot. ``ia64-cpu-test`` holds
+       the three cases. A guest trace counting such stores would
+       settle it.
+   * - RSE spills logged as ALAT-removing stores
+     - *approximation*
+     - Cited by the page: SDM volume 1, 4.4.5.3.2, p. 1:67 (not re-read in
+       this pass). Not shown to be reached by a recorded boot.
+   * - Granule mask (1 GiB granules, 1024-store chunks) when the log laps
+     - *approximation*
+     - Cited by the page: SDM volume 1, 4.4.5.3 (not re-read in this pass).
+       Needs a lapped log on a multi-CPU run; no recorded boot is one.
+   * - Another vCPU's store compared at full width, not 20 bits
+     - *approximation*
+     - Cited by the page: Itanium 2 reference manual, Table 5-1 (not re-read
+       in this pass). Not shown to be reached by a recorded boot.
+   * - Whether silicon compares snooped stores on 20 bits
+     - *unknown*
+     - Cited by the page: Itanium 2 reference manual, local pipeline only
+       (not re-read in this pass); no source held states the snoop
+       width.
+   * - Another vCPU's store to non-RAM changes no entry
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - Store crossing a page logged with the bytes after its first byte in
+       RAM
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - One round-robin pointer when the ALAT is full
+     - *approximation*
+     - Cited by the page: Itanium 2 reference manual, 5.1.1 (not re-read in
+       this pass). Not shown to be reached by a recorded boot.
+   * - Whether the PAL or any guest depends on ``fc`` not reaching other
+       vCPUs' ALAT
+     - *unknown*
+     - Cited by the page: SDM volume 3 (``fc``) and volume 1, 4.4.5.3.2 item
+       3 (not re-read in this pass). No recorded two-CPU guest run
+       shows a dependency; a guest that does would settle it.
+   * - Cache-array port command layout
+     - *approximation*
+     - Cited: Ghidra disassembly of one PAL image. Reached: the PROM's
+       processor test runs the cache tests; a functional test covers
+       it.
+   * - ``fc`` drops the data of hit lines at both levels
+     - *approximation*
+     - Cited by the page: SDM volume 3, p. 3:61 (not re-read in this pass).
+       Reached: a SLES 9 installer kernel uses ``fc`` and its livelock
+       cleared with it.
+   * - ``fc.i`` leaves a modelled line in place
+     - *approximation*
+     - Cited by the page: SDM volume 3, p. 3:61 (not re-read in this pass).
+       Not shown to be reached by a recorded boot.
+   * - Private L3 ways: meaning of state 3, write-back on disable, coherence
+     - *approximation*
+     - Cited: chips ``software/firmware/snprom/pal-msrs.md`` (procedure 520).
+       Reached: the PAL builds its early table in L3 before DRAM
+       works.
+   * - Page-table walker, ``fc.i``, physical invalidation and ``br.ia`` read
+       the ways on hardware
+     - *unknown*
+     - No source. Reached by the ``br.ia`` image check, which reads through
+       the model's view; the limit is stated on the page.
+   * - MSR 1536 bits 59:48 (L3 ways) on hardware
+     - *approximation*
+     - Cited: PAL_B 5.73's ``PAL_CACHE_INFO`` at ``0xffea0430`` and chips
+       ``software/firmware/snprom/pal-cache-info.md``. Reached by the
+       PAL cache tests.
+   * - What MSR 1559 holds on hardware (ratio field)
+     - *unknown*
+     - Cited: chips ``software/firmware/snprom/smp-and-timers.md``: bits
+       26:22 are the multiplier M, PAL_FREQ_RATIOS returns M/2, and
+       the page itself says what silicon holds is unknown. Reached
+       once by the PAL CPU test.
+   * - Silicon encoding of the MSR 1559 slice bits 21:19
+     - *unknown*
+     - Cited: chips ``software/firmware/snprom/boot-sequence.md`` (SAL_A
+       takes bits 21:19 as ``r33``; zero for a single processor at
+       position 0). The model boots the zero-read path.
+   * - Silicon encoding of the slice bits, from the SHub 2 (Altix 4700) runs
+     - *unknown*
+     - No recorded boot of this machine reaches it: the SHub 2 PROM runs on
+       the Altix 4700 model, and the run's evidence directory is named
+       on the page.
+   * - MSR 1552 bit 2 set after every write
+     - *approximation*
+     - No source for the bit's life. Reached: the PAL polls it after each
+       command and the poll never ends without it. The bit never
+       clears in the model.
+   * - MSR 1730 training loops jump to the end state
+     - *approximation*
+     - Cited: PAL_A and PAL_B loop disassembly (thirteen copies). Reached on
+       every boot.
+   * - Interrupt addressed by ``cr.lid`` goes to the first CPU with that
+       value
+     - *unknown*
+     - No source. Not shown to be reached: it needs firmware to send an
+       interrupt in that window.
+   * - PAL_B self-test: ITC and ``cr.itm`` written 100 ticks ahead
+     - *approximation*
+     - Cited: PAL_B 5.73 at ``0xffeebde0``, read from the stock image; no
+       chips page holds the address. The stock PROM's self-test
+       reaches it.
+   * - Hardware rule for a ``cr.itm`` match the ITC has already passed
+     - *unknown*
+     - No source. Reached: the self-test writes a past match (row above). The
+       model arms nothing; chips
+       ``software/firmware/snprom/smp-and-timers.md`` names an
+       interrupt that fires while the ITC is past ``cr.itm`` as the
+       defect to avoid.
+   * - FP Software Assist for unnormal operands in the listed instructions
+     - *approximation*
+     - Cited by the page: SDM volume 1, 5.4.1.2 (not re-read in this pass).
+       Reached: the PAL FP self-test and SAL_B's ``fnorm`` before
+       printing.
+   * - Reset order of L1, SHub and processors on a real module
+     - *unknown*
+     - No source. The page covers machine reset, not boot; a boot runs from
+       reset once.
+   * - Whether a Linux guest reaches a login after a machine reset
+     - *unknown*
+     - Not shown by any recorded boot. A guest reboot on the current model
+       would settle it; it would also give the SHub warm-reset row a
+       path.
+   * - Whether real memory survives a warm reset
+     - *unknown*
+     - No recorded boot reaches it, and no source gives the answer.
+   * - Checkstop default action (shut down)
+     - *approximation*
+     - Cited by the page: chips ``software/firmware/snprom/pal-b-halts.md``
+       and ``software/firmware/snprom/smp-and-timers.md`` section 4
+       (machine check, INIT and rendezvous). Neither uses the word
+       checkstop, and the default action is the model's. It fires only
+       on a failed access; no recorded boot has one.
+   * - MSR 1640 bit meanings (4, 7, 53, 56, 57), MSR 1558 and 1417, and the
+       empty-slot read result
+     - *unknown*
+     - Cited: chips ``software/firmware/snprom/boot-sequence.md`` (the
+       hand-off sets msr 1640 bit 56) and
+       ``software/firmware/snprom/pal-b-halts.md`` (a stop that sets
+       msr 1640 bit 63, and one that tests bit 4); the other bits have
+       no source. The PROM probes empty slots at boot, but a probe is
+       not shown to raise a check.
+   * - ``fc`` table row (restates the two ``fc`` rows)
+     - *approximation*
+     - Restates the two ``fc`` rows above: SDM volume 3, p. 3:61 (not re-read
+       in this pass) and the SLES 9 installer kernel's use of ``fc``.
+   * - ISP12160 firmware not executed; mailbox and queue commands answered at
+       register level
+     - *approximation*
+     - Cited: chips ``devices/isp12160/README.md`` and
+       ``devices/isp12160/registers.md``; the firmware is not held.
+       Reached: the EFI driver and Linux ``qla1280`` use only the
+       commands answered.
+   * - Status bits other than bit 13 on an empty XIO port
+     - *approximation*, *unknown*
+     - Cited: chips ``devices/shub_ii/README.md`` (check B3 reads ILCSR bit
+       13 only, a software expectation). Reached: the PROM reads the port for I/O
+       discovery.
+   * - IOC4 DMA block: end-block word, byte counts after an abort,
+       table-fault behaviour
+     - *approximation*
+     - Cited: chips ``devices/ioc4/ata.md``, which lists as unknown the
+       endpoint of the 64-bit address, the timing and whether a stop
+       on an idle engine writes, and the public ``sgiioc4`` driver
+       (software expectation). The end-block word, the byte counts
+       after an abort and table-fault behaviour are the page's own
+       reading of that driver. Not shown to be used by a recorded
+       boot. A PROM or driver that reads the end-block word would
+       settle it.
+   * - Force-with-pin on a disabled input
+     - *approximation*, *unknown*
+     - Cited: chips ``devices/pic/README.md`` (flush records, a software expectation;
+       the force-with-pin role is inferred from accessor names only).
+       The SN2 driver calls it when a dispatch ends, so a Linux boot
+       reaches it; the disabled-input case is not shown.
+   * - Forced PIC packet delivered 1000 ns after the force write
+     - *approximation*
+     - Chips ``devices/pic/README.md`` states: force latency unknown, no
+       source gives a delay; a timestamped bus capture or a PIC
+       specification would settle it. Reached: SN2 kernels force at
+       interrupt exit and reach login.
+   * - ``SH_EVENT_OCCURRED`` bit 20: edge latch, no re-latch on acknowledge
+     - *approximation*, *unknown*
+     - Cited: chips ``software/firmware/snprom/l1-requests.md`` (rev
+       ``809eb279bb54``; event bit 20 is the UART interrupt) and Linux
+       2.6.18 (RHEL tree not read). Chips
+       ``devices/shub/interrupts.md`` records that no PROM code reads
+       bit 20. The rule suits every kernel that reaches login.
+   * - NIC station address from ``emu-id``
+     - *approximation*
+     - A project identity rule, not a hardware fact; no source applies. The
+       NIC exists only with ``-nic``.
+   * - Empty PIC slot: type 0 config read returns all ones
+     - *approximation*, *unknown*
+     - Cited: chips ``devices/pic/README.md`` (section "Config read to an
+       empty slot": an empty slot may return ``0xffffffff`` with no
+       machine check, or fail the protected read; either is "absent")
+       and ``software/firmware/snprom/smp-and-timers.md``. Reached:
+       the PROM probes each slot at boot. What a real empty slot
+       returns is unknown.
+   * - Failed processor access is a checkstop, not a machine check
+     - *approximation*
+     - Restates the checkstop row above: chips
+       ``software/firmware/snprom/pal-b-halts.md`` and the page's own
+       machine-check reading; the default action is the model's.
+   * - A later node in a multi-module machine gets no pflash drive
+     - *approximation*
+     - Not shown to be reached by a recorded boot: boots bind stores, and the
+       drive belongs to node 0.
+   * - Every SHub resets to NASID 0
+     - *approximation*
+     - Cited: SAL 5.04 (the PROM assigns 0, 2, 4; software expectation).
+       Reached: the two-module boots reach NASID 2.
+   * - Two nodes on one NASID: both claims off, own overlays answer
+     - *approximation*
+     - No source. Reached: the collision happens before the PROM numbers
+       nodes, which the two-module boots pass.
+   * - Claims give reach into another node's RAM with no directory, latency
+       or routing
+     - *approximation*
+     - No source; coherence and routing are outside the model by design. Not
+       shown whether a boot uses a claim.
+   * - Claim off while every cable of the node is down
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - Node with no cable is a lone node and keeps its claim
+     - *approximation*
+     - No source. Reached: every single-module boot is such a node and
+       reaches ``Shell>``.
+   * - Cut-off node: stores dropped, loads refused
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - SHub 2 address-mode V on a real chip; default V 0
+     - *approximation*, *unknown*
+     - No source. Reached only by a SHub 2 guest, which is the Altix 4700
+       model's; not by a SHub 1 boot.
+   * - SHub 2 address space 2 alias serves plain stores (AMO not modelled)
+     - *approximation*
+     - Cited: chips ``devices/shub/shub2.md`` (software expectation). Reached
+       only by a SHub 2 guest, which is the Altix 4700 model's; not by
+       a SHub 1 boot.
+   * - Other SHub 2 address space 2 behaviour
+     - *unknown*
+     - No source. Reached only by a SHub 2 guest, which is the Altix 4700
+       model's; not by a SHub 1 boot.
+   * - Firmware behaviour with an out-of-range NASID (SHub 2)
+     - *unknown*
+     - Cited: chips ``devices/shub/shub2.md`` and
+       ``software/firmware/snprom/l1-requests.md`` (software
+       expectation). Reached only by a SHub 2 guest, which is the
+       Altix 4700 model's; not by a SHub 1 boot.
+   * - The SHub 2 image's own NASID limits
+     - *unknown*
+     - No source. Reached only by a SHub 2 guest, which is the Altix 4700
+       model's; not by a SHub 1 boot.
+   * - Whether the chip masks, refuses, wraps or aliases an out-of-range
+       NASID
+     - *unknown*
+     - No source. Reached only by a SHub 2 guest, which is the Altix 4700
+       model's; not by a SHub 1 boot.
+   * - Model's alias of own memory at physical 0 for an out-of-range NASID
+     - *approximation*
+     - The model's rule; no source. Reached only by a SHub 2 guest, which is
+       the Altix 4700 model's; not by a SHub 1 boot.
+   * - SHub DMA view stays on for an out-of-range NASID
+     - *approximation*
+     - The model's rule; no source. Reached only by a SHub 2 guest, which is
+       the Altix 4700 model's; not by a SHub 1 boot.
+   * - SHub 2 second processor ``sapic-id`` ``0x0080``
+     - *approximation*
+     - Cited: chips ``devices/shub/shub2.md`` (software expectation). In one
+       model run of the SHub 2 PROM on the Altix 4700 model
+       (``altix-4700-election-proof-2026-11-26``, a throwaway tree):
+       CPU 1 read back ``cr.lid`` ``0x800000``, the id ``0x0080``.
+       That run stopped at an unsupported read, not at a login.
+   * - SHub 2 processor keeps writes to ``cr.lid`` bits 31:16
+     - *approximation*
+     - In the same model run of the SHub 2 PROM
+       (``altix-4700-election-proof-2026-11-26``): CPU 1 kept
+       ``cr.lid`` ``0x800000`` across the write at ``0xff674b80``. A
+       single run in a throwaway tree; no source says what silicon
+       keeps.
+   * - SHub 2 reset window: short image placement and erased tail
+     - *approximation*
+     - Cited for address and size (software expectation; chips
+       ``devices/shub/shub2.md``). The same SHub 2 PROM run
+       (``altix-4700-election-proof-2026-11-26``) executed from the
+       reset window, so a SHub 2 guest reaches it; the erased tail and
+       the layout are the model's.
+   * - SHub 2 reset window read-only; write refused and logged
+     - *approximation*
+     - The model's rule; no source. Reached only by a SHub 2 guest, which is
+       the Altix 4700 model's; not by a SHub 1 boot.
+   * - SHub 2 flash: 16 MiB, top 12 MiB at the reset window
+     - *software expectation*
+     - Read from the SHub 2 PROM's flash routines (chips
+       ``devices/shub/shub2.md``). Reached only by a SHub 2 guest, which is
+       the Altix 4700 model's; not by a SHub 1 boot.
+   * - SHub 2 cable tests prove claims through cables the node holds
+     - *approximation*
+     - Test fixture only; not a guest path.
+   * - NASID beyond V's bits turns off claim and cacheable alias
+     - *approximation*
+     - The model's rule; no source. Reached only by a SHub 2 guest, which is
+       the Altix 4700 model's; not by a SHub 1 boot.
+   * - Node 0 or later modules' flash from a pflash drive (qtest)
+     - *approximation*
+     - Test route only; boots bind stores.
+   * - Module n is rack 1, bay n in its L1 and ``SH_SCRATCH2``
+     - *approximation*
+     - A model choice. Chips ``software/firmware/snprom/l1-requests.md``
+       (request 3) shows the PROM takes the rack from ten bits of the
+       module word and requires a bay below 256, so rack 1 and bay n
+       are within what it takes. Reached: the two-module boots run
+       with these identities.
+   * - Whether the PROM's crawl discovers the ring wirings
+     - *unknown*
+     - In two-module model runs node 0 reaches ``Shell>`` and node 1
+       stops earlier. Chips
+       ``software/firmware/snprom/numalink-neighbours.md`` at ``f849116e89fa``
+       describes the crawl. Node 1 finishing would settle it.
+   * - Stand-in L1 answers for each router
+     - *approximation*
+     - The router's L1 answers requests ``0x0003``, ``0x0013`` and ``0x000e``
+       as a brick of type letter ``D`` with no processor. The three requests
+       and the reply format are a *software expectation* from the PROM image
+       (chips ``software/firmware/snprom/numalink-neighbours.md`` at
+       ``37ce2d2b1daf``, "What the holder does between the lock and its two
+       writes"). That a 350's router reports ``D`` is *inferred*, and no
+       listing or capture of a real router's reply is held. Letter ``O``,
+       the default, makes the PROM read a board information area first, which
+       this L1 does not serve. Slot 0 and slab 0 in the replies are *inferred*.
+   * - Router pins make it an ordinary router
+     - *approximation*
+     - No source. A router answers the PROM's discovery, lock and mailbox
+       requests in the 16-module runs above; whether it routes as hardware
+       does is not shown.
+   * - Dual-plane cycles: how the crawl and loop detector treat them
+     - *unknown*
+     - No source. The dual plane's PROM discovery completes in the runs above
+       (18 objects found); how the loop detector treats the cycles is not
+       shown.
+   * - 2 GiB of RAM per module
+     - *approximation*
+     - The model's choice. The two-module ring boots run at 2 GiB each.
+   * - Cause of the non-fatal EEPROM-read failure messages
+     - *unknown*
+     - Seen in three kept model-run consoles. Chips
+       ``software/firmware/snprom/node-bringup.md`` at ``42a1d16c`` shows the PROM's
+       only EEPROM path is the L1 request ``0x0006`` (DIMM identity,
+       16 slot pairs); the cause of the failure on the second module
+       is not given. The messages do not stop the boot.
+   * - What a non-boot-master processor prints; SHub 2 and 8+ module
+       behaviour
+     - *unknown*
+     - Cited: chips ``software/firmware/snprom/smp-and-timers.md`` at
+       ``676e4e3fa073`` (software expectation). In a model run node 1 stops after local I/O discovery
+       in the two-module boots.
+   * - Whether the PROM found the printed cables
+     - *unknown*
+     - ``Found 2 objects`` prints in a model run. Chips
+       ``software/firmware/snprom/numalink-object-count.md`` at ``62f57626aa31``
+       explains the count; whether it matches the cables built is not shown.
+
+.. _altix350-io10:
+
+IO10 base I/O card: unsupported
+-------------------------------
+
+The machine models the IO9 base I/O card only. The IO10, the standard card on
+the later Altix 350, carries an IOC4 and a Vitesse VSC 7174 SATA controller
+(*software expectation*: Linux's variant test names that pair) and
+drives its disks over SATA; its Ethernet controller is unknown (chips
+``platforms/sn2/io10-board.md``, ``7e7f3d68caf9``). There is no VSC 7174 model.
+No supported guest needs it: every recorded Linux boot here uses the IO9's
+ISP12160 and its SCSI disk. This is a missing device, not an approximation, so
+no row rates it. A guest that must boot from an IO10 needs a VSC 7174 model and
+a source for the card's Ethernet part first.
