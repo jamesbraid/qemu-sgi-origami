@@ -7235,6 +7235,8 @@ static bool sgi_machine_build_sn1_routers(SGIMachineState *s,
             record->synthetic_diagnostics) {
             sgi_sn1_router_enable_synthetic_diagnostics(
                 SGI_SN1_ROUTER(router));
+            /* The R-brick diagnostic reads a masked word back. */
+            qdev_prop_set_bit(router, "table-masks", rbrick);
         }
         object_property_add_child(module, "router", OBJECT(router));
         qdev_prop_set_uint8(router, "chip-revision", record->revision);

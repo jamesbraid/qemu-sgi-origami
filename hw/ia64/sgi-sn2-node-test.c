@@ -57,7 +57,7 @@ typedef struct Sn2NodeTestState {
 
 OBJECT_DECLARE_SIMPLE_TYPE(Sn2NodeTestState, SN2_NODE_TEST_MACHINE)
 
-/* A cable end that is only a network port: a SHub 2 has none of its own yet. */
+/* A cable end that is only a network port, standing in for a SHub 2's. */
 #define TYPE_SN2_TEST_PORT "x-sn2-test-port"
 
 static const TypeInfo sn2_test_port_type = {

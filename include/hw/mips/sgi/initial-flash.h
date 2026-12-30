@@ -156,6 +156,16 @@ bool sgi_altix350_initial_flash(uint8_t *flash, size_t flash_size,
                                 const SGIAltix350PromVariable *variables,
                                 size_t n_variables, Error **errp);
 
+/* The SHub 2 PROM keeps the same log in the first 4 MiB of its flash. */
+#define SGI_SHUB2_VARIABLE_FLASH_SIZE   0x400000
+#define SGI_SHUB2_VARIABLES_GENERATION  0x18        /* little-endian word */
+
+/*
+ * Fill @flash (SGI_SHUB2_VARIABLE_FLASH_SIZE bytes) as an Altix 4700 variable
+ * store: generation 1, NoACPIIO=1 at 0x100, the rest erased.
+ */
+void sgi_shub2_initial_flash(uint8_t *flash);
+
 /* O2 PROM environment: a checksummed flash record, as the PROM writes it. */
 #define SGI_O2_FLASH_SIZE       0x80000
 #define SGI_O2_ENV_OFFSET       0x4000

@@ -449,6 +449,19 @@ static void test_altix350_no_variables(void)
     assert_erased(flash, 0x1c, 0x200000);
 }
 
+/* The SHub 2 flash: the 350's header with generation 1, a NoACPIIO record. */
+static void test_shub2_flash(void)
+{
+    g_autofree uint8_t *flash = g_malloc0(SGI_SHUB2_VARIABLE_FLASH_SIZE);
+
+    sgi_shub2_initial_flash(flash);
+    assert_erased(flash, 0, 0x10);
+    g_assert_cmpmem(flash + 0x10, 12, "IOLP\x01\0\0\0\x01\0\0\0", 12);
+    assert_erased(flash, 0x1c, 0x100);
+    assert_altix_record(flash, 0x100, "NoACPIIO", "1");
+    assert_erased(flash, 0x140, SGI_SHUB2_VARIABLE_FLASH_SIZE);
+}
+
 /* A bad image or variable is refused and leaves the buffer as it was. */
 static void test_altix350_refused(void)
 {
@@ -834,6 +847,7 @@ int main(int argc, char **argv)
                     test_altix350_no_variables);
     g_test_add_func("/sgi-initial-flash/altix350-refused",
                     test_altix350_refused);
+    g_test_add_func("/sgi-initial-flash/shub2-flash", test_shub2_flash);
     g_test_add_func("/sgi-initial-flash/o2-env-layout", test_o2_env_layout);
     g_test_add_func("/sgi-initial-flash/o2-env-replace-add-keep",
                     test_o2_env_replace_add_keep);
