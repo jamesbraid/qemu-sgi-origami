@@ -50,6 +50,7 @@ config SGI_MPTSAS1064
 config ALTIX330
     bool
     select SGI_IA64_STORAGE
+    select BCM570X
     select SGI_SHUB
     select SGI_SN2_NODE
     select SGI_L1
@@ -88,6 +89,7 @@ config PRISM
     select SGI_PIC
     select SGI_NET_CABLE
     select SGI_L1
+    select USB_OHCI_PCI
     imply ATI_R300
     # sgi_graphics_vga_none() tells -vga none from no -vga by the adapter
     # a binary would default to, so the binary needs one.
