@@ -208,6 +208,15 @@ static void test_internal_rams(void)
     qtest_quit(qts);
 }
 
+/* The revision property fills bits 31:28 of the ID register. */
+static void test_revision(void)
+{
+    QTestState *qts = start(NULL, "-global sgi-tiocp.revision=2");
+
+    g_assert_cmphex(rd(qts, CP_ID), ==, ID_VALUE | 2U << 28);
+    qtest_quit(qts);
+}
+
 static void test_config_cycles(void)
 {
     QTestState *qts = start(CARD "3", NULL);
@@ -282,6 +291,8 @@ static void check_pin(const char *spec, unsigned pin)
 {
     QTestState *qts = start(spec, NULL);
     const uint64_t vector = 0x41ULL << 56;
+    /* The word stored is the vector alone, in bits 7:0. */
+    const uint64_t sent = 0x41;
 
     place_card(qts, 2);
     for (unsigned n = 0; n < 8; n++) {
@@ -294,23 +305,38 @@ static void check_pin(const char *spec, unsigned pin)
     wr(qts, CP_INT_ENABLE, 0xff);
     for (unsigned n = 0; n < 8; n++) {
         g_assert_cmphex(ram_q(qts, 0x300000 + n * 0x100), ==,
-                        n == pin ? vector : 0);
+                        n == pin ? sent : 0);
     }
     /* Forced: with the pin only while it is high, always whatever it is. */
     ram_wq(qts, 0x300000 + pin * 0x100, 0);
     wr(qts, CP_FORCE_PIN(pin), 1);
-    g_assert_cmphex(ram_q(qts, 0x300000 + pin * 0x100), ==, vector);
+    g_assert_cmphex(ram_q(qts, 0x300000 + pin * 0x100), ==, sent);
     card_pin(qts, false);
     g_assert_cmphex(rd(qts, CP_INT_STATUS), ==, 0);
     ram_wq(qts, 0x300000 + pin * 0x100, 0);
     wr(qts, CP_FORCE_PIN(pin), 1);
     g_assert_cmphex(ram_q(qts, 0x300000 + pin * 0x100), ==, 0);
     wr(qts, CP_FORCE_ALWAYS(pin), 1);
-    g_assert_cmphex(ram_q(qts, 0x300000 + pin * 0x100), ==, vector);
+    g_assert_cmphex(ram_q(qts, 0x300000 + pin * 0x100), ==, sent);
     /* A new assertion stores again. */
     ram_wq(qts, 0x300000 + pin * 0x100, 0);
     card_pin(qts, true);
-    g_assert_cmphex(ram_q(qts, 0x300000 + pin * 0x100), ==, vector);
+    g_assert_cmphex(ram_q(qts, 0x300000 + pin * 0x100), ==, sent);
+    qtest_quit(qts);
+}
+
+/* A pin with no destination in cp_int_addr stores nothing and is logged. */
+static void test_interrupt_needs_a_destination(void)
+{
+    QTestState *qts = start(CARD "2", NULL);
+
+    place_card(qts, 2);
+    /* Device 2's INTA is pin 1: a vector, but no address to store it at. */
+    wr(qts, CP_INT_ADDR(1), 0x41ULL << 56);
+    wr(qts, CP_INT_ENABLE, 0xff);
+    card_pin(qts, true);
+    g_assert_cmpuint(log_count("has no destination"), ==, 1);
+    g_assert_cmphex(ram_q(qts, 0), ==, 0);
     qtest_quit(qts);
 }
 
@@ -334,10 +360,13 @@ int main(int argc, char **argv)
     g_assert_no_error(err);
     qtest_add_func("/sgi-tiocp/registers", test_registers);
     qtest_add_func("/sgi-tiocp/internal-rams", test_internal_rams);
+    qtest_add_func("/sgi-tiocp/revision", test_revision);
     qtest_add_func("/sgi-tiocp/pci/config-cycles", test_config_cycles);
     qtest_add_func("/sgi-tiocp/pci/pio-windows", test_pio_windows);
     qtest_add_func("/sgi-tiocp/dma/forms", test_dma_forms);
     qtest_add_func("/sgi-tiocp/interrupts", test_interrupts);
+    qtest_add_func("/sgi-tiocp/interrupts/needs-a-destination",
+                   test_interrupt_needs_a_destination);
     ret = g_test_run();
     g_rmdir(tmp_dir);
     g_free(tmp_dir);

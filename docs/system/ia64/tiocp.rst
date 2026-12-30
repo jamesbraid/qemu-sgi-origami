@@ -22,7 +22,7 @@ Sources
 
 - Linux ``arch/ia64/include/asm/sn/tiocp.h``, ``pcibr_provider.h`` and
   ``arch/ia64/sn/pci/pcibr/`` (4.19): the register layout, the DMA address
-  forms and the interrupt set-up. *Software expectation*.
+  forms and the interrupt set-up. *software expectation*.
 - The register description of SGI's diagnostic scan tools for the TIO: every
   register's offset and fields. It gives no reset value and no behaviour.
 - The SHub 2 PROM, SAL 1.54 of snprom 10.54: which part numbers it accepts, and
@@ -33,7 +33,12 @@ Connections
 
 ``dma-memory`` is a required link: the TIO's coretalk space. ``corelet`` is 0 or
 1. MMIO region 0 is the 4 GiB widget space. The PCI bus is ``tiocp0-pci`` or
-``tiocp1-pci``.
+``tiocp1-pci``. ``revision`` (0 to 15, default 0) sets bits 31:28 of the ID
+register. Which revision a real TIOCP reports there is *unknown* (:re:`chips
+devices/tiocp/README.md#open @2f9dc46508b2; unknown; software`): SGI's table
+shows 0 as the reset value of every field, so its 0 says nothing, and the PROM
+never compares the field, so the default 0 is an *approximation* that does no
+harm. No PROM or Linux path tests it (the revision they test is the TIO's).
 
 .. list-table:: Widget space
    :header-rows: 1
@@ -63,9 +68,9 @@ Registers
 
 The ID word has part ``0xe000`` for corelet 0 and ``0xe010`` for corelet 1. The
 PROM takes either for a TIOCP; which corelet has which is an *approximation*.
-The manufacturer, ``0x24``, and revision 0 are *approximations* too. The status
-register reads 0, which is conventional PCI: the blade's buses run PCI-X, so
-that is an *approximation* that software accepts.
+The manufacturer, ``0x24``, and revision 0 are also an *approximation*. The
+status register reads 0, which is conventional PCI: the blade's buses run
+PCI-X, so that is an *approximation* that software accepts.
 
 Registers take 8-byte accesses, and 4-byte loads, which the PROM uses for the ID
 word. All are storage but the ID, the status, the interrupt status, the
@@ -104,11 +109,19 @@ blade in SGI's scan netlist agrees with it (*software expectation* for those
 two: a diagnostic's link list, not a statement about the chip).
 
 A pin that rises while it is enabled stores the vector, bits 63:56 of its host
-address register, in bits 63:56 of an 8-byte word at the coretalk address in bits
-53:3. The fields are the register description's; the store is *inferred*, as for
-the TIOCA. A pin that is already high stores when it is enabled (*inferred*). A
-write to a force-with-pin register stores if the pin is high and enabled, and one
-to a force-always register always.
+address register, in bits 7:0 of an 8-byte word at the coretalk address in bits
+53:3. That the bridge drives the vector on data bits 7:0, the lane of the TIO
+trigger's ``idx`` field, is *inferred* (:re:`chips
+devices/tio/bridge-interrupts-prom.md#the-address-one-slot-of-the-tios-own-interrupt-block-established
+@2f9dc46508b2; inferred; software`). Bits 63:56 are where ``cp_int_addr`` keeps
+the vector, not the data lane. The fields are the register description's. A pin
+that is already high stores when it is enabled (*inferred*). What a pin does
+when its address register holds no coretalk address (bits 53:3 clear) is
+*unknown* (:re:`chips devices/tiocp/README.md#open @2f9dc46508b2; unknown;
+software`): the PROM writes the address before it sets the pin's enable, so the
+model logs it and stores nothing (*approximation*). A write to a force-with-pin
+register stores if the pin is high and enabled, and one to a force-always
+register always.
 
 Reset and migration
 -------------------
