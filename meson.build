@@ -4029,6 +4029,20 @@ if have_sgi_gpu
            suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: true,
            timeout: 3600)
     endforeach
+    # The CPU/GPU parity package: its own workspace, and no adapter fails it.
+    if host_os == 'linux'
+      test('rust-ati-r300-gpu-parity-tests', sh,
+           args: ['-c', 'ulimit -c unlimited 2>/dev/null; exec "$0" "$@"',
+                  sgi_gpu_cargo.full_path(),
+                  'test', '--release', '--locked', '--manifest-path',
+                  meson.project_source_root() / 'rust/ati-r300/gpu-parity/Cargo.toml',
+                  '--target-dir', meson.current_build_dir() / 'cargo-sgi-ati-r300-parity',
+                  '--', '--show-output'],
+           env: {'RUST_TEST_THREADS': '8', 'SGI_GPU': sgi_gpu_mode,
+                 'ATI_R300_REQUIRE_GPU': '1'},
+           suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: true,
+           timeout: 3600)
+    endif
     # The command processor's loom models only build under --cfg loom, so the
     # loop above never compiles them. Their own target directory keeps that
     # flag from rebuilding the other crates' tests.

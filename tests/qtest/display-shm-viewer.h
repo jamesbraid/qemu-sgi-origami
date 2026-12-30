@@ -92,7 +92,8 @@ typedef struct VRegion {
 
 typedef struct VHead {
     bool seen, present;
-    uint32_t flags, mode_serial, width, height, mhz, fourcc, stride;
+    uint32_t flags, mode_serial, source_index, width, height, mhz;
+    uint32_t fourcc, stride;
     uint32_t n_slots, slot[16], pointer_mode, credit;
     uint32_t heads_seen;
 } VHead;
@@ -288,6 +289,7 @@ static inline void v_apply_head(Viewer *v, const uint8_t *d)
     vh->flags = le32(d + 12);
     vh->present = vh->flags & 1;
     vh->mode_serial = le32(d + 16);
+    vh->source_index = le32(d + 20);
     vh->width = le32(d + 24);
     vh->height = le32(d + 28);
     vh->mhz = le32(d + 32);
