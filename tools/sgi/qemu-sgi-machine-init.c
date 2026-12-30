@@ -432,6 +432,10 @@ static void build_item(const SGIStore *item, const Selection *s,
         g_assert(item->size == SGI_KONA_FLASH_SIZE);
         sgi_kona_flash_fresh_image(buf);
         return;
+    case SGI_STORE_INITIAL_SHUB2_FLASH:
+        g_assert(item->size == SGI_SHUB2_VARIABLE_FLASH_SIZE);
+        sgi_shub2_initial_flash(buf);
+        return;
     case SGI_STORE_INITIAL_IO_PROM:
         data = g_bytes_get_data(image->file, &length);
         sgi_io6_initial_flash(buf, item->size, data, length);

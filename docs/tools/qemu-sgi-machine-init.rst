@@ -164,6 +164,12 @@ Each store starts from one of these:
   at 0x7ff1c, which the PROM requires before it accepts the pipe. A
   combination ircombine stores later goes at 0x20000.
 
+``shub2-flash``
+  An Altix 4700 node's 4 MiB flash: erased, apart from a variable log
+  (header at 0x10 with generation 1, first record at 0x100) holding the one
+  variable ``NoACPIIO=1``. The PROM goes in with ``-bios``, so this store has
+  no ``--boot-prom`` and takes no ``--prom-variable``.
+
 ``zero``
   Zero-filled. A selected system Timekeeper, as Origin 300 and Fuel fit,
   and Octane's and the O2's NVRAM and every clock record start this way,

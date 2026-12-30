@@ -269,6 +269,24 @@ bool sgi_altix350_prom_variable_check(const SGIAltix350PromVariable *variable,
     return true;
 }
 
+/* The variable log's header and @n records, over otherwise erased bytes. */
+static void altix_write_variables(uint8_t *flash,
+                                  const SGIAltix350PromVariable *variables,
+                                  size_t n)
+{
+    memcpy(flash + SGI_ALTIX350_VARIABLES_HEADER, sgi_altix350_variables_header,
+           sizeof(sgi_altix350_variables_header));
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *record = flash + SGI_ALTIX350_VARIABLES_FIRST +
+                          i * SGI_ALTIX350_VARIABLE_STRIDE;
+
+        record[0] = SGI_ALTIX350_VARIABLE_TYPE;
+        strcpy((char *)record + 1, variables[i].name);
+        strcpy((char *)record + SGI_ALTIX350_VARIABLE_VALUE,
+               variables[i].value);
+    }
+}
+
 bool sgi_altix350_initial_flash(uint8_t *flash, size_t flash_size,
                                 const uint8_t *firmware, size_t firmware_size,
                                 const SGIAltix350PromVariable *variables,
@@ -298,19 +316,19 @@ bool sgi_altix350_initial_flash(uint8_t *flash, size_t flash_size,
     }
 
     memset(flash, 0xff, flash_size);
-    memcpy(flash + SGI_ALTIX350_VARIABLES_HEADER, sgi_altix350_variables_header,
-           sizeof(sgi_altix350_variables_header));
-    for (i = 0; i < n_variables; i++) {
-        uint8_t *record = flash + SGI_ALTIX350_VARIABLES_FIRST +
-                          i * SGI_ALTIX350_VARIABLE_STRIDE;
-
-        record[0] = SGI_ALTIX350_VARIABLE_TYPE;
-        strcpy((char *)record + 1, variables[i].name);
-        strcpy((char *)record + SGI_ALTIX350_VARIABLE_VALUE,
-               variables[i].value);
-    }
+    altix_write_variables(flash, variables, n_variables);
     memcpy(flash + SGI_ALTIX350_FIRMWARE_OFFSET, firmware, firmware_size);
     return true;
+}
+
+void sgi_shub2_initial_flash(uint8_t *flash)
+{
+    static const SGIAltix350PromVariable noacpiio = { "NoACPIIO", "1" };
+
+    memset(flash, 0xff, SGI_SHUB2_VARIABLE_FLASH_SIZE);
+    altix_write_variables(flash, &noacpiio, 1);
+    /* initlog's generation; the shared 350 header leaves it erased. */
+    stl_le_p(flash + SGI_SHUB2_VARIABLES_GENERATION, 1);
 }
 
 /*

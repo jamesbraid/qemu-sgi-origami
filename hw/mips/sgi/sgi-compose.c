@@ -1040,7 +1040,7 @@ static bool cable_cx_bricks(Compose *c, SGICableList ***tail)
 static void cable_altix350_ring(SGICableList ***tail, const ComposePart **m,
                                 unsigned int count)
 {
-    /* The user's guide draws four modules another way (007-4660-005). */
+    /* The guide draws four modules another way (007-4660-002 Figure 2-7). */
     static const uint8_t four[][4] = {
         { 0, 0, 1, 0 }, { 0, 1, 2, 1 }, { 1, 1, 3, 1 }, { 2, 0, 3, 0 },
     };

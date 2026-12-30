@@ -281,9 +281,6 @@ static bool sn2_node_check(SGISN2NodeState *s, Error **errp)
         error_setg(errp, "sgi-sn2-node: address-mode %u is above %d",
                    s->address_mode, SN2_SHUB2_MAX_ADDRESS_MODE);
         return false;
-    } else if (s->flash_node) {
-        error_setg(errp, "sgi-sn2-node: an sgi-shub2 node has no flash store");
-        return false;
     }
     if (!s->fabric) {
         error_setg(errp, "sgi-sn2-node: the fabric link is not set");
@@ -549,6 +546,8 @@ static bool sn2_node_realize_shub2(SGISN2NodeState *s, Error **errp)
 {
     unsigned v = s->address_mode;
     DeviceState *hub = DEVICE(&s->shub2);
+    BlockBackend *blk;
+    bool owned;
 
     s->shub2_map = (SGISN2AddressMap) {
         .nasid_shift = 40 - v,
@@ -569,6 +568,18 @@ static bool sn2_node_realize_shub2(SGISN2NodeState *s, Error **errp)
                              &error_abort);
     if (s->l1) {
         qdev_prop_set_chr(hub, "chardev", sgi_l1_sn2_link_at(s->l1, s->slab));
+    }
+    /* A bound node, else node 0's -drive if=pflash, is the LBI flash. */
+    if (s->flash_node) {
+        if (!object_property_set_str(OBJECT(hub), "flash", s->flash_node,
+                                     errp)) {
+            return false;
+        }
+    } else {
+        blk = sn2_node_flash_blk(s, &owned, errp);
+        if (blk && !qdev_prop_set_drive_err(hub, "flash", blk, errp)) {
+            return false;
+        }
     }
     if (!sysbus_realize(SYS_BUS_DEVICE(hub), errp)) {
         return false;
@@ -700,6 +711,7 @@ static void sn2_node_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
 
+    RESETTABLE_CLASS(oc)->phases.hold = sn2_node_reset_hold;
     dc->realize = sn2_node_realize;
     dc->user_creatable = false;
     RESETTABLE_CLASS(oc)->phases.hold = sn2_node_reset_hold;
