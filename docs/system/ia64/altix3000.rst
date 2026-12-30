@@ -720,6 +720,24 @@ unless a commit is named; its ``software/firmware/snprom/numalink-neighbours.md`
      - *approximation*
      - None held. Every boot runs it.
      - the 3300's processor options
+   * - A ``cr.itm`` write that a host stall left behind the ITC (by 100 ms at most)
+       raises the timer interrupt
+     - *approximation*
+     - The ITC follows host time, and on silicon the gap between a guest's read of
+       ``ar.itc`` and its write of ``cr.itm`` is a few cycles, so there a match is never
+       behind the ITC on write. The SDM says nothing on it, as for a match that fell due
+       before a rewrite. In a model run of the Debian 7 kernel on the Bx2 with 2 host
+       CPUs for 8 vCPUs, a stall of more than one tick in that gap lost the first tick
+       and stopped the boot at ``Calibrating delay loop`` in 2 of 30 starts of
+       ``f4d4edd85b1c`` and 1 of 30 of a second build (the console tail, ``cr.itm`` and
+       ITC of each stop are in evidence ``ia64-bx2-hang-rate-2026-12-30``). The 100 ms
+       bound is the model's choice: in a four-processor boot trace 753 of 5454 kernel
+       ticks fired more than 4 ms late, 6 of them more than 100 ms. Not raised: a write
+       further behind, a write at or behind an ITC the guest has already read, a rewrite
+       of the same value, and a masked ``cr.itv``. With the change, 40 of 40 Bx2 starts
+       on the same setup reached ``Brought up 8 CPUs``; at the old rate of about 1 in 12
+       that would happen 3% of the time, and it says nothing about rarer stops.
+     - a silicon trace of ``cr.itm`` written after the ITC passed it
    * - Bx2: four nodes and two routers in one CR-brick
      - *established*
      - chips ``platforms/sn2/altix-3700-bx2.md@133f0a24``.
