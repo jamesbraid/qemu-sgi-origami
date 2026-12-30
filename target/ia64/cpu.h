@@ -1510,6 +1510,13 @@ ia64_env_cpu_class_const(const CPUIA64State *env)
     return ia64_env_cpu_class((CPUIA64State *)env);
 }
 
+/* The Montecito-class types: processor family 0x20 (cpuid[3] bits 31:24). */
+static inline bool ia64_env_family_0x20(const CPUIA64State *env)
+{
+    return ((ia64_env_cpu_class_const(env)->cpuid_version >> 24) & 0xff) ==
+           0x20;
+}
+
 static inline uint64_t ia64_cpu_page_size_mask(const CPUIA64State *env)
 {
     return ia64_env_cpu_class_const(env)->insertable_page_size_mask;

@@ -63,6 +63,8 @@ void ia64_system_reset_dahr(CPUIA64State *env);
 #define IA64_MSR_CMD1552         1552
 #define IA64_MSR_CMD1552_DONE    (1ULL << 2)
 #define IA64_MSR_CMD1552_START   (1ULL << 4)
+/* Family 0x20: bit 0 is the thread semaphore (erratum 192), see system.c. */
+#define IA64_MSR_THREAD_SEM      1166
 /* Write value as the MSR's stored contents, as a plain MSR write would. */
 void ia64_system_store_msr(CPUIA64State *env, uint64_t index, uint64_t value);
 /* Cache-array port, see arch/cache-array.c. */

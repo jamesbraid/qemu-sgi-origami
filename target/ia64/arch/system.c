@@ -843,6 +843,20 @@ static uint64_t ia64_madison_msr_write(CPUIA64State *env, uint64_t index,
     return value;
 }
 
+/*
+ * Approximation: no sibling threads are modelled, so the family 0x20 thread
+ * semaphore (MSR 1166 bit 0) is always granted; a write releases it.
+ */
+static uint64_t ia64_thread_sem_read(CPUIA64State *env, uint64_t value)
+{
+    warn_report_once("ia64: MSR 1166 bit 0 always reads 1 (an approximation:"
+                     " the thread semaphore is not modelled)");
+    trace_ia64_msr_estimated_completion(CPU(env_archcpu(env))->cpu_index,
+                                        IA64_MSR_THREAD_SEM, value | 1,
+                                        env->ip);
+    return value | 1;
+}
+
 uint64_t ia64_system_read_msr(CPUIA64State *env, uint64_t index)
 {
     IA64CPU *cpu = env_archcpu(env);
@@ -856,6 +870,9 @@ uint64_t ia64_system_read_msr(CPUIA64State *env, uint64_t index)
 
     if (ia64_env_cpu_class(env)->model == IA64_CPU_MODEL_MADISON) {
         value = ia64_madison_msr_read(env, index, value);
+    }
+    if (index == IA64_MSR_THREAD_SEM && ia64_env_family_0x20(env)) {
+        value = ia64_thread_sem_read(env, value);
     }
     ia64_log_unimplemented_msr(env, index, value, false);
     return value;
@@ -889,6 +906,9 @@ void ia64_system_write_msr(CPUIA64State *env, uint64_t index, uint64_t value)
     /* Write-through storage: a read returns the last value written. */
     if (ia64_env_cpu_class(env)->model == IA64_CPU_MODEL_MADISON) {
         value = ia64_madison_msr_write(env, index, value);
+    }
+    if (index == IA64_MSR_THREAD_SEM && ia64_env_family_0x20(env)) {
+        value = 0;
     }
     old = index == IA64_MSR_L3_ENABLE ? ia64_system_peek_msr(env, index) : 0;
     ia64_system_store_msr(env, index, value);

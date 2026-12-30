@@ -1114,6 +1114,10 @@ rating, the evidence for and against and what would settle it.
      - ``arch/rse.c``
      - Approximation. For: the two family ``0x20`` PAL_A images carry a signature no known rule verifies, and the PROM stops before any output without an accept. Against: a corrupted family ``0x20`` image is accepted, and the real check and key are unknown.
      - Intel's description of PAL authentication, or the result of the call on a 9000-series part with an altered image.
+   * - On a Montecito-class CPU type, MSR 1166 bit 0 always reads 1 and a write of MSR 1166 stores 0; MSR 690 and MSR 1167 are plain storage
+     - ``arch/system.c``
+     - Approximation. For: every constant-index read of MSR 1166 in PAL_A 7.46 and 1.08 and PAL_B 9.68 and 1.14 spins until bit 0 is 1 and every write stores ``r0`` (established as code); chips ``software/firmware/snprom/itanium-family-0x20.md`` and ``devices/montecito/README.md`` read it as the thread semaphore of Intel erratum 192 (inferred). MSR 690 bit 48 is a retry flag the software sets and clears itself, which plain storage satisfies (inferred). Against: the semaphore is shared by the two threads of a core and the model has no sibling threads, so no other holder ever exists; whether the read takes the semaphore, its reset value and its scope are unknown. MSR 1167 is inferred not to be plain storage, since the PAL reads it back through itself and tests bit 15, and the model keeps plain storage for it. Madison types keep plain storage for all three.
+     - Reads of MSR 1166 from both threads of a 9000-series part, or Intel's PAL description; a trace of MSR 1167 read through itself.
    * - MSR 1632 to 1635 writes are accepted and discarded
      - ``arch/system.c``
      - Approximation. For: the firmware writes them and nothing reads them. Against: their function is unknown.

@@ -2697,6 +2697,85 @@ static void test_halt_word_halts_after_an_earlier_array_command(void)
     halt_stays_halted(true);
 }
 
+/* Append "store r12 at the next result slot (r10) and advance r10". */
+static void store_result(QTestState *s, uint64_t *at)
+{
+    bundle(s, *at, 1, st8(10, 12), adds(10, 8, 10), NOP);
+    *at += 16;
+}
+
+/*
+ * Read MSR 1166 fresh, after writing 0xff, and MSRs 690 (bits 48 and 45) and
+ * 1167 after a write each. Results at 0x1000 to 0x1018, marker at 0x1020.
+ */
+static QTestState *run_semaphore_msrs(const char *cpu)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint64_t at = 0x2000;
+
+    step(s, &at, adds(10, 0x1000, 0));
+    step(s, &at, adds(7, 1166, 0));
+    step(s, &at, adds(12, -1, 0));
+    step(s, &at, from_msr(12, 7));
+    store_result(s, &at);
+    step(s, &at, adds(9, 0xff, 0));
+    step(s, &at, to_msr(7, 9));
+    step(s, &at, adds(12, -1, 0));
+    step(s, &at, from_msr(12, 7));
+    store_result(s, &at);
+    load_const(s, &at, 9, 0x1c40, (1ULL << 48) | (1ULL << 45));
+    step(s, &at, adds(7, 690, 0));
+    step(s, &at, to_msr(7, 9));
+    step(s, &at, adds(12, -1, 0));
+    step(s, &at, from_msr(12, 7));
+    store_result(s, &at);
+    step(s, &at, adds(9, 0x48e, 0));
+    step(s, &at, adds(7, 1167, 0));
+    step(s, &at, to_msr(7, 9));
+    step(s, &at, adds(12, -1, 0));
+    step(s, &at, from_msr(12, 7));
+    store_result(s, &at);
+    step(s, &at, adds(10, 0x1020, 0));
+    step(s, &at, adds(13, 0x42, 0));
+    step(s, &at, st8(10, 13));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    return s;
+}
+
+/*
+ * Family 0x20: MSR 1166 bit 0 always reads 1 and a write releases it (stores
+ * 0); MSRs 690 and 1167 stay plain storage. Madison keeps plain storage.
+ */
+static void test_msr1166_is_a_semaphore_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+    QTestState *s;
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        s = run_semaphore_msrs(types[i]);
+        run_to_marker_at(s, 0x1020);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 1);
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 1);
+        g_assert_cmphex(qtest_readq(s, 0x1010), ==,
+                        (1ULL << 48) | (1ULL << 45));
+        g_assert_cmphex(qtest_readq(s, 0x1018), ==, 0x48e);
+        qtest_quit(s);
+    }
+}
+
+static void test_msr1166_is_storage_on_madison(void)
+{
+    QTestState *s = run_semaphore_msrs("madison-1600-3m");
+
+    run_to_marker_at(s, 0x1020);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0);
+    g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0xff);
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, (1ULL << 48) | (1ULL << 45));
+    g_assert_cmphex(qtest_readq(s, 0x1018), ==, 0x48e);
+    qtest_quit(s);
+}
+
 /*
  * The platform assigns cr.lid bits 31:16; they read back as set, survive a
  * guest write and hold no other bits.
@@ -7195,6 +7274,10 @@ int main(int argc, char **argv)
                    test_halt_word_stays_halted_without_an_interrupt);
     qtest_add_func("ia64/halt-word-halts-after-an-earlier-array-command",
                    test_halt_word_halts_after_an_earlier_array_command);
+    qtest_add_func("ia64/msr1166-is-a-semaphore-on-montecito",
+                   test_msr1166_is_a_semaphore_on_montecito);
+    qtest_add_func("ia64/msr1166-is-storage-on-madison",
+                   test_msr1166_is_storage_on_madison);
     qtest_add_func("ia64/sapic-id-is-the-platform-assignment",
                    test_sapic_id_is_the_platform_assignment);
     qtest_add_func("ia64/smp-fetchadd-loses-no-increment",
