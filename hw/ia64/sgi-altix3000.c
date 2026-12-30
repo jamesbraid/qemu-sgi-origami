@@ -69,8 +69,8 @@ static const Altix3000Topology altix3000_topologies[] = {
 };
 
 /*
- * CR-brick NI cables: node, NI, router (0 is A), router port (1 is A). The NI
- * of nodes 2 and 3 is a guess.
+ * CR-brick NI cables: node, NI, router (0 is A), router port (1 is A). The L1's
+ * port table gives the NI of nodes 2 and 3 (a software expectation).
  */
 static const struct {
     uint8_t node, ni, router, port;
@@ -90,6 +90,7 @@ struct Altix3000State {
     bool io9_ethernet_first;
     MemoryRegion node_ram[ALTIX3000_MAX_NODES];
     DeviceState *l1;
+    DeviceState *router[ALTIX3000_MAX_ROUTERS];
     SGIXioLink host_link[2];
     SGIXioLink outer_link[2];
     /* mac= and emu-id=: the NIC's station address when -nic gives none. */
@@ -212,29 +213,20 @@ static void altix3000_add_internal_link(Altix3000State *s,
 }
 
 /*
- * The CR-brick's routers, each with an L1 of its own that has no console, and
- * the NI cables to them. The rear ports stay uncabled.
+ * The CR-brick's routers, on the brick's one L1 (slabs 4 and 5 after the four
+ * nodes), and the NI cables to them. The rear ports stay uncabled.
  */
 static void altix3000_add_routers(Altix3000State *s, SGISN2NodeState *node[])
 {
-    DeviceState *router[ALTIX3000_MAX_ROUTERS];
+    DeviceState **router = s->router;
 
     for (unsigned r = 0; r < s->topology->routers; r++) {
         g_autofree char *name = g_strdup_printf("cbrick-router-%c", 'a' + r);
-        g_autofree char *l1_name = g_strdup_printf("%s-l1", name);
-        DeviceState *l1 = qdev_new(TYPE_SGI_L1_SN2);
 
-        object_property_add_child(OBJECT(s), l1_name, OBJECT(l1));
-        qdev_prop_set_uint32(l1, "brick-type", s->topology->brick_type);
-        qdev_prop_set_uint32(l1, "rack", ALTIX3000_RACK);
-        qdev_prop_set_uint32(l1, "bay", ALTIX3000_BAY);
-        qdev_prop_set_uint32(l1, "partition", ALTIX3000_PARTITION);
-        qdev_realize_and_unref(l1, NULL, &error_fatal);
-        qemu_register_resettable(OBJECT(l1));
         router[r] = qdev_new(TYPE_SGI_NL4_ROUTER);
         object_property_add_child(OBJECT(s), name, OBJECT(router[r]));
         qdev_prop_set_chr(router[r], "chardev",
-                          sgi_l1_sn2_link(SGI_L1_SN2(l1)));
+                          sgi_l1_sn2_router_link(SGI_L1_SN2(s->l1), r));
     }
     for (unsigned i = 0; i < ARRAY_SIZE(altix3700bx2_cables); i++) {
         unsigned n = altix3700bx2_cables[i].node;
@@ -258,8 +250,16 @@ static void altix3000_add_routers(Altix3000State *s, SGISN2NodeState *node[])
                                  &error_abort);
         qdev_realize_and_unref(cable, NULL, &error_fatal);
     }
+}
+
+/*
+ * After the SHubs: a reset walks each phase over the latest realized first, and
+ * the brick releases its routers before its SHubs.
+ */
+static void altix3000_realize_routers(Altix3000State *s)
+{
     for (unsigned r = 0; r < s->topology->routers; r++) {
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(router[r]), &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(s->router[r]), &error_fatal);
     }
 }
 
@@ -350,6 +350,7 @@ static void altix3000_init(MachineState *machine)
         qdev_prop_set_chr(s->l1, "chardev", serial_hd(0));
     }
     qdev_prop_set_uint32(s->l1, "links", nodes);
+    qdev_prop_set_uint32(s->l1, "router-links", s->topology->routers);
     qdev_prop_set_uint32(s->l1, "brick-type", s->topology->brick_type);
     qdev_prop_set_uint32(s->l1, "io-brick-type", ALTIX3000_IO_BRICK_TYPE);
     qdev_prop_set_uint32(s->l1, "cpus", machine->smp.cpus / nodes);
@@ -362,7 +363,7 @@ static void altix3000_init(MachineState *machine)
     qdev_prop_set_uint32(s->l1, "bay", ALTIX3000_BAY);
     qdev_prop_set_uint32(s->l1, "partition", ALTIX3000_PARTITION);
     qdev_realize_and_unref(s->l1, NULL, &error_fatal);
-    /* Registered before the sysbus root, so a reset enters the L1s first. */
+    /* Registered before the sysbus root, so a reset enters the L1 first. */
     qemu_register_resettable(OBJECT(s->l1));
 
     for (unsigned i = 0; i < nodes; i++) {
@@ -406,6 +407,7 @@ static void altix3000_init(MachineState *machine)
         qdev_realize_and_unref(dev, NULL, &error_fatal);
         sgi_sn2_fabric_add_node(fabric, node[i]);
     }
+    altix3000_realize_routers(s);
     altix3000_add_io9(s, altix3000_add_ix_brick(s, node));
 }
 

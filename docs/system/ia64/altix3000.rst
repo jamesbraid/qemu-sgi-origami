@@ -18,8 +18,9 @@ The machine builds both nodes with the node device the Altix 350 uses
 SAL, EFI or boot tables and does not change a processor's reset entry.
 
 Behaviour that no source describes is an *approximation*, *inferred* or
-*unknown*, and the table near the end lists each one with its evidence. Whether
-a guest kernel works is not claimed.
+*unknown*, and the table near the end lists each one with its evidence. What a
+Linux guest did on the model is under "Open" at the end; it shows the model's
+behaviour, not what a real 3300 does.
 
 Sources
 -------
@@ -31,8 +32,8 @@ and the IO9 slot conflict. Its second-node identity and neighbour pages
 of a second node. Both are readings of the SGI Altix 3000 user's guide
 (007-4579-001) and of the shipped L1 and PROM images, and none is independently
 reviewed. A reading of a shipped image is a *software expectation*. The
-qualified PROM is the Altix 350's, ``shub1snprom.bin`` from snprom 10.54 build
-70399 (SAL 5.04), SHA256
+qualified PROM is the Altix 350's, :src:`snprom-10.54-shub1` (build
+70399, SAL 5.04), SHA256
 ``51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617``. No
 firmware bytes are distributed with QEMU. The facts rated *inferred* for a real
 C-brick's topology listing and its cabling to an IX-brick and an Altix 350 node
@@ -53,10 +54,13 @@ Machine
 
 The ``altix3000`` machine is an Altix 3300 of two nodes, and ``altix3700bx2`` a
 3700 Bx2 of four: a C-brick has two nodes, and how C-bricks are
-cabled to each other is *unknown*. ``-smp`` is 4,
+cabled to each other is *unknown* (the guide does not print it: chips
+``platforms/sn2/altix-3000.md@2992fba75``, "Multi-C-brick cabling"; no machine
+has two C-bricks, so no boot reaches it). ``-smp`` is 4,
 two processors on each node, and ``-m`` is exactly 4 GiB. The one CPU model is
 the Madison at 1.6 GHz with 3 MiB of cache; that the 3300 offers it is an
-*approximation*, since its processor options are not read. The machine refuses
+*approximation*, since its processor options are not read (every boot runs this
+part; a 3300 boot log's processor banner would settle it, and none is held). The machine refuses
 direct kernel loading and ``-numa``: the machine core refuses ``-numa``,
 because the machine has no NUMA hooks.
 
@@ -74,12 +78,16 @@ Each node is one ``sgi-sn2-node``: a SHub, two processors on slices 0 and 2,
 2 GiB of memory, a boot flash and the junk-bus 16550 that talks to the L1.
 Node *i* has index *i*, slab *i* and the brick's rack 1, bay 1 and partition 0.
 The rack, bay and partition are the model's choice (*approximation*), as on the
-Altix 350, and the node and its L1 link agree on them.
+Altix 350, and the node and its L1 link agree on them. The PROM takes them from
+its L1 and accepts any value (chips ``software/firmware/snprom/numalink-neighbours.md``
+at ``88066b666``, "Identity of one node", *software expectation*); the L1's own defaults are
+not in any source read, and every boot names ``module/001c01`` (in a model run).
 Its memory is the *i*-th 2 GiB of the machine's RAM. Splitting 4 GiB into two
 2 GiB nodes is an *approximation*, as the 350's 2 GiB is, with the 350's SPD
-answers.
+answers; Linux reports about 1.97 GB for each node (in a model run).
 
-Both SHubs reset to NASID 0 (*approximation*, as for the 350). The PROM numbers
+Both SHubs reset to NASID 0 (*approximation*, as for the 350: no source gives the
+reset value, and the PROM numbers the nodes before a boot depends on it). The PROM numbers
 them: with the SAL 5.04 defaults, in list order, node 0 takes NASID 0 and node 1
 NASID 2 (*software expectation*). Until then each node sees only its own memory
 and registers, and a claim of a node's memory in the shared address space is on
@@ -117,15 +125,21 @@ processors and each slab's presence and enable. One L1 for both nodes is a
 L1 for each C-brick (printed page 33, *established*).
 
 The model sends both nodes' console text through the L1 to the first serial
-port in arrival order with no node tag. The L1 starts outside console mode, and
-Ctrl-D on the serial port enters it (*software expectation*, L1 1.62.1). Until
+port in arrival order with no node tag, as the Bx2's L1 does (*software expectation*,
+L1 1.62.1: chips ``platforms/sn2/altix-3700-bx2.md`` at ``d3ca2a0e``, "Console
+and reset"). The L1 starts at its command processor, outside console mode;
+Ctrl-D on the serial port enters console mode and Ctrl-T leaves it (same page),
+and out of console mode the L1 discards node output. Until
 then the serial port stays empty although the PROM runs: a launcher run of the 3300
 without the byte left it at zero bytes and a run with it printed the PROM
 transcript (in a model run). The launcher's PROM run sends the byte to a brick L1 with
 more than one link, with the guest stopped until it is sent, so the console starts
 at the first banner (in a model run, one run each of the 3300 and the Bx2). Which
-node of the pair becomes the partition master and what a node that is not the
-master prints on the master-only stream are *unknown*.
+node of the pair becomes the master is the PROM's election, not the model's: the
+highest score wins and the earlier list entry takes a tie (*software expectation*, chips
+``software/firmware/snprom/numalink-neighbours.md`` at ``88066b666``, "Candidate arrays and the election").
+The L1 has no master node: console mode prints every node's output (*software expectation*,
+same page), as the model does, so a boot shows each node's lines (in a model run).
 
 Network
 -------
@@ -137,7 +151,12 @@ brick's cable to another machine on NI1 (*inferred*). The guide gives each node
 one external NUMAlink connector (printed page 105, *established*). The model leaves NI1 and the
 external connectors uncabled. How a routerless C-brick keeps the two clocks
 in step is *unknown*: the slave node reads the master node's counter
-(*approximation*, see the SHub page).
+(*approximation*, see the SHub page). The PROM sets every node but the first to
+follow another clock source (``rtc_ctl`` source select 2, field names from the
+2.4 SHub header, chips ``software/firmware/snprom/smp-and-timers.md`` at
+``676e4e3fa073``); whether such a node counts on its own until that clock
+arrives is open there ("Unknown", ``software/firmware/snprom/numalink-neighbours.md`` at ``88066b666``).
+Every boot takes the path (in a model run: node 1's counter equals node 0's, below).
 
 .. _altix3000-ix-brick:
 
@@ -163,13 +182,15 @@ Altix 350 node, Linux placed the IX-brick's buses on the C-brick's node 1 only
 3300 console capture records one line, ``Found I/O brick attached to
 module/001c04/slab/0/node``, on a system with two C-bricks, and reads it as the
 IX-brick hanging from the first C-brick's node 0 (chips
-``platforms/sn2/altix-3000.md@a6676fe9``; the module number is as printed, the
+``platforms/sn2/altix-3000.md@2992fba75``; the module number is as printed, the
 reading of it as the first C-brick is chips'). That page quotes no such line for
 any other node, and whether the capture printed one is *unknown*. The model
 attaches the IX-brick to both of its nodes, XIO 10 to node 0 and XIO 11 to node
 1, so it offers a peer on a node where the capture shows none: an
 *approximation*. The check that settles it for a 3300 is which nodes print ``Found I/O
-brick`` in a boot log of a 3300, with a single C-brick or two. The SHub's link
+brick`` in a boot log of a 3300, with a single C-brick or two. The model prints
+the line for both nodes of the 3300 and for nodes 1 and 3 of the Bx2 (in a model
+run), which follows from its attachment and says nothing about hardware. The SHub's link
 status bit 13, which the PROM reads to decide that a brick is attached, reads 1
 only when an XIO peer is linked to the node (*software expectation*,
 :doc:`shub`). Both nodes of this model have a peer, so both read link up and
@@ -187,7 +208,10 @@ independently reviewed. The driver guide's Figure 2-3
 swaps the Ethernet and SCSI labels. ``io9-ethernet-first=on`` swaps the two for
 debugging and is not a hardware choice. The IOC4's ATA channel takes the first two
 ``-drive if=ide`` drives and its time-of-day chip reads host UTC, as on the 350.
-The chip's RAM is not cleared by a reset, as on the 350 (*approximation*).
+The chip's RAM is not cleared by a reset, as on the 350 (*approximation*: no
+source gives it, and no boot resets the chip). A RHEL 5.11 boot sets its clock
+to the host's UTC time (in a model run, the ``Setting clock`` line); that the
+host's time is used is the model's choice.
 
 The PROM gives all three PICs the same interrupt target: the host SHub's own
 widget id, in bits 51:48 of the PIC's word at ``+0x38``, whatever the PIC (the
@@ -210,16 +234,21 @@ nodes' links. That the node's L1 forwards a type 4 request to the IX-brick's
 own L1 is *inferred*; the model has one L1 for both.
 
 Which devices the PROM attaches on the IO9's bus depends on that answer (chips
-``d8d595b5``, the stock PROM, SAL 5.04, *software expectation*). It probes
+``6fe34cf93``, the stock PROM, SAL 5.04, *software expectation*). It probes
 devices 1 to 4 and keeps a valid-device mask of 3, devices 1 and 2, unless the
 bus is head 0 of widget 12, the L1 reported ``=`` and an IOC4 answered in one
 of the probed slots; then the mask is ``0xf``. The model presents all three:
 the IOC4 at device 1 of head 0 of widget 12, ``=`` from the L1 and the ISP12160
 and BCM5701 at devices 3 and 4. The PROM keeps the IOC4 flag per node, so the
 order in which it attaches the PICs matters. What the PROM does with devices 3
-and 4 under a mask of 3 was not traced (*unknown*), and no run of the stock PROM
-on this machine has shown the mask widen or the SCSI and Ethernet devices
-attach (*unknown*).
+and 4 under a mask of 3 was not traced (*unknown*), and no boot reaches it,
+because the model meets the conditions for ``0xf``. The mask did widen for the
+SCSI device: the stock PROM's EFI shell lists the ISP12160's disk as
+``Pci(3|0)/Scsi(Pun3,Lun0)`` and boots from it, on the 3300 and the Bx2
+(in a model run; the consoles are kept in the evidence store, directories
+``ia64-3300-lane-2026-12-24`` and ``ia64-bx2-lane-2026-12-24``).
+That the Ethernet device attaches is shown by no boot (*unknown*); an EFI
+device listing in a model run would show it.
 
 Catalogue
 ---------
@@ -253,10 +282,13 @@ card, with its IOC4, ISP12160 and BCM5701, behind a PIC crossbar.
 - The PROM is the Altix 350's. That the 3300 runs it is *inferred*.
 - Memory is 2 GiB for each node, an *approximation* as for the Altix 350. The
   processor is the Madison at 1.6 GHz, also an *approximation* for the 3300.
+- An installed RHEL 5.11 disk boots to a login (under "Open", in a model run).
 
 Only one C-brick is offered. A 3300 of two or three C-bricks has no routers, and
 how its C-bricks are cabled to each other is *unknown*, as are which node links
-join and which C-brick XIO connectors the IX-brick reaches.
+join and which C-brick XIO connectors the IX-brick reaches (none is printed in
+the guide, chips ``platforms/sn2/altix-3000.md@2992fba75``, and no cabling guide
+is held; a boot cannot reach them).
 
 .. _altix3700bx2:
 
@@ -268,9 +300,7 @@ holds four SHub 1 nodes, each with two Itanium 2 processors and 2 GiB of
 memory, two NUMAlink 4 routers and one L1. Nodes 1 and 3 reach the IX-brick by
 XIO. The guide is the Altix 3700 Bx2 user's guide, 007-4377-002; this page
 cites it through the chips repository's page ``platforms/sn2/altix-3700-bx2.md``
-at ``eb8c68aa`` (the CR-brick facts reviewed, the internal wiring table, the
-R-brick paragraph, the SHub revision paragraph and the L1 identity section
-not), and takes no figure from the guide directly.
+at ``133f0a24`` (the L1 identity section is not independently reviewed), and takes no figure from the guide directly.
 
 .. code-block:: shell
 
@@ -287,13 +317,13 @@ CR-brick
 
 - The CR-brick holds up to four nodes, each a SHub and two processors, and two
   NL4 router ASICs, each reaching four of the eight rear connectors
-  (*established*, ``platforms/sn2/altix-3700-bx2.md@eb8c68aa``, reviewed). The
+  (*established*, ``platforms/sn2/altix-3700-bx2.md@133f0a24``). The
   model fits all four nodes. That a brick holds either none or all eight
   processors is the design's own reading of the guide's system drawing, not on
-  that page and not reviewed (*inferred*); the page says "up to eight".
+  that page (*inferred*); the page says "up to eight".
 - The node chip is labelled SHub 1.2 on an IP57 node card in the guide's
-  figures (*established*). Only the vendor's package listing is *established*:
-  it names the Bx2 for the SHub 1 PROM image, which chips
+  figures (*established*). The vendor's package listing names the Bx2 for the SHub 1 PROM
+  image (*software expectation*: a text file in a firmware package), which chips
   ``software/firmware/snprom/images.md@16859347`` calls vendor intent, not
   evidence of a boot. The image reached ``Shell>`` on the model in one launcher run
   of a build that listed the topology as implemented (in a model run, below).
@@ -314,7 +344,7 @@ Routers and cables
 
 The two routers are ``sgi-nl4-router`` devices (:ref:`sgi-nl4-router`) named
 ``cbrick-router-a`` and ``cbrick-router-b``. The guide's block diagram draws
-every node's two NI pins, one to each router (``platforms/sn2/altix-3700-bx2.md@eb8c68aa``,
+every node's two NI pins, one to each router (``platforms/sn2/altix-3700-bx2.md@133f0a24``,
 unreviewed; the lines cannot be checked in the figure's text layer). The model
 cables them as this table, a router port number being its letter from A as 1:
 
@@ -339,41 +369,56 @@ cables them as this table, a router port number being its letter from A as 1:
 
 Read across a row: node 0's NI0 is on router A and its NI1 on router B; for node
 2 the near router is B, so its NI0 is on router B port D and its NI1 on router
-A port B. That each node has one link to each router and the router-port letter
-of each of the eight links is *inferred*. Which pin of nodes 2 and 3 is NI0 is an
-*approximation*: the guide's labels for those two boards could not be matched to
-pins, and treating the pin on the node's own side as NI0 follows nodes 0 and 1.
-A capture of a SHub's NI0 and NI1 link-status registers on a real CR-brick
-would settle it. The eight cables are midplane cables named
+A port B. Each node has one link to each router and the router-port letter of each of the
+eight links is *established* by the guide's Figure 5-2 (007-4377-002, chips
+``platforms/sn2/altix-3700-bx2.md`` at ``133f0a24``). The CR-brick L1's own port
+table names every link as router board, node and NI pin and agrees with all eight
+(*software expectation*; sysco ``software/firmware/l1/arm-vortix-channels-1.62.1.md``
+at ``f9e4da34``, chips ``platforms/sn2/altix-3700-bx2.md`` at ``133f0a24``,
+"The L1's view of the links and routers"). The table also gives the pins the figure does not: nodes 2
+and 3 have NI0 on router B (*software expectation*), as the model has them (``/sgi-altix3000/bx2/wiring`` reads
+each port's node and NI). The eight cables are midplane cables named
 ``cbrick-node<n>-ni<k>-link``, and a test can take any one down.
 
 The rear connectors, ports A, F, G and H of each router, are not cabled. The
 guide's rear panel lists the eight in an upper and a lower row; which row
-belongs to which router is *unknown*, and the model assigns none. No CR-brick to
-CR-brick or R-brick cable map is held or read (*unknown*), so no other brick is
-modelled. The routers store the PROM's route tables and do not route by them
+belongs to which router is *inferred*: the upper row router A's and the lower
+row router B's, from the boards' places in Figure 5-2 (chips ``platforms/sn2/altix-3700-bx2.md``
+at ``e50744c1``, Notes; the figure itself joins neither row to a router, and the
+L1 holds no cable map). The model assigns none. No CR-brick to CR-brick or R-brick cable map is held or read
+(*unknown*: the guide says only that R-brick ports B to E normally take
+CR-bricks, chips ``platforms/sn2/altix-3000.md@2992fba75``), so no other brick is modelled and
+no boot reaches the rows. The routers store the PROM's route tables and do not route by them
 (:ref:`sgi-nl4-router`); a request is forwarded by its route nibbles.
 
-Each router has an ``sgi-l1-sn2`` of its own with no console, set to the
-CR-brick's type letter, rack and bay, and the router's mailbox is wired to its
-link. A test checks the type letter and that a reply arrives; the rack and bay
-equal the L1's defaults, so no test tells them from unset. The real brick has one L1 (the guide, printed page 67,
-*established*), and how the router ASICs' mailboxes reach it is *unknown*, so
-three L1 devices stand for one (*approximation*). Both router L1s answer
-identically, so the PROM sees two routers that report the same module, slot
-and slab (*approximation*); a Bx2 capture or the CR-brick L1's code would
-settle what they should report. The router's revision and its position pins are
-the router device's own (*approximation*).
+The brick's one ``sgi-l1-sn2`` answers both routers, each on a channel of its
+own after the four nodes' (``router-links``): both get the same module word
+(rack 1, bay 1), type ``@`` and slot 0, and router A is slab 4 and router B slab
+5 (*software expectation*, the CR-brick L1 firmware: chips ``platforms/sn2/altix-3700-bx2.md``
+at ``133f0a24``, "The L1's view of the links and routers"; the nodes are slabs 0
+to 3). The router's mailbox is wired to its channel. The real L1 reaches the
+router ASICs through scan chains, which the model replaces by that direct wiring
+(*approximation*; the L1's end of the mailbox is *inferred*, chips
+``software/firmware/snprom/numalink-neighbours.md`` at ``88066b666``, "The router's L1 mailbox"). Every Bx2
+boot's router count goes through it (in a model run). The answers of two routers
+must differ or the PROM merges them into one object (*software expectation*, chips
+``software/firmware/snprom/numalink-object-count.md`` at ``133f0a24``), and the
+slabs do that. The NUMAlink 4 router's register 0 revision and position field (bits 47:44,
+chips ``devices/router_nl4/registers.md`` at ``41f9ef5c``) are the router
+device's own (*approximation*); the PROM's walk reads only register 0's part,
+arrival port and position from a router (same page), so no boot reads the
+revision.
 
 L1 and consoles
 ~~~~~~~~~~~~~~~
 
 One ``sgi-l1-sn2`` with four links serves the brick, link *n* answering slab *n*
-(*inferred* from the 3300's reading). Its all-slab reply names four nodes and
+(*inferred* from the 3300's reading; the CR-brick L1's firmware numbers the four
+nodes 0 to 3, chips ``platforms/sn2/altix-3700-bx2.md`` at ``133f0a24``). Its all-slab reply names four nodes and
 eight processors. The brick type is ``0x40``, the character ``@``
 (*inferred*): the controller firmware stores that letter for a brick that sets
 up four IP57 nodes and two NL4 routers, and the PROM folds it to the compute
-brick's ``c`` (*software expectation*, ``platforms/sn2/altix-3700-bx2.md@eb8c68aa``,
+brick's ``c`` (*software expectation*, ``platforms/sn2/altix-3700-bx2.md@133f0a24``,
 unreviewed). No string in the firmware names a CR-brick, so the tie rests on the
 node and router counts, and the real brick's board record is *unknown*. The
 firmware reading excludes ``c`` and the 3300's ``5``, and nothing held tells
@@ -396,7 +441,7 @@ IX-brick
 The IX-brick is the 3300's. XIO 10 joins node 1's XIO port to the crossbar's
 port A and XIO 11 joins node 3's to port B, so only those two nodes see the
 three PICs; nodes 0 and 2 have no XIO port in the model. That nodes 1 and 3 are
-the two the guide brings out is *established* (``platforms/sn2/altix-3700-bx2.md@eb8c68aa``,
+the two the guide brings out is *established* (``platforms/sn2/altix-3700-bx2.md@133f0a24``,
 reviewed), and that they take XIO 10 and 11 in that order is *inferred* from the
 PX-brick's drawing. The PX-brick is not modelled. The IO9 numbers, the PIC
 interrupt target and its inferred value are as for the 3300, with node 1 on host
@@ -426,20 +471,22 @@ The topology is ``lifecycle: implemented``: the stock PROM reaches ``Shell>`` an
 an installed RHEL 5.11 disk boots to a login (below). It is the machine
 ``altix3700bx2``, and the 3300 is ``altix3000``.
 
-- That the Bx2 node chip is a SHub 1 and the PROM the Altix 350's is
-  not shown to boot (above).
-- The four nodes, two routers and eight cables are *inferred* (the node-to-port
-  assignment) with the pin of nodes 2 and 3 an *approximation*.
-- The rear connectors are catalogued, not cabled, and their row is *unknown*.
+- That the Bx2 node chip is a SHub 1 is *established* by the guide's figure.
+  That the Altix 350's PROM is the Bx2's is the vendor's listing (*software
+  expectation*, vendor intent and not a boot), and it boots here (above);
+  that SHub 1.2 reports revision 3 is *inferred* on a Prism's SHub 1.2.
+- The four nodes, two routers and eight cables are *established* by the guide's
+  Figure 5-2; the pin of each cable, from the L1's port table, is a *software
+  expectation*.
+- The rear connectors are catalogued, not cabled, and their row is *inferred*.
 - Memory is 2 GiB for each node and the processor the Madison at 1.6 GHz, each
   an *approximation* as for the 3300.
 
 Reset
 -----
 
-A machine reset enters the brick's L1 first (on the Bx2 the two routers' L1s
-follow it), then the SHubs, then on the Bx2 the two routers, and holds each
-processor once (in a model run on both machines;
+A machine reset enters the brick's L1 first, then on the Bx2 the two routers, then the SHubs, and
+holds each processor once (in a model run on both machines;
 ``tests/qtest/sgi-altix3000-test.c`` reads the order from the
 ``resettable_phase_enter_exec`` and ``resettable_phase_hold_exec`` trace
 events). An L1 is on no bus, so the board registers it for reset itself, ahead
@@ -449,17 +496,23 @@ realizing it; it is also reset once at realize (in a model run: one ``cpu_reset`
 event for each, before the first machine reset). An L1 has only an enter method
 and a SHub only a hold method, so the L1's reset action runs before the SHubs'
 whichever order they are registered in (*inferred*, from the order the three
-reset phases run in). The order on a real brick is *unknown*.
+reset phases run in). The L1 firmware holds the SHubs and then the routers, and
+releases the routers and then the SHubs (sysco
+``software/firmware/l1/arm-vortix-console-reset-1.62.1.md`` at ``3dba5c2a``, chips
+``platforms/sn2/altix-3700-bx2.md`` at ``d3ca2a0e``, "Console and reset"). A reset here walks every phase in one
+order, the latest realized first, so the Bx2's routers are realized after its
+SHubs and come first in each phase: the release order is right, which is the
+one a guest could see, and the hold order is the reverse of the firmware's
+(*approximation*). The firmware does not reset the L1 itself; the model's L1
+keeps its console mode through a reset and clears only its target and half-read
+frames (below). Power-rail sequencing and the reset pulse length are *unknown*.
 
 A reset clears a processor's state whole, a checkstop and any pending interrupt
 included, and puts ip at ``0xffffffb0``, Madison's reset entry (*inferred*; the
 vector was already the model's choice). The qtest checks the clearing on
 cr.iva, which a program in the flash sets on each processor and a machine reset
 zeroes (in a model run; ip cannot show it, because the program starts at the reset
-vector). Before this change a machine reset left every processor running
-(in a model run): a running PROM stayed unresponsive on the 350, and on the 3300 it
-died on a read of a memory claim the SHubs' reset had withdrawn (that cause is
-*inferred*). With it, a processor at the EFI shell is back in the PAL a few
+vector). A processor at the EFI shell is back in the PAL a few
 seconds after ``system_reset`` and reaches the shell again (in a model run: one run
 each on a 350 with two processors, which printed two banners, and a 3300, in a
 build that held only the registration). A Linux guest's ``reboot`` on the 3300
@@ -482,12 +535,18 @@ nodes and the stock PROMs came back to the login prompt in 2 of 2 restarts in a
 review of the node memory clear, and in 3 of 3 on an earlier combined tree (in
 model runs). The Bx2 and ProPack were not rebooted since the change.
 
-After a machine reset the model's multi-link L1 comes up at its prompt, outside
-console mode, so the serial port stays empty until Ctrl-D is sent (in a model run
-of the L1's reset method; that no banner followed a later reset until the byte
-was sent is *inferred* from one throwaway 3300 run). What a real brick's L1
-does after a reset is *unknown*. A real machine's L1 behaviour after a reset,
-or the L1 firmware's rule for console mode, would settle it.
+A real brick's L1 is not itself reset by a brick reset and keeps its console
+state (*software expectation*, sysco
+``software/firmware/l1/arm-vortix-console-reset-1.62.1.md`` at ``3dba5c2a``, chips
+``platforms/sn2/altix-3700-bx2.md`` at ``d3ca2a0e``). The model's multi-link L1
+instead comes up at its prompt, outside console mode, after every machine reset,
+so the launcher sends Ctrl-D once at the start and again after a reset. That is
+an *approximation*: ``sgi-machine-describe-test`` restarts every line that lists
+a start input at the prompt, and it would fail on a model that kept the mode.
+A blank L1 reports rack 0, bay 0 and partition 0 (*software expectation*, sysco
+``software/firmware/l1/sn2-l1-settings-defaults-1.62.1.md`` at ``29e8ed0b``, chips
+``platforms/sn2/altix-3700-bx2.md`` at ``e50744c1``); a module named ``001c01`` is one whose
+rack and bay were set, as the model's are.
 
 Tests
 -----
@@ -505,9 +564,9 @@ L1 answers ``0x3d`` to type 4 requests and ``0x35`` to type 0 requests on both
 links, that both heads of every PIC read the PIC identity with manufacturer
 ``0x24`` and device id ``0xd102`` (head 0) or ``0xd112`` (head 1), which public
 PIC definitions give (:doc:`../mips/sgi/hardware/pic`, *software expectation*;
-chips ``devices/pic/README.md@d8d595b5``), that both nodes, the L1 links and the cable
-exist in the object tree, that a machine reset enters the L1s, then the
-SHubs, then the Bx2's routers, and holds each processor once, that a machine
+chips ``devices/pic/README.md@6fe34cf93``), that both nodes, the L1 links and the cable
+exist in the object tree, that a machine reset enters the L1, then the
+Bx2's routers, then the SHubs, and holds each processor once, that a machine
 reset clears the ``cr.iva`` a program set on each of the 3300's four processors,
 and the refusals (``-bios``, ``-numa``, ``-m``,
 ``-smp``, an unbound or shared flash store, a topology or node count the machine
@@ -521,8 +580,9 @@ not; that out of each of the eight router ports the node and the NI the table
 above gives answer, and that a port without a cable gets no reply; that a cable
 taken down cuts only that NI; that all four L1 links answer their own slab with
 type ``0x40``, the all-slab reply of four nodes and eight processors, and
-``0x3d`` to type 4 requests; that each router's mailbox reaches an L1 and gets a
-reply; that only nodes 1 and 3 reach the IX-brick, on host ports A and B, with
+``0x3d`` to type 4 requests; that each router's mailbox reaches the L1, which
+answers the module word and slot, router A's as slab 4 and router B's as slab 5;
+that only nodes 1 and 3 reach the IX-brick, on host ports A and B, with
 the PIC identity and the IO9 devices; that an error interrupt follows the id
 stored in ``+0x38`` to node 1 or node 3; that each node has its own 2 GiB; and the
 Bx2's refusals (a node count, ``-m`` and ``-smp`` that do not fit the topology, a
@@ -535,127 +595,260 @@ create the machine bare.
 Behaviours and their ratings
 ----------------------------
 
+Each row gives its rating, what is known about it and whether a boot reaches it,
+and what would settle it. "Boot" means the stock PROM, or a RHEL 5.11 login, on
+the model (in a model run; the 3300 and the Bx2 unless a row says one). A row
+that no boot reaches is held as it is until a supported guest uses it, and the
+model keeps its stated limit. ``chips`` is the chips repository at ``88066b666``
+unless a commit is named; its ``software/firmware/snprom/numalink-neighbours.md`` and
+``software/firmware/snprom/numalink-object-count.md`` are under ``software/firmware/snprom/``.
+
 .. list-table::
    :header-rows: 1
+   :widths: 24 14 36 26
 
    * - Behaviour
      - Rating
+     - Evidence and reach
      - What would settle it
    * - Node chip is a SHub 1, PROM board name ``IP41``
      - *inferred*
-     - a board record or a capture of a 3300
+     - Every boot runs the Altix 350's PROM on it.
+     - a board record of a 3300
    * - Two nodes, two processors each, 2 GiB each
      - *approximation*
+     - None held for the 3300's options. Every boot; Linux reports about 1.97 GB
+       for each node.
      - the 3300's memory and processor options
    * - Both SHubs reset to NASID 0
      - *approximation*
-     - a capture of a reset SHub
+     - None for the reset value. The PROM numbers the nodes before a boot
+       depends on it.
+     - the SHub's reset value in a register description
    * - Slab is the node number in the C-brick
      - *inferred*
-     - a brick-identity page or a capture
+     - chips ``software/firmware/snprom/numalink-neighbours.md@88066b666``, "Identity of one node": the slab is the
+       SHub's index in the brick for the PROM (*software expectation*); that a 3300 numbers
+       the same way is inferred.
+     - a brick-identity page
    * - L1 type ``0x35``, one L1 and two links for the C-brick
      - *software expectation*
+     - Every boot.
      - the L1's board record
    * - Internal link on NI0 of both nodes
      - *inferred*
+     - Every boot.
      - none
    * - One flash per node, the same PROM in both
      - *inferred*
-     - a capture of a 3300's flash
+     - Every boot.
+     - a 3300's flash layout
    * - A slave node's RTC reads the master's count
      - *approximation*
-     - how a routerless C-brick shares a clock
+     - chips ``software/firmware/snprom/smp-and-timers.md`` at ``676e4e3fa073`` decodes the ``rtc_ctl``
+       word the PROM writes (source select 2 follows the SHub); what a following
+       node counts is open in ``software/firmware/snprom/numalink-neighbours.md@88066b666``. Every boot; node 1's
+       counter equals node 0's in 10 of 10 runs.
+     - the 2.4 header's ``SH_GC_SRC_CTRL`` field text against the router's
+       clock-source fields
+   * - Which node is the partition master
+     - *software expectation*
+     - The PROM's election decides it, not the model (chips
+       ``software/firmware/snprom/numalink-neighbours.md@88066b666``, "Candidate arrays and the election").
+     - nothing open
+   * - Console mode prints every node's output, untagged, in arrival order; the
+       L1 has no master node
+     - *software expectation*
+     - chips ``platforms/sn2/altix-3700-bx2.md`` at ``d3ca2a0e`` (L1 1.62.1). Every boot.
+     - nothing open
    * - XIO 10 on node 0 port A, XIO 11 on node 1 port B
      - *established* for the PX-brick, *inferred* for the IX-brick
-     - an IX-brick drawing or capture
+     - Every boot reaches the IX-brick on both nodes.
+     - an IX-brick drawing
    * - The IX-brick is attached to both nodes
      - *approximation*; the capture shows ``Found I/O brick`` on one node, and is silent on the rest (*unknown*)
-     - the nodes that print ``Found I/O brick`` in a 3300 boot log
+     - chips ``platforms/sn2/altix-3000.md@2992fba75`` (one line, two C-bricks). The model prints
+       the line on both nodes of the 3300 and on nodes 1 and 3 of the Bx2.
+     - the nodes that print ``Found I/O brick`` in a 3300 boot log (none held)
    * - IX-brick PICs on crossbar links 12 and 13
      - *inferred*
-     - an IX-brick drawing or capture
+     - Every boot lists six IXbrick segments.
+     - an IX-brick drawing
    * - Every PIC names widget id 0xa, host port A, until the PROM stores one
      - *inferred*
+     - Every boot (the PROM stores its own id).
      - the crossbar's widget id assignment
    * - The L1 answers ``=`` (``0x3d``) to a controller type 4 request
      - *software expectation*
+     - Every boot; the PROM prints no unknown-brick message.
      - an IX-brick L1 reply or a PROM trace
    * - The PROM's valid-device mask widens to devices 1 to 4 for this bus
+     - *software expectation* for the SCSI device, *unknown* for the Ethernet device
+     - In a model run the stock PROM's EFI shell lists the disk as
+       ``Pci(3|0)/Scsi(Pun3,Lun0)`` and boots from it, on both topologies. No boot
+       lists the Ethernet device.
+     - an EFI device listing from a model run
+   * - What the PROM does with devices 3 and 4 under a mask of 3
      - *unknown*
-     - a run of the stock PROM that prints the attached devices
+     - None; no boot reaches it, as the model gives the PROM mask ``0xf``.
+     - a PROM trace of the probe under mask 3
    * - IO9 device numbers: IOC4 1, SCSI 3, Ethernet 4
      - *observed*, one unreviewed capture
+     - chips ``platforms/sn2/altix-3000.md@61e2402a``. Every boot.
      - a PCI listing from a 3300 IX-brick that is independently reviewed
    * - Rack 1, bay 1 and partition 0
      - *approximation*
-     - a board record of a 3300
+     - A blank L1 reports rack 0, bay 0 and partition 0, so module ``001c01`` is a
+       stored setting (*software expectation*, chips ``platforms/sn2/altix-3700-bx2.md`` at ``e50744c1``).
+       The PROM accepts any value its L1 gives (chips ``software/firmware/snprom/numalink-neighbours.md@88066b666``,
+       "Identity of one node"). Every boot.
+     - nothing open: the value is a configuration choice
    * - The middle PIC is a crossbar with host ports on links 10 and 11
      - *inferred*
+     - Every boot.
      - the crossbar's widget numbering
    * - TOD RAM is not cleared by reset
      - *approximation*
-     - a capture
+     - None held. No boot resets the chip.
+     - a register description of the IOC4's time-of-day part
    * - Time-of-day chip reads host UTC
      - *approximation*
-     - a capture
+     - A RHEL 5.11 boot sets its clock to the host's UTC time. The host's time is
+       the model's choice.
+     - nothing: a real chip keeps its own time
    * - Madison 1.6 GHz is the one CPU model
      - *approximation*
+     - None held. Every boot runs it.
      - the 3300's processor options
    * - Bx2: four nodes and two routers in one CR-brick
      - *established*
-     - nothing open: the reviewed guide facts
-   * - Bx2: runs the SHub 1 PROM image (the vendor lists it; no boot)
-     - *unknown*
-     - a Bx2 boot log
-   * - Bx2: the model boots the SHub 1 PROM image to ``Shell>``
-     - one model run, which rates nothing about hardware
-     - nothing open for the model; says nothing about a real Bx2
-   * - Bx2: the PROM counts one router where the model has two
-     - *unknown*
+     - chips ``platforms/sn2/altix-3700-bx2.md@133f0a24``.
+     - nothing open: the guide's facts
+   * - Bx2: the vendor lists the SHub 1 PROM image for the Bx2
+     - *software expectation* (vendor intent only)
+     - chips ``software/firmware/snprom/images.md@16859347``.
+     - nothing open
+   * - Bx2: the model boots the SHub 1 PROM image to ``Shell>`` and an installed RHEL
+       5.11 to a login, all four nodes and eight processors found
+     - none; 3 of 3 launcher boots on commit ``096d03f93812``, in a model run (see "Open")
+     - Says nothing about a real Bx2.
+     - nothing open for the model; a real Bx2 boot log for hardware
+   * - Bx2: the PROM counts two routers, as the model has
+     - none; 3 of 3 boots with routers on slabs 4 and 5, in a model run
+     - Every Bx2 boot prints ``Found 6 objects (4 chipsets, 2 routers, 0 iochipsets)``.
      - what a real Bx2 PROM reports for its routers
    * - Bx2: every node's NI0 and NI1 cabled to one port each of the two
-       routers, as the table above gives
-     - *inferred*
-     - a reviewed reading of the guide's figure or a capture of the NI link
-       status registers
-   * - Bx2: which pin of nodes 2 and 3 is NI0
-     - *approximation*
-     - the same capture
+       routers, as the table above gives, nodes 2 and 3 with NI0 on router B
+     - *established* by Figure 5-2; the NI pins of nodes 2 and 3 are a *software expectation*
+     - The L1's port table, matching all eight links of Figure 5-2 (chips
+       ``platforms/sn2/altix-3700-bx2.md`` at ``133f0a24``). ``/sgi-altix3000/bx2/wiring``. Every
+       Bx2 boot.
+     - nothing open
    * - Bx2: which row of rear connectors belongs to which router
+     - *inferred*: the upper row router A's, the lower router B's
+     - chips ``platforms/sn2/altix-3700-bx2.md`` at ``e50744c1``, Notes: the figure joins
+       neither row to a router and the L1 holds no cable map. The model assigns
+       none and no boot reaches it.
+     - the guide's cabling chapter (not read)
+   * - Bx2: no cable map to other bricks
      - *unknown*
-     - the guide's cabling chapter
-   * - Bx2: three L1 devices, each router's with no console, for one L1
+     - chips ``platforms/sn2/altix-3000.md@2992fba75``: R-brick ports B to E normally take
+       CR-bricks, the pairing is not stated. No topology has another brick.
+     - the guide's cabling chapter (not read)
+   * - Bx2: the one L1 answers both routers, slab 4 (A) and 5 (B), the same
+       module word, type ``@`` and slot 0
+     - *software expectation*
+     - The CR-brick L1 firmware (chips ``platforms/sn2/altix-3700-bx2.md`` at ``133f0a24``);
+       ``/sgi-altix3000/bx2/router-slab`` fails on slabs 0 and 1. Every Bx2 boot.
+     - nothing open
+   * - Bx2: the routers' mailbox is wired straight to the L1's channels
      - *approximation*
-     - a Bx2 capture or the CR-brick L1's code
-   * - Bx2: both router L1s answer the same module, slot and slab
+     - The real L1 reaches them through scan chains, known only by name (chips
+       ``software/firmware/snprom/numalink-neighbours.md@88066b666``, "The router's L1 mailbox"). Every Bx2 boot.
+     - the L1's scan-chain side
+   * - Bx2: router revision and position field are the router device's own
      - *approximation*
-     - what a CR-brick's routers report
+     - The PROM reads only register 0's part, arrival port and position from a
+       router (chips ``software/firmware/snprom/numalink-object-count.md@133f0a24``); no boot reads the revision.
+     - a CR-brick router's register 0
    * - Bx2: L1 type ``@`` (``0x40``), not ``5``
      - *inferred*
+     - chips ``platforms/sn2/altix-3700-bx2.md@133f0a24``, "L1 identity". Every Bx2 boot.
      - a real Bx2 ``config`` line or board record
    * - Bx2: the PROM folds ``@`` to ``c``
      - *software expectation*
+     - chips ``software/firmware/snprom/numalink-neighbours.md@88066b666``; every Bx2 boot.
      - a Bx2 boot log
    * - Bx2: nodes 1 and 3 on XIO 10 and 11
      - *inferred*
+     - The guide brings out nodes 1 and 3 (*established*); the order is inferred.
+       Every Bx2 boot lists the I/O brick on slabs 1 and 3 only.
      - an IX-brick cabling drawing
    * - Bx2: every node reports SHub revision 3
      - *inferred* on a Prism's SHub 1.2
+     - ``/sgi-altix3000/bx2/wiring`` reads revision 3 on all four nodes; the
+       Prism's SHub 1.2 is the basis.
      - none
    * - Bx2: no L2
      - *approximation*
+     - chips ``devices/l2/README.md@aab9097c`` (unreviewed). Every Bx2 boot: the
+       PROM concludes there is none.
      - a Bx2 with an adapter plugged in
-   * - Bx2: nodes 0 and 2 have no XIO peer and the SHub still reports the II
-       link up
-     - *approximation*
-     - what an XIO port with nothing attached reads
+   * - Bx2: nodes 0 and 2 have no XIO peer and the SHub reports the II link down
+     - *software expectation*
+     - The link status bit 13 rule of :doc:`shub` (chips ``devices/shub_ii/README.md``);
+       ``/sgi-altix3000/bx2/xio-link-status`` checks all four nodes. Every Bx2 boot
+       finds the I/O brick on slabs 1 and 3 only.
+     - the other bits of an empty port, open on the SHub page
+   * - Reset order on a real brick: SHubs and routers held, then routers and
+       SHubs released
+     - *software expectation* (L1 firmware); the model releases in that order and holds
+       in the reverse (*approximation*)
+     - chips ``platforms/sn2/altix-3700-bx2.md`` at ``d3ca2a0e``; ``/sgi-altix3000/reset-order``
+       fails with the SHubs first. No boot reaches a machine reset. The power-rail
+       sequence and the pulse length are *unknown*.
+     - nothing open for the order; the L1 firmware for the rest
+   * - Linux reaches a login after a machine reset
+     - *unknown*
+     - Not run.
+     - a launcher run that resets a booted guest and boots again
+   * - Whether a real machine's memory survives a warm reset
+     - *unknown*
+     - None held. No boot reaches it.
+     - a register description of the SHub's reset
+   * - The L1 starts outside console mode (Ctrl-D enters, Ctrl-T leaves)
+     - *software expectation*
+     - chips ``platforms/sn2/altix-3700-bx2.md`` at ``d3ca2a0e`` (L1 1.62.1). The
+       launcher sends Ctrl-D once.
+     - nothing open
+   * - A brick reset leaves the L1's console mode alone
+     - *software expectation*; the model returns the L1 to its prompt, an
+       *approximation*
+     - The same page. No boot reaches it; ``sgi-machine-describe-test`` restarts
+       each line at the prompt.
+     - a start-input description that allows for a kept console mode
+   * - Cause of the ``PAL reported a fault`` stop seen in three of five 3300 runs
+     - *unknown*
+     - The store is the PROM's fatal-error exit; the die routine's rewrites of
+       ``0x1_5003_1500 + 0x10 k`` would tell the callers apart (chips
+       ``software/firmware/snprom/numalink-neighbours.md@88066b666``). None of 27 boots on the current tree.
+     - a log of the node's stores before the stop
+   * - Whether a real IX-brick matches the model's six segments
+     - *unknown*
+     - The table shows what the PROM accepts. Every boot lists them.
+     - the IX-brick's own L1 board record
+   * - C-brick cabling, node links and XIO connectors of several C-bricks
+     - *unknown*
+     - chips ``platforms/sn2/altix-3000.md@2992fba75``, "Multi-C-brick cabling": not printed.
+       Only one C-brick is offered.
+     - a cabling guide for the 3300 (none held)
 
 Open
 ----
 
 The stock PROM reached ``Shell>`` on 20 of 20 launcher boots of the 3300 on
-this tree (in a model run; ``-machine altix3000``, ``-smp 4 -m 4096``, QEMU
-``8de7cc216bd``, one PROM image, no ``-d`` options). Launch to ``Shell>`` took
+this tree (in a model run; ``-machine altix3000``, ``-smp 4 -m 4096``, one
+PROM image, no ``-d`` options). Launch to ``Shell>`` took
 58 to 96 s, median 72 s, on a shared host. All 20 consoles show
 ``Found 2 objects (2 chipsets, 0 routers, 0 iochipsets)``,
 ``4 CPUs on 2 nodes found.``, the EFI boot manager's 1 C-brick, 2 nodes, 4
@@ -666,26 +859,31 @@ build and one PROM do not bound a rarer fault. Nothing past ``Shell>`` was
 driven in these boots. ``tests/functional/ia64/test_altix3300_prom.py`` runs
 the same boot and needs the PROM image in ``ALTIX3300_PROM``.
 
-Linux has been started on this machine in nine recorded login runs plus one
-reboot run (``-smp 4 -m 4096``, stock PROM). Eight of the nine login runs were
-on QEMU ``042cff2c072`` and one on a throwaway patched build. Two logins have
-their console archived, in the Origami repository's ``docs/boot-logs`` (not in
-this tree); a login in an archived console is shown by that console.
-``linux.boot.2026-11-24T23:09:39-07:00`` is RHEL 5.11 (kernel 2.6.18-398.el5),
-which reached a login in all four of its runs.
-``linux.boot.2026-11-25T02:09:16-07:00`` is SUSE Linux Enterprise Server 9 SP3
-with ProPack 4 SP3 (kernel 2.6.5-7.244-sn2), which reached a login in two of
-its four runs on ``042cff2c072`` and stopped in the other two at "Setting up
-the CMOS clock". The other seven login runs are not archived. The reboot run
-is a tenth run, not one of the nine: ProPack 4 SP3 reached a login in 269 s
-and ``reboot`` then ended with QEMU exiting, on a build from before the SHub
-delivered INIT (the reboot paragraph above gives the current behaviour). Its
-console is not archived, so its login is not shown by an
-archived console.
+Linux boots on this machine. RHEL 5.11 (kernel 2.6.18-398.el5), started from
+an installed disk through ELILO on the stock PROM, reached a login on the
+integration branch (``e60f695fa1ea``, four runs of four, ``-smp 4 -m 4096``): the
+kernel reported two logical nodes with a memory chunk each, ``Brought up 4 CPUs`` and
+``Memory: 3845200k``, and after login ``node0`` held CPUs 0 and 1 with
+1,967,408 kB and ``node1`` CPUs 2 and 3 with 1,959,488 kB (in a model run; the
+four consoles are kept in the evidence store, directory
+``ia64-3300-lane-2026-12-24``, and the first run's counts are the ones quoted).
+Four runs do not bound a rarer fault. The launcher had to send Ctrl-D to the
+brick L1 first (above), or the serial port stayed empty.
 
-Both ProPack stops predate a SHub change, QEMU ``a1fbca85d54`` ("make a
-slave's SH_RTC read its master's count"). ``042cff2c072`` is an ancestor of
-that commit and does not contain it; this tree (``8de7cc216bd``) does. Before
+Earlier runs, on an older build of this machine, were nine recorded
+login runs plus one reboot run (``-smp 4 -m 4096``, stock PROM), eight of
+them on that build and one on a patched build. Their consoles are
+not archived with this page, so what follows is the record's
+reading and not an archived capture. RHEL 5.11 reached a login in all four of
+its runs, and SUSE Linux Enterprise Server 9 SP3 with ProPack 4 SP3 (kernel
+2.6.5-7.244-sn2) in two of its four runs, stopping in the other two at
+"Setting up the CMOS clock". The other seven login runs are not archived. The
+reboot run is a tenth run, not one of the nine: ProPack 4 SP3 reached a login
+in 269 s and ``reboot`` then ended with QEMU exiting, the observation in the
+reboot paragraph above.
+
+Both ProPack stops predate a SHub change, "make a slave's SH_RTC read its
+master's count", which the older build lacks and this tree has. Before
 it, node 1's ``SH_RTC`` read 2967 to 3371 counts (50 ns each) ahead of node
 0's in five ProPack runs with the guest stopped; in all ten runs on the build
 with the change they were equal (in a model run). Before it, the stop at "Setting
@@ -701,9 +899,8 @@ passed the same checks with the difference present, and none of three traced
 runs without the change hung, so the trigger itself was not caught.
 
 The measurements below are of earlier builds of this machine. The first nine
-runs were on the IX-brick commit before its ``+0x38`` interrupt steering
-(``8aea4df74ee``) and the five-run trial on the IX-brick commit after it
-(``9d0f4845d58``). Two SHub behaviours stopped those builds, described next.
+runs were on a build before the IX-brick's ``+0x38`` interrupt steering and
+the five-run trial on one after it. Two SHub behaviours stopped those builds, described next.
 The first run had neither fix, four runs stored only the
 ``SH_LB_ERROR_SUMMARY`` register, four more added a counter that runs under
 clock source 2, and the five-run trial had both fixes, all applied locally.
@@ -730,7 +927,9 @@ not advancing on module/001c01/slab/1/node``, disable node 1's processors and
 spin in the PROM. The PROM's board walk sets every node but the first to follow
 another clock source (*software expectation*), and the SHub then counted its RTC
 only while the run bit was set; what a node that follows another source does on
-hardware is *unknown*.
+hardware is *unknown* (chips ``software/firmware/snprom/numalink-neighbours.md`` at ``88066b666``: the
+2.4 header's ``SH_GC_SRC_CTRL`` field text against the router's clock-source
+fields would settle it).
 
 With both SHub fixes applied locally on the later build, five runs on the Altix
 3300 gave this:
@@ -753,22 +952,34 @@ With both SHub fixes applied locally on the later build, five runs on the Altix
 In the run that reached ``Shell>`` the PROM printed an unknown-I/O-brick message
 naming type ``0x35`` for widgets 12, 13 and 15 of both nodes and its I/O topology
 table was empty. That run was on a model whose L1 answered ``0x35`` to every
-request. The L1 now answers ``0x3d`` to a type 4 request (above), and in the 20
+request. The L1 answers ``0x3d`` to a type 4 request (above), and in the 20
 boots above the PROM printed no unknown-brick message and listed six IXbrick
 segments (in a model run). Whether a real IX-brick is as the model's is *unknown*:
-the table shows what the PROM accepts, not what hardware reports.
+the table shows what the PROM accepts, not what hardware reports; the IX-brick's
+own L1 board record would settle it, and no boot reaches a difference.
 
-On the Bx2, an earlier run of the stock PROM stopped before it printed anything:
-node 0's boot processor read the crossbar's identity word at widget 0 of its own
-XIO port and the model answered with a bus error, because the SHub reported the II
-link up with no peer cabled. The link status now follows the linked peer (the
-``link status bit 13`` software expectation in ``sgi-shub.c``), nodes 0 and 2 read
-it down, and that stop is gone. Two later runs of the stock PROM with the
-topology set implemented in the build reached ``Shell>`` about 60 to 105 s after the
-guest started once the launcher had sent Ctrl-D (in a model run); the PROM counted
-one router where the model has two (in a model run). The runs that printed
-nothing on the serial port had the L1 outside console mode and were not stalls. The committed topology is ``lifecycle: planned``, so
-the shipped catalogue still makes no PROM-boot claim for the Bx2.
+On the Bx2 the stock PROM reaches ``Shell>`` about 60 to 105 s after the guest
+starts, once the launcher has sent Ctrl-D to the brick L1 (in a model run, two
+runs). The link status of each node's II follows the linked peer (the ``link
+status bit 13`` software expectation in ``sgi-shub.c``), so nodes 0 and 2, which
+have no IX-brick, read it down. The PROM counts the two routers because each answers a different L1 slab
+(4 and 5).
+
+Linux on the Bx2, with the stock PROM, ``-smp 8 -m 8192`` and the RHEL 5.11
+Itanium disk installed on the Altix 350 (kernel 2.6.18-398.el5, a disposable copy
+bound at SCSI target 3), reached a login in 3 of 3 launcher boots of
+``altix3700bx2.2-2-2-2`` on commit ``096d03f93812`` of this branch (in a model run;
+one PROM image, a loaded host, so no time is claimed). Each console shows the PROM's
+``Found 6 objects (4 chipsets, 2 routers, 0 iochipsets)`` four times, once per
+node, the kernel's ``Number of logical nodes in system = 4``, ``8 CPUs available,
+8 CPUs total``, ``Brought up 8 CPUs``, the QLA12160 and ``Attached scsi disk
+sda``, and then the RHEL init banner and ``login:``. None shows a panic, a
+checkstop, a machine check, a soft lockup or an IA-32 line; the only ``Oops``
+lines are ``timer tick before it's due`` messages, 1471, 1447 and 1177 in the
+three boots, each with the interval time counter behind the match register.
+Their cause is *unknown*, and the model's timer may produce them (the Altix 350
+page, :ref:`altix350`, discusses the same line in other model runs).
+That is evidence about the model, not about a real Bx2.
 
 A later build, with the SHub and router values read from a real Altix 350
 (:ref:`sgi-shub`, :ref:`sgi-nl4-router`) and the topology set implemented, booted

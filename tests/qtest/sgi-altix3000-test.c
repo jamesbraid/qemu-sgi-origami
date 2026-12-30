@@ -560,6 +560,7 @@ static void test_pic_error_interrupt_host(void)
 #define SHUB_PART 0x4363
 #define ROUTER_MBOX_TX_DATA 0x38
 #define ROUTER_MBOX_RX_STATUS 0x40
+#define ROUTER_MBOX_RX_DATA 0x48
 /* Router A is 0; leaving it by port p reaches this node, on this NI. */
 static const struct { unsigned router, port, node, ni; } bx2_cable[] = {
     { 0, 2, 2, 1 }, { 0, 3, 1, 0 }, { 0, 4, 0, 0 }, { 0, 5, 3, 1 },
@@ -638,16 +639,13 @@ static void test_bx2_parts(void)
     for (unsigned r = 0; r < 2; r++) {
         g_autofree char *path = g_strdup_printf("/machine/cbrick-router-%c",
                                                 'a' + r);
-        g_autofree char *l1_path = g_strdup_printf(
-            "/machine/cbrick-router-%c-l1", 'a' + r);
 
         reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
                           "{'path': %s, 'property': 'type'}}", path);
         g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "sgi-nl4-router");
         qobject_unref(reply);
-        g_assert_cmpuint(qom_uint(qts, l1_path, "brick-type"), ==,
-                         BX2_BRICK_TYPE);
     }
+    g_assert_cmpuint(qom_uint(qts, "/machine/l1", "router-links"), ==, 2);
     reply = qtest_qmp(qts, "{'execute': 'query-cpus-fast'}");
     cpus = qdict_get_qlist(reply, "return");
     g_assert_cmpuint(qlist_size(cpus), ==, 8);
@@ -741,31 +739,68 @@ static void test_bx2_l1_links(void)
     }
 }
 
-/* Each router's mailbox reaches an L1: a request sent to it gets a reply. */
-static void test_bx2_router_mailbox(void)
+/* Send @code to router @r's L1 by its mailbox; compare the framed reply. */
+static void router_l1_expect(QTestState *qts, unsigned r, uint16_t code,
+                             unsigned count, const uint32_t *value)
 {
-    QTestState *qts = shared_start_bx2();
-    const uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, 0, 3 };
-    uint8_t wire[32];
+    const uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, code >> 8,
+                                code & 0xff };
+    uint8_t reply[6 + 5 * 2] = { 0x25, 0, 0, 0, 0, count };
+    uint8_t wire[32], want[32], got[32];
     unsigned n = encode_frame(wire, request, sizeof(request));
+    unsigned m;
     uint64_t word;
 
-    for (unsigned r = 0; r < 2; r++) {
-        g_assert_true(bx2_read(qts, r, ROUTE_END, ROUTER_MBOX_RX_STATUS,
-                               &word));
-        g_assert_cmphex(word & 1, ==, 0);
-        for (unsigned i = 0; i < n; i += 8) {
-            uint8_t chunk[8];
+    for (unsigned i = 0; i < count; i++) {
+        stl_be_p(reply + 6 + i * 5 + 1, value[i]);
+    }
+    m = encode_frame(want, reply, 6 + count * 5);
+    g_assert_true(bx2_read(qts, r, ROUTE_END, ROUTER_MBOX_RX_STATUS, &word));
+    g_assert_cmphex(word & 1, ==, 0);
+    for (unsigned i = 0; i < n; i += 8) {
+        uint8_t chunk[8];
 
-            memset(chunk, 0x7e, sizeof(chunk));
-            memcpy(chunk, wire + i, MIN(8, n - i));
-            g_assert_true(vec_request_ni(qts, r, ROUTE_END,
-                                         ROUTER_MBOX_TX_DATA, true,
-                                         ldq_le_p(chunk), &word));
-        }
+        memset(chunk, 0x7e, sizeof(chunk));
+        memcpy(chunk, wire + i, MIN(8, n - i));
+        g_assert_true(vec_request_ni(qts, r, ROUTE_END, ROUTER_MBOX_TX_DATA,
+                                     true, ldq_le_p(chunk), &word));
+    }
+    for (unsigned i = 0; i < m; i += 8) {
         g_assert_true(bx2_read(qts, r, ROUTE_END, ROUTER_MBOX_RX_STATUS,
                                &word));
         g_assert_cmphex(word & 1, ==, 1);
+        g_assert_true(bx2_read(qts, r, ROUTE_END, ROUTER_MBOX_RX_DATA, &word));
+        stq_le_p(got + i, word);
+        g_assert_true(vec_request_ni(qts, r, ROUTE_END, ROUTER_MBOX_RX_STATUS,
+                                     true, 0, &word));
+    }
+    g_assert_cmpmem(got, m, want, m);
+    g_assert_true(bx2_read(qts, r, ROUTE_END, ROUTER_MBOX_RX_STATUS, &word));
+    g_assert_cmphex(word & 1, ==, 0);
+}
+
+/* Each router's mailbox reaches an L1 that answers a request. */
+static void test_bx2_router_mailbox(void)
+{
+    QTestState *qts = shared_start_bx2();
+    const uint32_t module[] = { 1 << 6 | 1, BX2_BRICK_TYPE };
+
+    for (unsigned r = 0; r < 2; r++) {
+        router_l1_expect(qts, r, 0x0003, 2, module);
+    }
+}
+
+/* The routers share a module and slot; the L1 answers slabs 4 and 5. */
+static void test_bx2_router_slab(void)
+{
+    QTestState *qts = shared_start_bx2();
+    const uint32_t slot[] = { 0, BX2_BRICK_TYPE };
+
+    for (uint32_t r = 0; r < 2; r++) {
+        uint32_t slab = 4 + r;
+
+        router_l1_expect(qts, r, 0x0013, 2, slot);
+        router_l1_expect(qts, r, 0x000e, 1, &slab);
     }
 }
 
@@ -866,6 +901,20 @@ static void test_bx2_ix_brick(void)
                         0x164514e4);
     }
     qtest_quit(qts);
+}
+
+/* II link status bit 13 reads 1 only on nodes 1 and 3, the two with a peer. */
+static void test_bx2_xio_link_status(void)
+{
+    QTestState *qts = shared_start_bx2();
+
+    number_bx2(qts);
+    for (unsigned n = 0; n < 4; n++) {
+        uint64_t status = qtest_readq(qts, NODE_WINDOW(2 * n) + 0x1c00128ULL);
+        bool peer = n == bx2_host[0] || n == bx2_host[1];
+
+        g_assert_cmphex(status & (1ULL << 13), ==, peer ? 1ULL << 13 : 0);
+    }
 }
 
 /* The id the PROM stores in +0x38 picks the node an error interrupt reaches. */
@@ -1033,10 +1082,7 @@ static void test_bx2_bound_store(void)
     qtest_quit(qts);
 }
 
-/*
- * A machine reset enters the brick's L1s, then the SHubs, then the routers,
- * and holds each processor once.
- */
+/* Reset enters the L1, then the Bx2 routers, then the SHubs, in that order. */
 static void test_reset_order(void)
 {
     ResetWalk w;
@@ -1051,15 +1097,14 @@ static void test_reset_order(void)
     g_assert_cmpuint(w.cpu_held, ==, 4);
     g_assert_cmpuint(w.cpu_resets, ==, 4);
     g_ptr_array_free(w.enter, TRUE);
-    /* The Bx2's router L1s follow the brick's, then its SHubs, then routers. */
+    /* The Bx2's one L1, then its routers, then its SHubs. */
     reset_walk_run("-machine " BX2_MACHINE " " BX2_SIZES, &w);
-    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 3);
-    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 2), ==, 2);
+    g_assert_cmpuint(reset_walk_count(w.enter, "sgi-l1-sn2"), ==, 1);
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-l1-sn2", 0), ==, 0);
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-shub"), ==, 4);
-    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 0), >, 2);
     g_assert_cmpuint(reset_walk_count(w.enter, "sgi-nl4-router"), ==, 2);
-    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-shub", 3), <,
-                     reset_walk_at(w.enter, "sgi-nl4-router", 0));
+    g_assert_cmpuint(reset_walk_at(w.enter, "sgi-nl4-router", 1), <,
+                     reset_walk_at(w.enter, "sgi-shub", 0));
     g_assert_cmpuint(reset_walk_count(w.enter, "*-ia64-cpu"), ==, 8);
     g_assert_cmpuint(w.cpu_holds, ==, 8);
     g_assert_cmpuint(w.cpu_held, ==, 8);
@@ -1134,7 +1179,10 @@ int main(int argc, char **argv)
                    test_l1_l2_probe_reply_link);
     qtest_add_func("/sgi-altix3000/bx2/l1-reboot-reply-link",
                    test_bx2_l1_reboot_reply_link);
+    qtest_add_func("/sgi-altix3000/bx2/router-slab", test_bx2_router_slab);
     qtest_add_func("/sgi-altix3000/bx2/ix-brick", test_bx2_ix_brick);
+    qtest_add_func("/sgi-altix3000/bx2/xio-link-status",
+                   test_bx2_xio_link_status);
     qtest_add_func("/sgi-altix3000/bx2/error-interrupt-host",
                    test_bx2_pic_error_interrupt_host);
     qtest_add_func("/sgi-altix3000/bx2/memory-split", test_bx2_memory_split);
