@@ -4,20 +4,145 @@
 
 #![allow(clippy::chunks_exact_to_as_chunks)]
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 use sgi_gpu_core::{Gpu, GpuOptions};
 
-use crate::backend::{Backend, Failure};
+use crate::backend::{Backend, DrawCounts, Failure, Prims};
+use crate::pipeline::Config;
 use crate::scanout::Mode;
-use crate::shader::fragment::{self, FragmentProgram, FragmentState};
-use crate::shader::vertex::{self, VertexProgram, VertexState};
-use crate::shader::wgsl::{self, KernelCache};
+use crate::shader::fragment::{self as unit, FragmentProgram, FragmentState, TexOp};
+use crate::shader::vertex::{self as vs, VertexProgram, VertexState};
+use crate::shader::wgsl::{self, Kernel, KernelCache};
+
+mod batch;
+mod clear;
+mod compose;
+#[allow(dead_code)]
+mod fragment;
+#[allow(dead_code)]
+mod pipeline_cache;
+mod points;
+#[cfg(any(test, feature = "acceptance"))]
+mod points_host;
+// Only the parity tests run it; the draw path shares its walk, tri_walk.wgsl.
+#[allow(dead_code)]
+mod raster;
+mod resident;
+mod rop;
+#[allow(dead_code)]
+mod setup;
+mod texture;
+#[allow(dead_code)]
+pub mod vertex;
+pub use clear::Fill;
+#[cfg(any(test, feature = "acceptance"))]
+pub use points_host::PointQuad;
+pub use resident::Resident;
+pub use rop::{Fragment, RopCounters, RopState};
+
+/// The draw pipeline's fixed kernels, built once for the device.
+#[allow(dead_code)]
+pub struct Stages {
+    setup: setup::Setup,
+    vertex: vertex::VertexStage,
+    fragment: fragment::FragmentKernel,
+}
 
 /// Header words in front of the palette in the scan-out kernel's constants.
 const SCAN_HEADER: usize = 4;
+
+/// Set by a test, to see the device refused.
+static BREAK_KERNELS: AtomicBool = AtomicBool::new(false);
+
+/// Make the next device's draw setup kernels fail to build. For tests.
+#[doc(hidden)]
+pub fn break_kernels_for_test() {
+    BREAK_KERNELS.store(true, Ordering::Relaxed);
+}
+
+const REGS_WGSL: &str = include_str!("gpu/regs.wgsl");
+
+fn f32_lib() -> String {
+    crate::shader::wgsl_lib::soft_float_lib("f32", crate::shader::float::FP32)
+}
+
+/// `point_setup.wgsl` with what it loads registers with.
+fn setup_source() -> String {
+    let broken = if BREAK_KERNELS.load(Ordering::Relaxed) {
+        "?"
+    } else {
+        ""
+    };
+    let body = include_str!("gpu/point_setup.wgsl");
+    [&f32_lib(), REGS_WGSL, body, broken].concat()
+}
+
+/// What a fragment kernel carries for texture lookups. Each draws with its own kernel, so a draw
+/// does not pay for the code it cannot reach.
+#[derive(Clone, Copy, PartialEq)]
+enum Sampling {
+    None,
+    Level,
+    Mip,
+}
+
+impl Sampling {
+    fn of(prog: &FragmentProgram, mipmapped: bool) -> Self {
+        let samples = |op| !matches!(op, TexOp::Nop | TexOp::Kill);
+        let tex = prog.levels.iter().flat_map(|l| &l.tex);
+        match tex.map(|t| t.op).any(samples) {
+            false => Sampling::None,
+            true if mipmapped => Sampling::Mip,
+            true => Sampling::Level,
+        }
+    }
+
+    /// `keep`, `fs_sample` and what it calls. `keep` notes what a shader is shading, for the
+    /// neighbours a level of detail is taken from: `mip` holds it and them, `stub` drops it.
+    fn source(self, mip: &str, stub: &str) -> String {
+        let texture = include_str!("gpu/texture.wgsl");
+        match self {
+            Sampling::None => [
+                "fn fs_sample(id: u32, c: vec4<u32>, proj: bool, src: u32) -> vec4<u32> \
+                 { return vec4<u32>(0u); }\n",
+                stub,
+            ]
+            .concat(),
+            Sampling::Level => [
+                texture,
+                "fn tex_select(u: u32, s: u32, t: u32, proj: bool, src: u32) -> vec2<u32> \
+                 { return vec2<u32>(0u); }\n",
+                stub,
+            ]
+            .concat(),
+            Sampling::Mip => [texture, include_str!("gpu/texture_mip.wgsl"), mip].concat(),
+        }
+    }
+}
+
+/// The triangle fragment kernel: `raster.wgsl`'s walk, the fragment program and the ROP.
+fn tri_source(sampling: Sampling) -> String {
+    let textures = sampling.source(
+        include_str!("gpu/tri_mip.wgsl"),
+        "fn keep(r: u32, n: u32, at: vec2<i32>) {}\n",
+    );
+    [
+        &fragment::alu_wgsl(),
+        rop::LIBRARY,
+        &textures,
+        &f32_lib(),
+        setup::COMMON,
+        setup::WALK,
+        REGS_WGSL,
+        include_str!("gpu/tri_shade.wgsl"),
+    ]
+    .concat()
+}
 
 const SCANOUT_WGSL: &str = "
 @group(0) @binding(0) var<storage, read> consts: array<u32>;
@@ -66,9 +191,21 @@ pub struct GpuContext {
     gpu: Arc<Gpu>,
     lost: Arc<Mutex<Option<String>>>,
     pipes: Mutex<HashMap<(u64, String), Pipe>>,
+    stages: OnceLock<Result<Stages, String>>,
+    points: [OnceLock<Result<Pipe, String>>; 3],
+    draw_pipes: OnceLock<Result<batch::DrawPipes, String>>,
+    /// Batches waited for.
+    #[cfg(any(test, feature = "acceptance"))]
+    waits: std::sync::atomic::AtomicU32,
 }
 
 impl GpuContext {
+    /// Batches of draws this context has waited for.
+    #[cfg(any(test, feature = "acceptance"))]
+    pub fn batch_waits(&self) -> u32 {
+        self.waits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Open the device `backend` ("auto", "vulkan", "metal", "dx12", "gl") names;
     /// `software` prefers a software adapter.
     pub fn open(backend: &str, software: bool) -> Result<Arc<GpuContext>, String> {
@@ -89,6 +226,11 @@ impl GpuContext {
             gpu,
             lost,
             pipes: Mutex::default(),
+            stages: OnceLock::new(),
+            points: Default::default(),
+            draw_pipes: OnceLock::new(),
+            #[cfg(any(test, feature = "acceptance"))]
+            waits: Default::default(),
         }))
     }
 
@@ -104,11 +246,31 @@ impl GpuContext {
             gpu,
             lost,
             pipes: Mutex::default(),
+            stages: OnceLock::new(),
+            points: Default::default(),
+            draw_pipes: OnceLock::new(),
+            #[cfg(any(test, feature = "acceptance"))]
+            waits: Default::default(),
         })
     }
 
     pub fn adapter(&self) -> String {
         self.gpu.caps.adapter.clone()
+    }
+
+    /// The draw kernels, built on first use. The error names the kernel, the adapter and the
+    /// compiler's message.
+    pub fn stages(&self) -> Result<&Stages, String> {
+        let built = self.stages.get_or_init(|| {
+            let dv = &self.gpu.device;
+            let on = |e: String| format!("{e} (adapter {})", self.gpu.caps.adapter);
+            Ok(Stages {
+                setup: setup::Setup::new(dv, &|s| s).map_err(on)?,
+                vertex: vertex::VertexStage::new(dv, None).map_err(on)?,
+                fragment: fragment::FragmentKernel::new(dv, None).map_err(on)?,
+            })
+        });
+        built.as_ref().map_err(Clone::clone)
     }
 
     fn failed(&self) -> Result<(), Failure> {
@@ -174,6 +336,77 @@ impl GpuContext {
         Ok((layout, pipe))
     }
 
+    /// A frame-dispatch kernel, built once.
+    fn pipe(&self, source: &str, entry: &str) -> Result<Pipe, String> {
+        let key = (fnv(source), entry.to_string());
+        let mut pipes = self.pipes.lock();
+        if let Some(p) = pipes.get(&key) {
+            return Ok(p.clone());
+        }
+        let built = self.build(source, entry)?;
+        pipes.insert(key, built.clone());
+        Ok(built)
+    }
+
+    /// Build every fixed kernel now. The error names the kernel, the adapter and the
+    /// compiler's message.
+    fn kernels(&self) -> Result<(), String> {
+        let named =
+            |kernel: &str, e| format!("{kernel} kernel: {e} (adapter {})", self.gpu.caps.adapter);
+        self.pipe(SCANOUT_WGSL, "main")
+            .map_err(|e| named("scan-out", e))?;
+        self.fixed(compose::WGSL).map_err(|e| named("compose", e))?;
+        // The textured kernels take seconds each to compile, so a draw that wants one builds it.
+        self.point_pipe(Sampling::None)
+            .map_err(|e| named("point draw", e))?;
+        self.draw_pipes().map_err(|e| named("draw", e))?;
+        self.shade_pipe(Sampling::None)
+            .map_err(|e| named("draw", e))?;
+        Ok(())
+    }
+
+    /// A point kernel: every draw asks, so neither its source nor a hash of it is made twice.
+    fn point_pipe(&self, sampling: Sampling) -> Result<&Pipe, String> {
+        let cell = &self.points[sampling as usize];
+        let built = cell.get_or_init(|| self.fixed(&points::source(sampling)));
+        built.as_ref().map_err(Clone::clone)
+    }
+
+    /// A kernel with its layout taken from the source, built once.
+    fn fixed(&self, source: &str) -> Result<Pipe, String> {
+        let key = (fnv(source), "main".to_string());
+        let mut pipes = self.pipes.lock();
+        if let Some(p) = pipes.get(&key) {
+            return Ok(p.clone());
+        }
+        let dv = &self.gpu.device;
+        let scope = dv.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = dv.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("r300 fixed"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipe = dv.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            return Err(format!("kernel: {e}"));
+        }
+        let built = (pipe.get_bind_group_layout(0), pipe);
+        pipes.insert(key, built.clone());
+        Ok(built)
+    }
+
+    /// The pipeline of a frame-dispatch kernel, built on first use.
+    fn frame_pipe(&self, source: &str, entry: &str) -> Result<Pipe, Failure> {
+        self.failed()?;
+        self.pipe(source, entry).map_err(Failure::Device)
+    }
+
     /// Run `entry` of `source` over `count` invocations: `consts` bound at 0,
     /// `frames` at 1 (read back in place) and `count` in the uniform at 2.
     /// `frames` is untouched unless this returns Ok.
@@ -181,6 +414,18 @@ impl GpuContext {
         &self,
         source: &str,
         entry: &str,
+        consts: &[u32],
+        frames: &mut [u32],
+        count: u32,
+    ) -> Result<(), Failure> {
+        let pipe = self.frame_pipe(source, entry)?;
+        self.run(&pipe, consts, frames, count)
+    }
+
+    /// `dispatch` with the pipeline in hand.
+    fn run(
+        &self,
+        (layout, pipe): &Pipe,
         consts: &[u32],
         frames: &mut [u32],
         count: u32,
@@ -205,13 +450,6 @@ impl GpuContext {
                 self.gpu.caps.max_workgroups
             )));
         }
-        let key = (fnv(source), entry.to_string());
-        let mut pipes = self.pipes.lock();
-        if !pipes.contains_key(&key) {
-            let built = self.build(source, entry).map_err(Failure::Device)?;
-            pipes.insert(key.clone(), built);
-        }
-        let (layout, pipe) = &pipes[&key];
         let gpu = &self.gpu;
         let bytes = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
         let ro = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
@@ -263,17 +501,46 @@ impl GpuContext {
     }
 }
 
+/// Why the last back end was refused a kernel, for the shell's realize error.
+pub(crate) static KERNEL_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
 pub struct WgpuBackend {
     ctx: Arc<GpuContext>,
     cache: KernelCache,
+    batch: batch::Batch,
+    /// Each cached vertex kernel's pipeline, by the kernel's address; the entry keeps it alive.
+    vertex_pipes: HashMap<usize, (Arc<Kernel>, Pipe)>,
+    board: Option<Resident>,
 }
 
 impl WgpuBackend {
+    /// A back end that also holds `size` bytes of board memory, as the card runs it.
+    pub fn resident(ctx: Arc<GpuContext>, size: u64) -> Result<WgpuBackend, String> {
+        ctx.kernels()
+            .inspect_err(|e| *KERNEL_ERROR.lock() = Some(e.clone()))?;
+        let board = Some(Resident::new(&ctx, size)?);
+        Ok(WgpuBackend {
+            board,
+            ..WgpuBackend::new(ctx)
+        })
+    }
+
     pub fn new(ctx: Arc<GpuContext>) -> WgpuBackend {
         WgpuBackend {
             ctx,
             cache: KernelCache::default(),
+            batch: Default::default(),
+            vertex_pipes: HashMap::new(),
+            board: None,
         }
+    }
+}
+
+#[cfg(any(test, feature = "acceptance"))]
+impl WgpuBackend {
+    /// Vertex pipelines held, and pipelines the context holds.
+    pub fn vertex_pipelines(&self) -> (usize, usize) {
+        (self.vertex_pipes.len(), self.ctx.pipes.lock().len())
     }
 }
 
@@ -281,26 +548,55 @@ fn words(c: &[[u32; 4]]) -> Vec<u32> {
     c.iter().flatten().copied().collect()
 }
 
+impl WgpuBackend {
+    fn vertex_pipe<'a>(
+        pipes: &'a mut HashMap<usize, (Arc<Kernel>, Pipe)>,
+        ctx: &GpuContext,
+        kernel: Arc<Kernel>,
+    ) -> Result<&'a Pipe, Failure> {
+        // The cache has dropped a kernel only this map still holds.
+        pipes.retain(|_, (held, _)| Arc::strong_count(held) > 1);
+        Ok(match pipes.entry(Arc::as_ptr(&kernel) as usize) {
+            Entry::Occupied(e) => &e.into_mut().1,
+            Entry::Vacant(e) => {
+                // Uncached: the guest writes these programs, so this map alone owns them.
+                ctx.failed()?;
+                let pipe = ctx.build(&kernel.source, "main").map_err(Failure::Device)?;
+                &e.insert((kernel, pipe)).1
+            }
+        })
+    }
+}
+
 impl Backend for WgpuBackend {
     fn name(&self) -> String {
         format!("wgpu {}", self.ctx.adapter())
     }
 
+    fn resident(&self) -> bool {
+        self.board.is_some()
+    }
+
+    fn upload(&mut self, off: u64, bytes: &[u8]) -> Result<(), Failure> {
+        // A queued write lands before the next submission: recorded draws go first.
+        self.batch.submit(&self.ctx)?;
+        if let Some(board) = &self.board {
+            board.write(off, bytes);
+        }
+        self.ctx.failed()
+    }
+
     fn vertices(
         &mut self,
         prog: &VertexProgram,
-        consts: &[[u32; 4]; vertex::CONSTS],
+        consts: &[[u32; 4]; vs::CONSTS],
         states: &mut [VertexState],
     ) -> Result<(), Failure> {
         let kernel = self.cache.vertex(prog);
+        let pipe = Self::vertex_pipe(&mut self.vertex_pipes, &self.ctx, kernel)?;
         let mut frames: Vec<u32> = states.iter().flat_map(wgsl::vertex_frame).collect();
-        self.ctx.dispatch(
-            &kernel.source,
-            "main",
-            &words(consts),
-            &mut frames,
-            states.len() as u32,
-        )?;
+        self.ctx
+            .run(pipe, &words(consts), &mut frames, states.len() as u32)?;
         for (s, f) in states
             .iter_mut()
             .zip(frames.chunks_exact(wgsl::VERTEX_FRAME_WORDS))
@@ -314,7 +610,7 @@ impl Backend for WgpuBackend {
         &mut self,
         prog: &FragmentProgram,
         level: usize,
-        consts: &[[u32; 4]; fragment::CONSTS],
+        consts: &[[u32; 4]; unit::CONSTS],
         states: &mut [FragmentState],
     ) -> Result<(), Failure> {
         if prog.high_temps {
@@ -338,6 +634,44 @@ impl Backend for WgpuBackend {
             *s = wgsl::fragment_state(f);
         }
         Ok(())
+    }
+
+    fn draw(
+        &mut self,
+        cfg: &Config,
+        states: &[VertexState],
+        prims: Prims,
+        clip: (i32, i32, i32, i32),
+    ) -> Result<(), Failure> {
+        let board = self.board.as_ref().expect("a resident back end");
+        let kernel = self.cache.vertex(&cfg.vprog);
+        let pipe = Self::vertex_pipe(&mut self.vertex_pipes, &self.ctx, kernel)?;
+        self.batch
+            .draw(&self.ctx, board, pipe, cfg, states, prims, clip)
+    }
+
+    fn sync(&mut self) -> Result<Vec<DrawCounts>, Failure> {
+        self.batch.sync(&self.ctx)
+    }
+
+    fn resolve(
+        &mut self,
+        off: u64,
+        end: u64,
+        sink: &mut dyn FnMut(u64, &[u8]),
+    ) -> Result<(), Failure> {
+        self.batch.submit(&self.ctx)?;
+        let board = self.board.as_ref().expect("a resident back end");
+        board
+            .take_written(&self.ctx, off, end, sink)
+            .map_err(Failure::Device)?;
+        self.ctx.failed()
+    }
+
+    fn compose(&mut self, mode: &Mode, out: &mut [u32]) -> Result<(), Failure> {
+        self.batch.submit(&self.ctx)?;
+        let board = self.board.as_ref().expect("a resident back end");
+        self.ctx.compose(board, mode, out)
     }
 
     fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), Failure> {

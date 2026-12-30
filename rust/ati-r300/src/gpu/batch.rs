@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Point and triangle draws of the card: vertex program, setup, fragments and ROP all recorded
+//! into one open encoder, which is submitted when something has to see the result.
+
+use std::sync::{Arc, OnceLock};
+
+use super::setup::{kernel, pass_primitives, OnDevice, Setup, TriDraw, SLOTS as RECORDS};
+use super::{
+    fragment, setup_source, texture, tri_source, GpuContext, Pipe, Resident, RopState, Sampling,
+};
+use crate::backend::{DrawCounts, Failure, Prims};
+use crate::pipeline::Config;
+use crate::shader::vertex::VertexState;
+use crate::shader::wgsl;
+
+/// Draws whose counters one batch holds.
+const SLOTS: u32 = 256;
+/// Bytes of buffers one batch may hold until the device has run it.
+const BYTES: u64 = 256 << 20;
+/// Points of one dispatch, so a tile does not walk the whole draw.
+const PASS: usize = 512;
+/// Words of one point's record (`points.wgsl`).
+const RECORD: u64 = 135;
+/// Vertices of one run, which bounds its buffers; a larger draw is a run of its own.
+const RUN: u32 = 4096;
+
+/// Everything the kernels are given; draws that agree on all of it are recorded as one.
+#[derive(PartialEq)]
+struct Shared {
+    vertex: Pipe,
+    constants: Vec<u32>,
+    /// `Config::point_setup`, its count word zero.
+    head: [u32; 48],
+    fconsts: Vec<u32>,
+    code: Vec<u32>,
+    sampling: Sampling,
+    rop: RopState,
+    /// The first row a primitive may not reach.
+    limit: u32,
+    clip: (i32, i32, i32, i32),
+    /// Absent for points.
+    triangles: Option<Culling>,
+}
+
+#[derive(PartialEq)]
+struct Culling {
+    /// Words of a vertex's rasterizer input packet.
+    words: u32,
+    vte: u32,
+    vport: [u32; 6],
+    clip: bool,
+    dx_clip: bool,
+    cull_front: bool,
+    cull_back: bool,
+    front_cw: bool,
+    rects: [(i32, i32, i32, i32); 4],
+    rule: u32,
+}
+
+/// Draws not yet recorded, one primitive list in draw order.
+struct Run {
+    shared: Shared,
+    rop: wgpu::BindGroup,
+    frames: Vec<u32>,
+    vertices: u32,
+    ids: Vec<u32>,
+    /// The counter words of each primitive's draw.
+    slots: Vec<u32>,
+    /// Half width and height of each point.
+    halves: Vec<u32>,
+}
+
+#[derive(Default)]
+pub(super) struct Batch {
+    /// One pass for the whole batch, since `finish` slows with each pass of an encoder.
+    /// Declared first: it drops before its encoder.
+    pass: Option<wgpu::ComputePass<'static>>,
+    open: Option<wgpu::CommandEncoder>,
+    run: Option<Run>,
+    counters: Option<wgpu::Buffer>,
+    used: u32,
+    /// Bytes of buffers the draws since the last wait hold.
+    bytes: u64,
+    /// Counters read back and not yet taken.
+    done: Vec<DrawCounts>,
+}
+
+/// Where `setup.wgsl` counts for a batched draw: the draw's eight words, and the run's tile box.
+const NOTES: &str = "
+@group(0) @binding(8) var<storage, read_write> box_: array<atomic<u32>>;
+fn note_triangle() { atomicAdd(&counters[note_at + 6u], 1u); }
+fn note_dropped() { atomicOr(&counters[note_at + 7u], 1u); }
+fn note_overflow() { atomicOr(&counters[note_at + 7u], 4u); }
+fn note_box(first: vec2<i32>, last: vec2<i32>) {
+    if (u32(last.y) >= P[P_ROWS]) { atomicOr(&counters[note_at + 7u], 2u); }
+    atomicMin(&box_[0], u32(first.x) / 16u);
+    atomicMin(&box_[1], u32(first.y) / 16u);
+    atomicMax(&box_[2], u32(last.x) / 16u + 1u);
+    atomicMax(&box_[3], u32(last.y) / 16u + 1u);
+}
+";
+
+/// The kernels of a batched draw beside the vertex program's and the point fragments'.
+pub(super) struct DrawPipes {
+    points: Pipe,
+    args: Pipe,
+    gather: Pipe,
+    triangles: Setup,
+    /// The fragment kernels, one for each `Sampling`.
+    shade: [OnceLock<Result<Pipe, String>>; 3],
+}
+
+impl GpuContext {
+    pub(super) fn draw_pipes(&self) -> Result<&DrawPipes, String> {
+        let built = self.draw_pipes.get_or_init(|| {
+            let source = setup_source();
+            let auto = |source: &str, entry| -> Result<Pipe, String> {
+                let pipe = kernel(&self.gpu.device, source, entry)?;
+                Ok((pipe.get_bind_group_layout(0), pipe))
+            };
+            Ok(DrawPipes {
+                points: auto(&source, "setup")?,
+                args: auto(&source, "args")?,
+                gather: auto(&source, "gather")?,
+                triangles: Setup::counting(&self.gpu.device, NOTES)?,
+                shade: Default::default(),
+            })
+        });
+        built.as_ref().map_err(Clone::clone)
+    }
+
+    /// A triangle fragment kernel, built on first use.
+    pub(super) fn shade_pipe(&self, sampling: Sampling) -> Result<&Pipe, String> {
+        let cell = &self.draw_pipes()?.shade[sampling as usize];
+        let built = cell.get_or_init(|| {
+            let pipe = kernel(&self.gpu.device, &tri_source(sampling), "main")?;
+            Ok((pipe.get_bind_group_layout(0), pipe))
+        });
+        built.as_ref().map_err(Clone::clone)
+    }
+
+    fn words(&self, label: &str, words: &[u32], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let usage = usage | wgpu::BufferUsages::COPY_DST;
+        let b = self.gpu.buffer(label, bytes.len() as u64, usage);
+        self.gpu.write(&b, 0, &bytes);
+        b
+    }
+}
+
+impl Batch {
+    /// Submit every draw taken, so that whatever is queued after them follows them.
+    pub fn submit(&mut self, ctx: &GpuContext) -> Result<(), Failure> {
+        let recorded = self.record(ctx);
+        self.pass = None;
+        if let Some(enc) = self.open.take() {
+            ctx.gpu.submit(enc);
+        }
+        recorded
+    }
+
+    fn read_counters(&mut self, ctx: &GpuContext) -> Result<(), Failure> {
+        self.submit(ctx)?;
+        if self.used == 0 {
+            return ctx.failed();
+        }
+        #[cfg(any(test, feature = "acceptance"))]
+        ctx.waits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let len = u64::from(self.used) * 32;
+        let mut got = vec![0u8; len as usize];
+        let counters = self.counters.as_ref().expect("made with the first draw");
+        ctx.gpu
+            .read(counters, &[(0, len)], &mut got)
+            .map_err(Failure::Device)?;
+        ctx.failed()?;
+        (self.used, self.bytes) = (0, 0);
+        for c in got.chunks(32) {
+            let w = |i: usize| u32::from_le_bytes(std::array::from_fn(|k| c[4 * i + k]));
+            self.done.push(DrawCounts {
+                stored: w(0),
+                outside: w(1),
+                seen: w(2),
+                hidden: w(3),
+                depth_output: w(5) != 0,
+                triangles: w(6),
+                dropped: w(7) & 1 != 0,
+                overlapped: w(7) & 2 != 0,
+                clip_overflow: w(7) & 4 != 0,
+            });
+        }
+        Ok(())
+    }
+
+    /// The counters of every draw since the last call, once they have run.
+    pub fn sync(&mut self, ctx: &GpuContext) -> Result<Vec<DrawCounts>, Failure> {
+        self.read_counters(ctx)?;
+        Ok(std::mem::take(&mut self.done))
+    }
+
+    /// Take a draw of `states`, assembled as `prims` names them, inside the pixel box `clip`.
+    /// `vertex` is the program's kernel.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        ctx: &Arc<GpuContext>,
+        board: &Resident,
+        vertex: &Pipe,
+        cfg: &Config,
+        states: &[VertexState],
+        prims: Prims,
+        clip: (i32, i32, i32, i32),
+    ) -> Result<(), Failure> {
+        use wgpu::BufferUsages as U;
+        ctx.failed()?;
+        let prog = &cfg.fprog;
+        if prog.high_temps {
+            return Err(Failure::Unsupported("a temporary above 31".into()));
+        }
+        // Units up to the last the program reads; one it does not read stays zero.
+        let used = cfg
+            .tex
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1);
+        let units = cfg.tex[..used]
+            .iter()
+            .map(|t| {
+                t.as_ref().map_or(Ok([0; fragment::UNIT_WORDS]), |t| {
+                    texture::unit(t, board.size())
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let code = fragment::encode(prog, &units).map_err(|e| Failure::Unsupported(e.into()))?;
+        let rows = u32::try_from(clip.3 + 1).unwrap_or(0);
+        // The most rows the draw may reach before its surfaces share pages; setup refuses past it.
+        let (mut limit, mut over) = (0, rows + 1);
+        let mut rop = RopState::new(cfg, board, 0)?;
+        while over - limit > 1 {
+            let mid = limit + (over - limit) / 2;
+            match RopState::new(cfg, board, mid) {
+                Ok(s) => (limit, rop) = (mid, s),
+                Err(_) => over = mid,
+            }
+        }
+        let (Prims::Points(ids) | Prims::Triangles(ids)) = prims;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let count = states.len() as u32;
+        if count.div_ceil(64) > ctx.gpu.caps.max_workgroups {
+            return Err(Failure::Unsupported("too many vertices in a draw".into()));
+        }
+        let limit = if limit < rows { limit } else { u32::MAX };
+        let mut head = cfg.point_setup();
+        head[0] = 0;
+        head[6..10].copy_from_slice(&[clip.0, clip.1, clip.2, clip.3].map(|v| v as u32));
+        head[22] = limit;
+        let shared = Shared {
+            vertex: vertex.clone(),
+            constants: cfg.vconsts.iter().flatten().copied().collect(),
+            head,
+            fconsts: cfg.fconsts.iter().flatten().copied().collect(),
+            code,
+            sampling: Sampling::of(prog, cfg.mipmapped()),
+            rop,
+            limit,
+            clip,
+            triangles: matches!(prims, Prims::Triangles(_)).then(|| Culling {
+                words: cfg.packet_words(),
+                vte: cfg.vte(),
+                vport: cfg.vport(),
+                clip: cfg.clip,
+                dx_clip: cfg.dx_clip,
+                cull_front: cfg.cull_front,
+                cull_back: cfg.cull_back,
+                front_cw: cfg.front_cw,
+                rects: cfg.clip_rects,
+                rule: cfg.clip_rule,
+            }),
+        };
+
+        let words = 4 * (cfg.vconsts.len() + cfg.fconsts.len()) + shared.code.len();
+        let cost = match prims {
+            Prims::Points(ids) => draw_bytes(states.len(), ids.len(), words),
+            Prims::Triangles(ids) => {
+                let tiles =
+                    ((clip.2 >> 4) - (clip.0 >> 4) + 1) * ((clip.3 >> 4) - (clip.1 >> 4) + 1);
+                let (primitives, packet) = (ids.len() / 3, cfg.packet_words() as usize);
+                triangle_bytes(states.len(), primitives, packet, tiles.max(0) as u64, words)
+            }
+        };
+        if full(self.used, self.bytes, cost) {
+            self.read_counters(ctx)?;
+        }
+        self.bytes += cost;
+        let ends = |run: &Run| run.shared != shared || run.vertices + count > RUN;
+        if self.run.as_ref().is_some_and(ends) {
+            self.record(ctx)?;
+        }
+        let slot = self.used * 8;
+        self.used += 1;
+        let counters = self.counters.get_or_insert_with(|| {
+            let usage = U::STORAGE | U::COPY_SRC | U::COPY_DST;
+            ctx.gpu
+                .buffer("r300 draw counters", u64::from(SLOTS) * 32, usage)
+        });
+        ctx.gpu.write(counters, u64::from(slot) * 4, &[0; 32]);
+
+        if self.run.is_none() {
+            let shade = match prims {
+                Prims::Points(_) => &ctx.point_pipe(shared.sampling).map_err(Failure::Device)?.1,
+                Prims::Triangles(_) => &ctx.shade_pipe(shared.sampling).map_err(Failure::Device)?.1,
+            };
+            let buffers = ctx.rop_buffers(board, &shared.rop);
+            let spare = buffers.spare.as_ref();
+            self.run = Some(Run {
+                rop: ctx.rop_group_on(shade, board, &buffers.state, counters, spare),
+                shared,
+                frames: Vec::new(),
+                vertices: 0,
+                ids: Vec::new(),
+                slots: Vec::new(),
+                halves: Vec::new(),
+            });
+        }
+        let run = self.run.as_mut().expect("made above");
+        run.ids.extend(ids.iter().map(|&i| run.vertices + i));
+        let primitives = match prims {
+            Prims::Points(_) => ids.len(),
+            Prims::Triangles(_) => ids.len() / 3,
+        };
+        run.slots.resize(run.slots.len() + primitives, slot);
+        if matches!(prims, Prims::Points(_)) {
+            let (w, h) = cfg.point_half;
+            let half = [w, h].map(|v| cfg.subpixels(v) as u32);
+            run.halves
+                .extend(std::iter::repeat_n(half, primitives).flatten());
+        }
+        run.frames
+            .extend(states.iter().flat_map(wgsl::vertex_frame));
+        run.vertices += count;
+        Ok(())
+    }
+
+    /// Record the draws taken since the last run into the open pass.
+    fn record(&mut self, ctx: &GpuContext) -> Result<(), Failure> {
+        use wgpu::BufferUsages as U;
+        let Some(run) = self.run.take() else {
+            return Ok(());
+        };
+        let shared = &run.shared;
+        let vertex = &shared.vertex;
+        let constants = ctx.words("r300 vertex constants", &shared.constants, U::STORAGE);
+        let frames = ctx.words("r300 vertex frames", &run.frames, U::STORAGE);
+        let count = run.vertices;
+        let params = ctx.words("r300 vertex params", &[count, 0, 0, 0], U::UNIFORM);
+        let vgroup = ctx.group(&vertex.0, &[&constants, &frames, &params]);
+        let fconsts = ctx.words("r300 fragment constants", &shared.fconsts, U::STORAGE);
+        let code = ctx.words("r300 fragment program", &shared.code, U::STORAGE);
+        let pipes = ctx.draw_pipes().map_err(Failure::Device)?;
+        let draw = Recording {
+            ctx,
+            pipes,
+            run: &run,
+            frames: &frames,
+            counters: self.counters.as_ref().expect("made with the first draw"),
+            fconsts: &fconsts,
+            code: &code,
+        };
+
+        let enc = self
+            .open
+            .get_or_insert_with(|| ctx.gpu.encoder("r300 draws"));
+        let slot = &mut self.pass;
+        let pass = slot.get_or_insert_with(|| compute(enc));
+        pass.set_pipeline(&vertex.1);
+        pass.set_bind_group(0, &vgroup, &[]);
+        pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+        match &shared.triangles {
+            None => {
+                let shade = ctx.point_pipe(shared.sampling).map_err(Failure::Device)?;
+                draw.points(pass, shade)
+            }
+            Some(culling) => draw.triangles(enc, slot, culling),
+        }
+    }
+}
+
+/// A compute pass that does not borrow `enc`; it must be dropped before `enc` is used again.
+fn compute(enc: &mut wgpu::CommandEncoder) -> wgpu::ComputePass<'static> {
+    enc.begin_compute_pass(&Default::default())
+        .forget_lifetime()
+}
+
+/// What both kinds of draw record with.
+struct Recording<'a> {
+    ctx: &'a GpuContext,
+    pipes: &'a DrawPipes,
+    run: &'a Run,
+    frames: &'a wgpu::Buffer,
+    counters: &'a wgpu::Buffer,
+    fconsts: &'a wgpu::Buffer,
+    code: &'a wgpu::Buffer,
+}
+
+impl Recording<'_> {
+    /// An empty tile box, its second word pair one past the highest, and `extra`.
+    fn boxed(&self, extra: u32) -> wgpu::Buffer {
+        let words = [u32::MAX, u32::MAX, 0, 0, extra];
+        self.ctx
+            .words("r300 draw box", &words, wgpu::BufferUsages::STORAGE)
+    }
+
+    /// Dispatch `shade` over the tiles of `boxed`.
+    fn shade(
+        &self,
+        pass: &mut wgpu::ComputePass,
+        boxed: &wgpu::Buffer,
+        shade: &Pipe,
+        own: &wgpu::BindGroup,
+    ) {
+        use wgpu::BufferUsages as U;
+        let ctx = self.ctx;
+        let indirect = ctx
+            .gpu
+            .buffer("r300 draw dispatch", 12, U::STORAGE | U::INDIRECT);
+        let args = ctx
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.pipes.args.0,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: boxed.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: indirect.as_entire_binding(),
+                    },
+                ],
+            });
+        pass.set_pipeline(&self.pipes.args.1);
+        pass.set_bind_group(0, &args, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&shade.1);
+        pass.set_bind_group(0, own, &[]);
+        pass.set_bind_group(1, &self.run.rop, &[]);
+        pass.dispatch_workgroups_indirect(&indirect, 0);
+    }
+
+    fn points(&self, pass: &mut wgpu::ComputePass, shade: &Pipe) -> Result<(), Failure> {
+        use wgpu::BufferUsages as U;
+        let (ctx, pipes) = (self.ctx, self.pipes);
+        let run = self.run;
+        let chunks = run.ids.chunks(PASS).zip(run.slots.chunks(PASS));
+        for ((ids, slots), halves) in chunks.zip(run.halves.chunks(2 * PASS)) {
+            let n = ids.len() as u32;
+            let mut head = run.shared.head;
+            head[0] = n;
+            let head = head.iter().chain(ids).chain(slots).chain(halves);
+            let head: Vec<u32> = head.copied().collect();
+            let head = ctx.words("r300 point setup", &head, U::STORAGE);
+            let records =
+                ctx.gpu
+                    .buffer("r300 point records", u64::from(n) * RECORD * 4, U::STORAGE);
+            let boxed = self.boxed(n);
+            let set = ctx.group(
+                &pipes.points.0,
+                &[&head, self.frames, &records, &boxed, self.counters],
+            );
+            let own = ctx.group(&shade.0, &[self.fconsts, self.code, &records, &boxed]);
+            pass.set_pipeline(&pipes.points.1);
+            pass.set_bind_group(0, &set, &[]);
+            pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
+            self.shade(pass, &boxed, shade, &own);
+        }
+        Ok(())
+    }
+
+    /// The run's ids are the corners of a triangle list over its vertex frames.
+    fn triangles(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        slot: &mut Option<wgpu::ComputePass<'static>>,
+        culling: &Culling,
+    ) -> Result<(), Failure> {
+        use wgpu::BufferUsages as U;
+        let (ctx, pipes) = (self.ctx, self.pipes);
+        let (shared, vertices) = (&self.run.shared, self.run.vertices);
+        let words = culling.words;
+        let shade = ctx.shade_pipe(shared.sampling).map_err(Failure::Device)?;
+        let mut head = shared.head;
+        head[0] = vertices;
+        let head = ctx.words("r300 draw setup", &head, U::STORAGE);
+        let len = u64::from(vertices) * u64::from(4 + words) * 4;
+        let verts = ctx.gpu.buffer("r300 clip vertices", len, U::STORAGE);
+        let gather = ctx
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipes.gather.0,
+                entries: &[(0, &head), (1, self.frames), (7, &verts)].map(|(binding, b)| {
+                    wgpu::BindGroupEntry {
+                        binding,
+                        resource: b.as_entire_binding(),
+                    }
+                }),
+            });
+        let pass = slot.get_or_insert_with(|| compute(enc));
+        pass.set_pipeline(&pipes.gather.1);
+        pass.set_bind_group(0, &gather, &[]);
+        pass.dispatch_workgroups(vertices.div_ceil(64), 1, 1);
+
+        let boxed = self.boxed(0);
+        let tri = TriDraw {
+            prim: crate::prim::TRI_LIST,
+            indices: &self.run.ids,
+            verts: &[],
+            words,
+            vte: culling.vte,
+            vport: culling.vport,
+            clip: culling.clip,
+            dx_clip: culling.dx_clip,
+            cull_front: culling.cull_front,
+            cull_back: culling.cull_back,
+            front_cw: culling.front_cw,
+            deriv: false,
+            bounds: shared.clip,
+            clip_rects: culling.rects,
+            clip_rule: culling.rule,
+        };
+        let on = OnDevice {
+            verts: &verts,
+            counters: self.counters,
+            boxed: &boxed,
+            slots: &self.run.slots,
+            rows: shared.limit,
+        };
+        let frame = pipes
+            .triangles
+            .prepare_at(&ctx.gpu.device, &ctx.gpu.queue, &tri, 0, Some(&on))
+            .map_err(Failure::Device)?;
+        for (i, c) in frame.chunks.iter().enumerate() {
+            // The passes share one mask, and only the encoder can clear it.
+            if i > 0 {
+                *slot = None;
+                enc.clear_buffer(&c.mask, 0, None);
+            }
+            let pass = slot.get_or_insert_with(|| compute(enc));
+            pipes.triangles.record(pass, c);
+            let own = ctx.group(
+                &shade.0,
+                &[
+                    self.fconsts,
+                    self.code,
+                    &head,
+                    &c.params,
+                    &frame.records,
+                    &frame.order,
+                    &c.mask,
+                    &boxed,
+                ],
+            );
+            self.shade(pass, &boxed, shade, &own);
+        }
+        Ok(())
+    }
+}
+
+/// The buffers a point draw holds, near enough; `words` of constants and code.
+fn draw_bytes(vertices: usize, points: usize, words: usize) -> u64 {
+    let frames = wgsl::VERTEX_FRAME_WORDS * vertices;
+    4 * (words + frames) as u64 + (4 * RECORD + 16) * points as u64
+}
+
+/// As `draw_bytes` for triangles: clip vertices of `packet` words, a record for every clipped
+/// triangle and the tile masks of a box of `tiles`.
+fn triangle_bytes(
+    vertices: usize,
+    primitives: usize,
+    packet: usize,
+    tiles: u64,
+    words: usize,
+) -> u64 {
+    let held = wgsl::VERTEX_FRAME_WORDS + 4 + packet;
+    let each = u64::from(RECORDS) * (19 + 3 * packet as u64) * 4;
+    let masked = primitives.min(pass_primitives(tiles) as usize) as u64;
+    4 * (words + held * vertices) as u64 + each * primitives as u64 + 2 * tiles * masked
+}
+
+/// Whether a draw of `cost` bytes must wait for those taken: the counter slots are gone, or
+/// their buffers and its own pass the cap. A larger draw alone is let through.
+fn full(used: u32, bytes: u64, cost: u64) -> bool {
+    used == SLOTS || (used > 0 && bytes + cost > BYTES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_ends_at_the_draw_limit_and_at_the_byte_limit() {
+        assert!(!full(SLOTS - 1, 0, 1));
+        assert!(full(SLOTS, 0, 1));
+        assert!(!full(1, BYTES - 8, 8));
+        assert!(full(1, BYTES - 8, 9));
+        assert!(!full(0, 0, BYTES + 1), "one draw alone must run");
+        // 65535 vertices: two such draws never share a batch.
+        for big in [
+            draw_bytes(65535, 65535, 0),
+            triangle_bytes(65535, 21845, 4, 1, 0),
+        ] {
+            assert!(full(1, big, big), "{big}");
+        }
+        // Its passes share one mask; a mask for each primitive would not fit the cap.
+        assert!(triangle_bytes(65535, 21845, 4, 65536, 0) <= BYTES);
+    }
+}
