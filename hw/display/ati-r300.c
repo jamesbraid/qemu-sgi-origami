@@ -26,6 +26,7 @@
 #include "system/qtest.h"
 #include "system/runstate.h"
 #include "ui/console.h"
+#include "ui/vgafont.h"
 #include "qom/object.h"
 #include "hw/display/sgi/engine-host.h"
 #include "hw/display/sgi/scanout.h"
@@ -154,7 +155,7 @@ struct ATIR300State {
     uint32_t io_index;
     uint32_t device_id;
     R300Head head[R300_HEADS];
-    VGACommonState vga;     /* the legacy VGA ports and aperture, no console */
+    VGACommonState vga;     /* legacy VGA; shares head 0's console */
     MemoryRegion vga_legacy, vga_mem, vga_io, vga_io_lo, vga_io_hi;
     uint32_t dac_shadow[256];   /* the VGA palette as last given to the chip */
     bool dac_shadow_valid;
@@ -356,13 +357,23 @@ static void r300_publish_cursor(ATIR300State *s)
     }
 }
 
-/* Whether head i's CRTC is on: CRTC_GEN_CNTL or CRTC2_GEN_CNTL bit 25. */
+/* CRTC_EXT_DISP_EN (CRTC_GEN_CNTL bit 24) clear, as the model resets: VGA. */
+static bool r300_vga_selected(ATIR300State *s)
+{
+    uint64_t cntl = 0;
+
+    return iris_engine_read(s->engine, 0x50, 32, &cntl) == IRIS_ENGINE_OK &&
+           !(cntl & (1u << 24));
+}
+
+/* Whether head i shows its CRTC: GEN_CNTL bit 25, and head 0 not in VGA. */
 static bool r300_crtc_enabled(ATIR300State *s, unsigned i)
 {
     uint64_t cntl = 0;
 
     return iris_engine_read(s->engine, i ? 0x3f8 : 0x50, 32, &cntl) ==
-           IRIS_ENGINE_OK && cntl & (1u << 25);
+           IRIS_ENGINE_OK && cntl & (1u << 25) &&
+           (i || !r300_vga_selected(s));
 }
 
 /*
@@ -789,7 +800,8 @@ static void r300_pre_update(void *opaque)
     uint64_t frame_clocks = 0;
     int r;
 
-    if (!s->engine || s->fault_reported) {
+    if (!s->engine || s->fault_reported ||
+        (!h->index && r300_vga_selected(s))) {
         return;
     }
     r300_sync_dac(s);
@@ -838,9 +850,31 @@ static void r300_resolve_row(void *opaque, unsigned y, uint32_t *dst)
     }
 }
 
+static bool r300_vga_update(void *opaque)
+{
+    R300Head *h = opaque;
+    ATIR300State *s = h->owner;
+
+    if (h->index || !s->engine || !r300_vga_selected(s)) {
+        return false;
+    }
+    if (h->w) {
+        /* Both sides must rebuild their surface after the other drew. */
+        sgi_scanout_release_frame(&h->sc);
+        /* Black until the core draws: one never set up draws nothing. */
+        qemu_console_set_surface(h->sc.con,
+                                 qemu_create_displaysurface(h->w, h->h));
+        h->w = h->h = 0;
+        s->vga.hw_ops->invalidate(&s->vga);
+    }
+    s->vga.hw_ops->gfx_update(&s->vga);
+    return true;
+}
+
 static const SGIHeadOps r300_head_ops = {
     .resolve_row = r300_resolve_row,
     .pre_update = r300_pre_update,
+    .vga_update = r300_vga_update,
 };
 
 static void r300_add_head(R300Head *h)
@@ -905,7 +939,7 @@ static void r300_vm_state(void *opaque, bool running, RunState state)
     r300_pump(s);
 }
 
-/* Colour text mode 3 through the VGA ports, as the option ROM leaves it. */
+/* A cleared colour text mode 3 as a ROM's mode set leaves it, QEMU's font. */
 static void r300_vga_post(ATIR300State *s)
 {
     static const uint8_t seq[] = { 0x03, 0x00, 0x03, 0x00, 0x02 };
@@ -915,6 +949,10 @@ static void r300_vga_post(ATIR300State *s)
         0x5f, 0x4f, 0x50, 0x82, 0x55, 0x81, 0xbf, 0x1f, 0x00, 0x4f, 0x0d,
         0x0e, 0x00, 0x00, 0x00, 0x00, 0x9c, 0x0e, 0x8f, 0x28, 0x1f, 0x96,
         0xb9, 0xa3, 0xff,
+    };
+    static const uint8_t attr[] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07, 0x38, 0x39, 0x3a,
+        0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x0c, 0x00, 0x0f, 0x08, 0x00,
     };
     VGACommonState *vs = &s->vga;
 
@@ -930,6 +968,32 @@ static void r300_vga_post(ATIR300State *s)
     for (unsigned i = 0; i < ARRAY_SIZE(crtc); i++) {
         vga_ioport_write(vs, 0x3d4, i);
         vga_ioport_write(vs, 0x3d5, crtc[i]);
+    }
+    vga_ioport_read(vs, 0x3da);     /* the next 0x3c0 write is an index */
+    for (unsigned i = 0; i < ARRAY_SIZE(attr); i++) {
+        vga_ioport_write(vs, 0x3c0, i);
+        vga_ioport_write(vs, 0x3c0, attr[i]);
+    }
+    vga_ioport_write(vs, 0x3c0, 0x20);
+    /* The 64 colours the attribute controller picks from: rgbRGB. */
+    vga_ioport_write(vs, 0x3c6, 0xff);
+    vga_ioport_write(vs, 0x3c8, 0);
+    for (unsigned i = 0; i < 64; i++) {
+        for (int c = 2; c >= 0; c--) {
+            vga_ioport_write(vs, 0x3c9, (i >> c & 1) * 0x2a +
+                                        (i >> (c + 3) & 1) * 0x15);
+        }
+    }
+    /* The 8 by 16 font in plane 2, 32 bytes a character. */
+    for (unsigned i = 0; i < 256 * FONT_HEIGHT; i++) {
+        unsigned at = i / FONT_HEIGHT * 32 + i % FONT_HEIGHT;
+
+        vs->vram_ptr[at * 4 + 2] = vgafont16[i];
+    }
+    /* Blank the 32 KiB text window: grey-on-black spaces in planes 0, 1. */
+    for (unsigned i = 0; i < 16 * KiB; i++) {
+        vs->vram_ptr[i * 4] = ' ';
+        vs->vram_ptr[i * 4 + 1] = 0x07;
     }
 }
 
@@ -1258,6 +1322,7 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     }
     /* CRTC2's head waits for the guest to use it, so no viewer lists it. */
     r300_add_head(&s->head[0]);
+    s->vga.con = s->head[0].sc.con;
     r300_realize_vga(dev);
     s->vm_state = qemu_add_vm_change_state_handler(r300_vm_state, s);
     if (s->gpu_enabled) {

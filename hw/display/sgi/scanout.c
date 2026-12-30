@@ -913,6 +913,20 @@ static DisplaySurface *sgi_scanout_surface(SGIScanout *s, uint32_t w,
     return surface;
 }
 
+/* Forget the frame and what goes with it; its surface owns the pixels. */
+static void sgi_scanout_drop_frame(SGIScanout *s)
+{
+    g_free(s->dirty);
+    g_free(s->row);
+    g_free(s->frame10);
+    g_free(s->frame8);
+    s->frame10 = s->frame8 = NULL;
+    s->row = NULL;
+    s->frame = NULL;
+    s->dirty = NULL;
+    s->frame_width = s->frame_height = 0;
+}
+
 /*
  * A frame, dirty map and surface for the mode, when its size changed; true
  * if that published the mode to display-shm.
@@ -925,15 +939,7 @@ static bool sgi_scanout_alloc(SGIScanout *s)
     if (old && w == s->frame_width && h == s->frame_height) {
         return false;
     }
-    g_free(s->dirty);
-    g_free(s->row);
-    g_free(s->frame10);
-    g_free(s->frame8);
-    s->frame10 = s->frame8 = NULL;
-    s->row = NULL;
-    s->frame = NULL;
-    s->dirty = NULL;
-    s->frame_width = s->frame_height = 0;
+    sgi_scanout_drop_frame(s);
     /* The size is sanitized, so w * 4 fits an int. */
     QEMU_BUILD_BUG_ON(SGI_SCANOUT_MAX_DIM > INT_MAX / 4);
     if (w && h) {
@@ -968,6 +974,12 @@ void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode)
     s->cursor_drawn_last = -1;
     sgi_scanout_invalidate_all(s);
     sgi_scanout_restart(s);
+}
+
+void sgi_scanout_release_frame(SGIScanout *s)
+{
+    sgi_scanout_drop_frame(s);
+    sgi_scanout_publish_mode(s);
 }
 
 bool sgi_scanout_set_mode_if_changed(SGIScanout *s,
@@ -1090,6 +1102,9 @@ static bool sgi_scanout_gfx_update(void *opaque)
 {
     SGIScanout *s = opaque;
 
+    if (s->ops->vga_update && s->ops->vga_update(s->opaque)) {
+        return true;
+    }
     if (sgi_scanout_rb_ok(s)) {
         if (s->rb_busy) {
             s->rb_console = s->rb_again = true;

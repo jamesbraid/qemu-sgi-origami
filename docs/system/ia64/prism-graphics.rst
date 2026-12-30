@@ -445,7 +445,9 @@ EFI's VGA mini-port driver, chips ``software/firmware/snprom/efi-vga.md``).
 The PROM, not the EFI, runs a VGA card's ROM when it has one. The model has
 no ROM unless ``romfile`` names one, so function 0 resets already in that state: miscellaneous output
 ``0x67``, the sequencer, graphics controller and CRTC of mode 3, the CRTC
-unlocked. Whether a real FireGL board reaches text mode without its ROM is
+unlocked, with the palette and a font (:ref:`sgi-ati-r300-properties`). The
+first head shows that text until a driver sets ``CRTC_EXT_DISP_EN``
+(:ref:`sgi-ati-r300-vga`). Whether a real FireGL board reaches text mode without its ROM is
 *unknown*; that it needs it is *inferred*. The register values are those of
 the standard mode 3, an *approximation* for this card. Legacy ports and
 memory reach the card through the TIOCA's I/O and legacy windows
@@ -523,9 +525,8 @@ The SAL lines the PROM printed before the boot manager are not in the
 buffer. With ``vga-posted`` off, the same run printed the same "Default Kernel
 VGA console device selected" line and ``Shell>`` on the serial console, and the
 buffer stayed all zero, so the card's text mode is what the shell needs in
-the model; why the shell writes nothing otherwise was not traced. The model
-does not scan the text out: a QMP ``screendump`` in the run wrote an
-all-black 640 by 480 image. The run did not boot an operating system.
+the model; why the shell writes nothing otherwise was not traced. The run did
+not boot an operating system.
 
 .. _prism-graphics-linux:
 
@@ -577,8 +578,7 @@ Model limits
 - The R420's 4x multisample colour order and Hyper-Z tables are not modelled
   (:ref:`sgi-ati-r300-r420`). Power management keeps the state a guest writes
   and gates the BARs with it; a return to D0 does not reset the card.
-- No text-mode scan-out: the card's console shows no text, so the shell's
-  output is readable only from the text buffer.
+- A ``display-shm`` viewer is not shown VGA text (:ref:`sgi-ati-r300-vga`).
 - What the secondary function's BARs are for is *unknown*.
 
 Tests

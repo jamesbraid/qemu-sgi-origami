@@ -362,11 +362,11 @@ static uint32_t head_pixel(Card *c, const char *id, unsigned head)
 
 static void set_mode(Card *c, unsigned head)
 {
-    /* CRTC_GEN_CNTL (enable, ARGB8888), H and V total/disp, pitch, offset. */
+    /* CRTC_GEN_CNTL (enable, extended, ARGB8888), then the CRTC's numbers. */
     static const unsigned base[2][2] = { { 0x50, 0x200 }, { 0x3f8, 0x300 } };
     unsigned gen = base[head][0], crtc = base[head][1];
 
-    reg_write(c, gen, 1u << 25 | 6u << 8);
+    reg_write(c, gen, 1u << 25 | 1u << 24 | 6u << 8);
     reg_write(c, crtc, (64 / 8 - 1) << 16);
     reg_write(c, crtc + 0x8, (32 - 1) << 16);
     reg_write(c, crtc + 0x24, 0);

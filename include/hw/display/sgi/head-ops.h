@@ -161,6 +161,12 @@ typedef struct SGIHeadOps {
      * here. NULL means the family has none.
      */
     void (*retrace)(void *opaque);
+
+    /*
+     * Optional: true if a VGA core drew the console in the frame's place.
+     * A console update only: display-shm viewers do not see it.
+     */
+    bool (*vga_update)(void *opaque);
 } SGIHeadOps;
 
 static inline void sgi_head_publish(const SGIHeadOps *ops, void *opaque,

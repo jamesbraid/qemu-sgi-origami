@@ -218,6 +218,11 @@ void sgi_scanout_cleanup(SGIScanout *s);
 /* A new mode: new frame, everything dirty, retrace phase restarted now. */
 void sgi_scanout_set_mode(SGIScanout *s, const SGIScanoutMode *mode);
 /*
+ * Forget the frame before another producer takes the console; the surface
+ * frees its pixels. The next set_mode() makes a new one.
+ */
+void sgi_scanout_release_frame(SGIScanout *s);
+/*
  * sgi_scanout_set_mode() unless the mode is the one already set: a family
  * that restates its mode each pump leaves what a viewer was shown alone.
  */

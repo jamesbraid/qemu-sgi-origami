@@ -1216,6 +1216,85 @@ static void test_vga_posted(void)
     qtest_quit(qts);
 }
 
+#define R_CRTC_GEN_CNTL 0x50
+
+/* Head 0's screendump has this size, first pixel and last pixel. */
+static void assert_screen(QTestState *qts, const char *path, int w, int h,
+                          uint32_t first, uint32_t last)
+{
+    g_autofree char *head = g_strdup_printf("P6\n%d %d\n255\n", w, h);
+    g_autofree char *ppm = NULL;
+    const uint8_t *px;
+    gsize len;
+
+    qtest_qmp_assert_success(qts,
+        "{'execute':'screendump','arguments':{'filename':%s,"
+        "'device':'card','head':0}}", path);
+    g_assert_true(g_file_get_contents(path, &ppm, &len, NULL));
+    g_assert_true(g_str_has_prefix(ppm, head));
+    px = (const uint8_t *)ppm + strlen(head);
+    g_assert_cmpuint(len, ==, strlen(head) + w * h * 3);
+    g_assert_cmphex(px[0] << 16 | px[1] << 8 | px[2], ==, first);
+    px += (w * h - 1) * 3;
+    g_assert_cmphex(px[0] << 16 | px[1] << 8 | px[2], ==, last);
+}
+
+/* An extended 640 by 480 mode showing BAR 0, whose first pixel is 0x112233. */
+static void set_extended_mode(QTestState *qts)
+{
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00112233);
+    reg_write(qts, 0x22c, 0x50 << 16 | 0x50);       /* CRTC_PITCH */
+    reg_write(qts, 0x200, (640 / 8 - 1) << 16);
+    reg_write(qts, 0x208, (480 - 1) << 16);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8);
+}
+
+/* With CRTC_EXT_DISP_EN clear head 0 shows VGA text; with it set, BAR 0. */
+static void test_vga_text_screen(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-text-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
+    uint64_t io = SHORT_WINDOW(0);
+    QTestState *qts = start("id=card,vga-posted=on", NULL);
+
+    enable(qts);
+    cfg_write(qts, PCI_BASE_ADDRESS_1, ROM_P | 1);
+    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
+              PCI_COMMAND_IO);
+    qtest_writeq(qts, SHORT_DEVICE(0), 0);
+    /* A full block, grey on blue, in the first cell; the cursor off it. */
+    qtest_writew(qts, PCI_MEMORY(0xb8000), 0x17db);
+    vga_idx(qts, io, 0x3d4, 0x0a, 0x20);
+    assert_screen(qts, path, 720, 400, 0xa8a8a8, 0x000000);
+    qtest_writew(qts, PCI_MEMORY(0xb8000), 0x1720);
+    assert_screen(qts, path, 720, 400, 0x0000a8, 0x000000);
+
+    set_extended_mode(qts);
+    assert_screen(qts, path, 640, 480, 0x112233, 0x000000);
+
+    /* And back, and out again. */
+    reg_write(qts, R_CRTC_GEN_CNTL, 0);
+    assert_screen(qts, path, 720, 400, 0x0000a8, 0x000000);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8);
+    assert_screen(qts, path, 640, 480, 0x112233, 0x000000);
+
+    /* A reset blanks the text. */
+    qtest_system_reset(qts);
+    assert_screen(qts, path, 720, 400, 0x000000, 0x000000);
+    qtest_quit(qts);
+
+    /* A core never set up shows black, not the last extended picture. */
+    qts = start("id=card", NULL);
+    enable(qts);
+    set_extended_mode(qts);
+    assert_screen(qts, path, 640, 480, 0x112233, 0x000000);
+    reg_write(qts, R_CRTC_GEN_CNTL, 0);
+    assert_screen(qts, path, 640, 480, 0x000000, 0x000000);
+    g_unlink(path);
+    g_rmdir(dir);
+    qtest_quit(qts);
+}
+
 /*
  * monitor=vga: the DDC pad's pin levels (Y, bits 9:8) follow what the host
  * drives, and a card without one reads back what was stored.
@@ -1253,7 +1332,6 @@ static void test_monitor_pad(void)
  */
 #define R_MM_INDEX      0x0
 #define R_MM_DATA       0x4
-#define R_CRTC_GEN_CNTL 0x50
 
 static void test_monitor_registers(void)
 {
@@ -1841,6 +1919,7 @@ int main(int argc, char **argv)
                    test_2d_micro_tiled_source);
     qtest_add_func("ati-r300/2d-reg-1700", test_2d_reg_1700);
     qtest_add_func("ati-r300/vga-posted", test_vga_posted);
+    qtest_add_func("ati-r300/vga-text-screen", test_vga_text_screen);
     qtest_add_func("ati-r300/romfile", test_romfile);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     qtest_add_func("ati-r300/head-timing", test_head_timing);
