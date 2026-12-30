@@ -1765,3 +1765,69 @@ reads of the screen, the retrace timing, the swap latch, the
 interrupt flags, and the straddling of fields across words. Their recorded
 cases replay what the earlier qtests did against the board, from
 ``src/dev/odyssey/testdata/qtest`` in the iris tree.
+
+The model runs no uploaded program and the shoji boot checks start the
+board with no microcode or timing tables, so no guest run reaches these
+paths, except the Bedrock level clear: the HAL runs it at every start on
+IP35, and no test observes it there. Only host tests in the shoji
+repository (commit ``d88cb5673547``) cover them. Each rating is for the
+fact and the source beside it: the tests check the code against its
+authors' reading and are no measurement of hardware.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 35 25
+
+   * - What the guest software relies on
+     - Host tests
+     - Rating and source
+   * - A mode set programs the clock part over the two-wire controller,
+       loads the frame and line tables, then writes the display registers.
+     - ``a_plain_mode_is_set_in_the_published_order`` in
+       ``crates/odsy/src/modeset.rs``;
+       ``one_register_write_pushes_the_published_control_words`` in
+       ``i2c.rs``
+     - :re:`odsy devices/display/README.md#the-order-of-one-mode-set
+       @992dd48bc345; software expectation; software`;
+       :re:`odsy
+       devices/pbj/i2c-controller.md#one-register-write-clock-part
+       @992dd48bc345; software expectation; software`
+   * - Stereo formats set their flags, and external sync retunes the clock
+       when lock is gained or lost.
+     - ``the_format_flags_pick_their_bits_and_the_unsupported_ones_are_refused``
+       in ``tools/odsy-modes/src/tests.rs``;
+       ``gaining_lock_loads_the_locked_values_on_the_second_part_and_sets_bit_1_of_the_generator_word``,
+       ``losing_lock_restores_the_free_running_values_and_clears_bit_1`` in
+       ``crates/odsy/src/genlock.rs``
+     - :re:`odsy
+       devices/display/README.md#the-320-byte-structure-builder-in-the-x-module
+       @992dd48bc345; software expectation; software`;
+       :re:`odsy
+       devices/display/video-sync-hooks.md#15-genlock-and-framelock-in-software
+       @992dd48bc345; software expectation; software`
+   * - A pending Bedrock interrupt level is cleared by writing its bare
+       number.
+     - ``every_vpro_level_is_cleared_with_its_bare_level_number_in_bank_0``,
+       ``quiescing_clears_a_stale_vpro_level`` in ``ip35/hal/src/irq.rs``
+     - :re:`chips
+       platforms/ip35/graphics-widget-attach.md#how-the-bedrock-level-for-each-object-is-chosen
+       @610d2b2709a3; software expectation; software`
+   * - The microcode load sends the first 2,048 records, and taking the board
+       back loads it again.
+     - ``a_read_array_is_sent_as_the_program_then_the_closing_word`` in
+       ``crates/odsy/src/ucode.rs``;
+       ``driver_ran_loads_the_microcode_the_miniport_handed_over`` in
+       ``crates/odsy/src/tests.rs``
+     - :re:`odsy software/kernel/bringup-without-prom.md#the-list
+       @992dd48bc345; software expectation; software`;
+       :re:`odsy
+       devices/board/interrupts-fifo-reset.md#taking-the-board-back-after-a-crash-or-a-lost-manager
+       @992dd48bc345; software expectation; software`
+   * - A depth-tested triangle and a depth clear take a vertex z in the
+       clear operand's units.
+     - ``a_depth_tested_triangle_turns_the_test_on_and_off_and_scales_z_to_the_far_plane``,
+       ``a_depth_clear_is_a_quad_that_writes_depth_and_no_colour`` in
+       ``crates/odsy/src/tests.rs``
+     - :re:`odsy devices/buzz/raster.md#the-depth-clear
+       @992dd48bc345; software expectation; software` for
+       the clear; extending it to a triangle's vertex z is *inferred*

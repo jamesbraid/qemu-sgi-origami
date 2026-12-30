@@ -1467,6 +1467,31 @@ products' optional V12 is on :ref:`sgi-ip53-graphics`.
 :ref:`sgi-sn-graphics-pipes` describes how slots, defaults and refusals work,
 and :doc:`hardware/odyssey` describes the board.
 
+Tests
+=====
+
+The model raises no Cache Error (:ref:`sgi-r10000-ecc`), so no guest run
+reaches the cache-error routine of the Windows HAL. Only host tests in
+the shoji repository (commit ``d88cb5673547``) cover it. Each rating is
+for the fact and the source beside it: the tests check the code against
+its authors' reading and are no measurement of hardware. The assembly at
+the exception vector, which saves the registers, has no test.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 35 25
+
+   * - What the guest software relies on
+     - Host tests
+     - Rating and source
+   * - CacheErr bits 31:30 name the primary instruction cache (00), primary
+       data cache (01), secondary cache (10) or system interface (11), and
+       the HAL reports CacheErr, CP0 register 26 (ECC) and ErrorEPC.
+     - ``cache_err_bits_31_30_pick_the_structure``,
+       ``the_cache_message_carries_the_saved_registers`` in
+       ``ip35/hal/src/fault.rs``
+     - *established*, :src:`r10000-users-manual-2.0 p. 274-277`
+
 .. _sgi-ip35-unknowns:
 
 Open questions

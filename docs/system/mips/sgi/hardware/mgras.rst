@@ -2412,3 +2412,49 @@ The functional tests ``tests/functional/mips64/test_mgras_desktop.py``
 and ``test_mgras_matrix_<product>.py``, one per board, boot IRIX 6.5.30 on
 an Origin 2000 to the greeter and desktop and check ``hinv`` and drawing
 against colour-statistics references. They need local IRIX assets.
+
+The model never executes the geometry program, and the Windows OpenGL
+driver's frames are still drawn by the CPU, so no guest run reaches the
+board's token path. Only host tests in the shoji repository (commit
+``d88cb5673547``) cover it. Each rating is for the fact and the source
+beside it: the tests check the code against its authors' reading and are
+no measurement of hardware.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 35 25
+
+   * - What the guest software relies on
+     - Host tests
+     - Rating and source
+   * - The GL command headers and operands are the words IRIX's client
+       library stores, and a command's length follows from its header.
+     - ``headers_match_the_words_the_page_lists``,
+       ``framing_counts_a_commands_words_from_its_header`` in
+       ``crates/mgras/src/token_tests.rs``
+     - :re:`gr4 software/opengl/gl-commands.md#word-framing
+       @f17754b138bb; software expectation; software`;
+       :re:`gr4 software/opengl/gl-commands.md#commands
+       @f17754b138bb; software expectation; software`
+   * - A context is opened and given its tables and state, then sent vertex
+       runs, clears and flushes in the client's order.
+     - ``a_context_opens_with_the_openers_the_client_sends_before_anything_else``,
+       ``a_whole_scene_walks_by_its_framing_to_exactly_its_end`` in
+       ``drivers/mgras-gl/src/board_tests.rs``;
+       ``five_loads_follow_in_the_clients_order_with_the_listings_destinations``
+       in ``drivers/mgras-gl/src/tables.rs``
+     - :re:`gr4 software/opengl/icd-sequences.md#22-first-make-current
+       @f17754b138bb; software expectation; software`;
+       :re:`gr4 software/opengl/icd-sequences.md#4-the-primitive
+       @f17754b138bb; software expectation; software`;
+       :re:`gr4 software/opengl/icd-sequences.md#5-clear
+       @f17754b138bb; software expectation; software`;
+       :re:`gr4 software/opengl/icd-sequences.md#6-swap
+       @f17754b138bb; software expectation; software`
+   * - The context image is zero except word 0, which is minus one, and the
+       flags in word 1.
+     - ``the_context_image_is_all_zero_but_word_0_minus_one_and_the_flags_in_word_1``
+       in ``crates/mgras/src/tests.rs``
+     - :re:`gr4
+       software/opengl/gl-commands.md#kernel-context-image-and-eviction
+       @f17754b138bb; software expectation; software`

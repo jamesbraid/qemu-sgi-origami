@@ -887,6 +887,45 @@ down until the fifth word). ``tests/qtest/sgi-indigo-r4000-test.c`` checks
 the GIO windows, and ``tests/qtest/sgi-indigo-r3000-test.c`` the probe, the
 reset and the catalogue slot on that machine.
 
+The model stores microcode and does not execute it, so no guest run
+shows that the Indigo2 Express driver's load leaves a working board.
+Only host tests in the shoji repository (commit ``d88cb5673547``) cover
+them. Each rating is for the fact and the source beside it: the tests
+check the code against its authors' reading and are no measurement of
+hardware.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 35 25
+
+   * - What the guest software relies on
+     - Host tests
+     - Rating and source
+   * - The HQ2 jump table and records, and separately the GE7 constants and
+       records, are loaded in the shipped loaders' order and read back (GE7
+       columns under their masks); a mismatch fails the load.
+     - ``hq2_loads_the_table_then_each_record_and_reads_each_word_back``,
+       ``ge7_stores_columns_in_order_and_verifies_under_the_masks``,
+       ``a_read_back_that_differs_fails_the_load`` in
+       ``crates/gr2/src/load.rs``
+     - :re:`gr2
+       platforms/express/README.md#what-the-shipped-software-gives-and-where
+       @4ce69fde3e67; software expectation; software`
+   * - The start stores zero to three registers, sends the class word and
+       records that the full microcode runs.
+     - ``the_start_zeroes_three_registers_then_sends_the_class_and_marks_the_full_microcode``
+       in ``crates/gr2/src/start.rs``
+     - :re:`gr2 platforms/express/ip22-startup.md#the-init-class
+       @4ce69fde3e67; software expectation; software`
+   * - The monitor code picks the timing tables and clock bytes of its
+       refresh rate.
+     - ``a_60_hz_monitor_gets_the_60_hz_set_and_its_clock_bytes``,
+       ``a_72_hz_monitor_takes_the_72_hz_file_and_needs_no_other`` in
+       ``crates/gr2/src/handover.rs``
+     - :re:`gr2
+       platforms/express/ip22-startup.md#clock-and-timing-tables-per-monitor-code
+       @4ce69fde3e67; software expectation; software`
+
 .. _sgi-gr2-unknowns:
 
 Open questions
