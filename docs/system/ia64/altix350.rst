@@ -865,23 +865,27 @@ died on a read of a memory claim the SHubs' reset had withdrawn (that cause is
 *inferred*). With it, a processor at the EFI shell is back in the PAL a few
 seconds after ``system_reset`` and reaches the shell again (in a model run: one run
 each on a 350 with two processors, which printed two banners, and a 3300, in a
-build that held only the registration). That a Linux guest then reaches a login
-is *unknown*. RAM and flash are not cleared by a machine reset (*inferred*,
-from the models); whether a real machine's memory survives a warm reset is
-*unknown*. Every virtual CPU is paused for the whole reset, so the order of the
-processors against the L1 and the SHubs cannot be seen by a guest (*inferred*,
-from the main loop's ``pause_all_vcpus``; not tested).
+build that held only the registration). That a Linux guest on a 350 then
+reaches a login is *unknown*: none has been rebooted (below). A machine reset
+does not clear the flash and clears each node's RAM
+(:ref:`SN2 node <altix350-sn2-node>`); whether a real machine's memory
+survives a warm reset is *unknown*. Every virtual CPU is paused for the whole
+reset, so the order of the processors against the L1 and the SHubs cannot be
+seen by a guest (*inferred*, from the main loop's ``pause_all_vcpus``; not
+tested).
 
-A guest ``reboot`` does not reach a machine reset today: the kernel prints
-"Restarting system." and QEMU exits within seconds, with no PROM banner and no
-machine reset (in a model run: Red Hat Enterprise Linux 5.11 in three runs and SUSE
-Linux Enterprise Server 9 with the ProPack 4 SP3 kernel in one). The cause is
-*inferred*. The PROM's reset path stores ``0x8000000000000005`` (``0x...1005``
-with ProPack) to ``SH_IPI_INT`` (``0x110000380``). That is delivery type 5,
-taken to be INIT. The SHub models only type 0 and refuses the store ("only the
-interrupt delivery type is modelled"), so the processor checkstops and the
-default panic action quits QEMU. A document, or a finding in the PROM, of what
-it writes there and what it expects of an INIT or NMI would settle it.
+No 350 guest has been rebooted since the SHub started delivering INIT, so what
+a ``reboot`` does here is read from the shared SHub code and is *inferred*. The
+PROM's reset path stores ``0x8000000000000005`` (``0x...1005`` with ProPack) to
+``SH_IPI_INT`` (``0x110000380``), delivery type 5, taken to be INIT, just
+before it asks the system controller for a reset. The SHub parks the processor
+the store names (*software expectation*, with the park an *approximation*: see
+the :ref:`SHub page <sgi-shub>`), and the :ref:`Altix 3000 page <altix3000>`
+records a 3300 guest rebooting to its login on the same code. Before that delivery the SHub refused the store,
+the processor checkstopped and QEMU quit: the kernel printed "Restarting
+system." and QEMU exited within seconds, with no PROM banner and no machine
+reset (in a model run: Red Hat Enterprise Linux 5.11 in three runs and SUSE
+Linux Enterprise Server 9 with the ProPack 4 SP3 kernel in one).
 
 Unsupported accesses
 --------------------
@@ -1276,6 +1280,38 @@ region the board gives it, and the PROM flash and, for a SHub 1, the junk-bus
 16550. Its ``shub-type`` picks the generation: ``sgi-shub`` (the default) or
 ``sgi-shub2``, described :ref:`below <sn2-node-shub2>`. The PIC riser, the L1
 and any cable belong to the board or brick and are not part of the node.
+
+A machine reset clears the node's memory (an *approximation*). The stock SHub 1
+PROM zero-fills each bank when it initializes memory (*software expectation*:
+chips ``devices/shub/memory-init.md@a889454f4``); the model accepts those engine
+operations without running them, and clears at reset instead. That memory
+initialization on hardware leaves DRAM zeroed is *inferred*. ``qtest``
+``/sgi-sn2-node/reset-clears-memory``.
+
+On a Linux host, anonymous RAM is cleared by giving its pages back to the host,
+which also releases pages a ``prealloc=on`` backend had committed (in a model
+run: about 51 MB resident after start-up with ``prealloc=on``, in an earlier
+review; the release at reset was not measured). Any other RAM is zeroed with
+``memset``: a file-backed backend (``share=on`` or ``off``), shared anonymous
+RAM, and any RAM on a host that is not Linux, where giving pages back does not
+zero them. Power-on does not zero RAM that needs ``memset``. A file-backed
+backend therefore starts with its file's contents, and a reset overwrites a
+``share=on`` file with zeros. ``qtest``
+``/sgi-altix330/reset-clears-private-file-memory`` and
+``/sgi-altix330/reset-clears-shared-file-memory`` check a byte near the start
+and the last byte of the file; the ``memset`` path was not run on a macOS or
+Windows host.
+
+The cost of ``memset`` is deferred, not avoided: the first guest ``reboot`` or
+``system_reset`` zeroes all of the RAM and so commits it. A 16-module Altix 350
+would commit 32 GiB. On Linux, a 2 GiB machine on shared anonymous RAM went
+from 64 MB to 2.1 GB resident after one reset (in a model run). This hits
+macOS and Windows hosts, which cannot discard, and any file-backed or shared
+RAM. Mapping fresh pages over the RAM instead, as ``sgi-bedrock-md`` did before
+it moved to sparse tables, is possible later. With ``-overcommit mem-lock=on``
+QEMU prints "Failed to discard range" once per node at power-on and at every
+reset, and the RAM is still cleared.
+
 That each node has a flash of its own is *inferred*: every node's
 processors fetch from their own SHub's reset window. A node takes its flash
 from a bound store, and node 0 also from a ``-drive if=pflash`` drive as the

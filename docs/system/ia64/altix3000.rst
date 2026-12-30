@@ -457,23 +457,25 @@ died on a read of a memory claim the SHubs' reset had withdrawn (that cause is
 *inferred*). With it, a processor at the EFI shell is back in the PAL a few
 seconds after ``system_reset`` and reaches the shell again (in a model run: one run
 each on a 350 with two processors, which printed two banners, and a 3300, in a
-build that held only the registration). That a Linux guest then reaches a login
-is *unknown*. RAM and flash are not cleared by a machine reset (*inferred*,
-from the models); whether a real machine's memory survives a warm reset is
-*unknown*. Every virtual CPU is paused for the whole reset, so the order of the
-processors against the L1 and the SHubs cannot be seen by a guest (*inferred*,
-from the main loop's ``pause_all_vcpus``; not tested).
+build that held only the registration). A Linux guest's ``reboot`` on the 3300
+then reaches a login (below). A machine reset does not clear the flash and
+clears each node's RAM (:ref:`SN2 node <altix350-sn2-node>`); whether a real
+machine's memory survives a warm reset is *unknown*. Every virtual CPU is
+paused for the whole reset, so the order of the processors against the L1 and
+the SHubs cannot be seen by a guest (*inferred*, from the main loop's
+``pause_all_vcpus``; not tested).
 
-A guest ``reboot`` does not reach a machine reset today: the kernel prints
-"Restarting system." and QEMU exits within seconds, with no PROM banner and no
-machine reset (in a model run on the 3300 with SUSE Linux Enterprise Server 9 and
-the ProPack 4 SP3 kernel, one run; the Bx2 was not run). The cause is
-*inferred*. The PROM's reset path stores ``0x8000000000000005`` to
-``SH_IPI_INT`` (``0x110000380``), which is delivery type 5, taken to be INIT.
-The SHub models only type 0 and refuses the store, so the processor checkstops
-and the default panic action quits QEMU. The :ref:`Altix 350 page
-<altix350>` has the same finding. A document, or a finding in the PROM,
-of what it writes there and what it expects of an INIT or NMI would settle it.
+A guest ``reboot`` reaches a machine reset on the 3300. Just before it asks the
+system controller for a reset, the PROM stores ``0x8000000000000005`` to
+``SH_IPI_INT`` (``0x110000380``), delivery type 5, taken to be INIT, and the
+SHub parks the processor the store names (*software expectation*, with the park
+an *approximation*: see the :ref:`SHub page <sgi-shub>`). Before the SHub
+delivered type 5 it refused the store, the processor checkstopped and QEMU quit
+(in a model run on the 3300 with SUSE Linux Enterprise Server 9 and the ProPack
+4 SP3 kernel, one run). Now a Debian 7 guest's ``reboot`` on a 3300 with two
+nodes and the stock PROMs came back to the login prompt in 2 of 2 restarts in a
+review of the node memory clear, and in 3 of 3 on an earlier combined tree (in
+model runs). The Bx2 and ProPack were not rebooted since the change.
 
 After a machine reset the model's multi-link L1 comes up at its prompt, outside
 console mode, so the serial port stays empty until Ctrl-D is sent (in a model run
@@ -671,8 +673,9 @@ with ProPack 4 SP3 (kernel 2.6.5-7.244-sn2), which reached a login in two of
 its four runs on ``042cff2c072`` and stopped in the other two at "Setting up
 the CMOS clock". The other seven login runs are not archived. The reboot run
 is a tenth run, not one of the nine: ProPack 4 SP3 reached a login in 269 s
-and ``reboot`` then ended with QEMU exiting, the observation in the reboot
-paragraph above. Its console is not archived, so its login is not shown by an
+and ``reboot`` then ended with QEMU exiting, on a build from before the SHub
+delivered INIT (the reboot paragraph above gives the current behaviour). Its
+console is not archived, so its login is not shown by an
 archived console.
 
 Both ProPack stops predate a SHub change, QEMU ``a1fbca85d54`` ("make a
