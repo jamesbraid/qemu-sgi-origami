@@ -501,6 +501,33 @@ void ia64_itm_update(CPUIA64State *env)
     ia64_itm_arm(env, ia64_itc_peek(env));
 }
 
+/* Longest host stall of the vCPU thread that cr.itm writes are repaired for. */
+#define IA64_ITM_LATE_WRITE_NS (100 * SCALE_MS)
+
+/*
+ * Approximation: a host stall can leave ITC just past a match the guest wrote
+ * as future; raise it once. Rewrites and older matches stay silent.
+ */
+void ia64_itm_write(CPUIA64State *env, uint64_t value)
+{
+    IA64CPUClass *icc = ia64_env_cpu_class(env);
+    uint64_t slack = muldiv64(IA64_ITM_LATE_WRITE_NS, icc->itc_frequency_hz,
+                              NANOSECONDS_PER_SECOND);
+    uint64_t seen = env->interrupt.itc_last;
+    bool rewrite = value == env->cr[IA64_CR_ITM];
+    int64_t late;
+
+    ia64_itm_settle(env);
+    env->cr[IA64_CR_ITM] = value;
+    ia64_itm_update(env);
+    late = (int64_t)(ia64_itc_peek(env) - value);
+    /* Rewriting the match in place never raises a second interrupt. */
+    if (!rewrite && late > 0 && (uint64_t)late <= slack &&
+        (int64_t)(value - seen) > 0) {
+        ia64_itm_fire(env);
+    }
+}
+
 static void ia64_itc_set(CPUIA64State *env, uint64_t value)
 {
     env->interrupt.itc_offset = 0;

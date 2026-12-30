@@ -6892,6 +6892,128 @@ static void test_itc_equal_to_itm_on_write_does_not_fire(void)
     qtest_quit(s);
 }
 
+/*
+ * The program reads ar.itc, spins for a number of rounds without reading it
+ * again (the virtual clock runs on instructions, so the spin stands in for a
+ * host stall), writes cr.itm = that ar.itc + ahead and counts the interval
+ * timer interrupts it takes. Returns the count; *elapsed is the ITC time the
+ * spin took.
+ */
+static uint64_t itm_write_after_a_stall(int64_t ahead, uint64_t itv,
+                                        uint64_t rounds, uint64_t *elapsed)
+{
+    QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
+                               "-m 16M -accel tcg -S "
+                               "-icount shift=4,align=off,sleep=off "
+                               "-device loader,addr=0x2000,cpu-num=0");
+    uint64_t at = 0x2000;
+    uint64_t loop, count;
+
+    qtest_writeq(s, 0x1800, 0x6018);    /* psr.i, psr.ic and the usual bits */
+    qtest_writeq(s, 0x1808, 0x2100);
+    load_const(s, &at, 9, 0x1c60, itv);
+    step(s, &at, to_cr(72, 9));                 /* cr.itv */
+    step(s, &at, to_cr(2, 0));                  /* cr.iva = 0 */
+    step(s, &at, adds(5, 0x1800, 0));
+    step(s, &at, ld8(11, 5));
+    step(s, &at, to_cr(16, 11));                /* cr.ipsr */
+    step(s, &at, adds(5, 0x1808, 0));
+    step(s, &at, ld8(12, 5));
+    step(s, &at, to_cr(19, 12));                /* cr.iip */
+    bundle(s, at, 0x11, NOP, NOP, RFI);
+
+    /* The handler (IVA + 0x3000): count, then end the interrupt. */
+    bundle(s, 0x3000, 1, from_cr(20, 65), adds(16, 1, 16), NOP);
+    bundle(s, 0x3010, 1, to_cr(67, 0), NOP, NOP);
+    bundle(s, 0x3020, 1, from_cr(21, 65), NOP, NOP);
+    bundle(s, 0x3030, 0x11, NOP, NOP, RFI);
+
+    at = 0x2100;
+    step(s, &at, adds(16, 0, 0));
+    step(s, &at, m_from_ar(26, 44));            /* r26 = ar.itc */
+    load_const(s, &at, 12, 0x1c40, ahead);
+    step(s, &at, add(10, 26, 12));              /* the match to write */
+    load_const(s, &at, 24, 0x1c48, rounds);
+    loop = at;
+    bundle(s, at, 0x01, adds(24, -1, 24), NOP, NOP);
+    bundle(s, at + 16, 0x01, NOP,
+           cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 0, 24, 0), NOP);
+    bundle(s, at + 32, 0x11, NOP, NOP, branch(loop - (at + 32)) | 6);
+    at += 48;
+    step(s, &at, to_cr(1, 10));                 /* cr.itm */
+    step(s, &at, m_from_ar(27, 44));
+    step(s, &at, adds(24, 200, 0));
+    loop = at;
+    bundle(s, at, 0x01, adds(24, -1, 24), NOP, NOP);
+    bundle(s, at + 16, 0x01, NOP,
+           cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 0, 24, 0), NOP);
+    bundle(s, at + 32, 0x11, NOP, NOP, branch(loop - (at + 32)) | 6);
+    at += 48;
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, st8(14, 16));                  /* the interrupts taken */
+    step(s, &at, adds(14, 0x1008, 0));
+    step(s, &at, st8(14, 26));
+    step(s, &at, adds(14, 0x1018, 0));
+    step(s, &at, st8(14, 27));
+    step(s, &at, adds(14, 0x1010, 0));
+    step(s, &at, adds(15, 0x42, 0));
+    step(s, &at, st8(14, 15));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    run_to_marker_at(s, 0x1010);
+    count = qtest_readq(s, 0x1000);
+    *elapsed = qtest_readq(s, 0x1018) - qtest_readq(s, 0x1008);
+    qtest_quit(s);
+    return count;
+}
+
+/* 100 us of ITC at 1.6 GHz, and the spins that take about 50 and 300 ms. */
+#define ITM_100US 160000
+#define ITM_SPIN_50MS 800000
+#define ITM_SPIN_300MS 4800000
+
+/*
+ * A host stall between the guest's ar.itc read and its cr.itm write must not
+ * lose the tick: the match it wrote has passed by the time it lands.
+ */
+static void test_itm_written_late_by_a_host_stall_fires(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_write_after_a_stall(ITM_100US, 0xff, ITM_SPIN_50MS,
+                                             &elapsed), ==, 1);
+    g_assert_cmpuint(elapsed, >, 30 * 1600000);
+    g_assert_cmpuint(elapsed, <, 90 * 1600000);
+}
+
+/* A write far behind the ITC is a program's own choice, not a stall. */
+static void test_itm_written_far_behind_the_itc_does_not_fire(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_write_after_a_stall(ITM_100US, 0xff, ITM_SPIN_300MS,
+                                             &elapsed), ==, 0);
+    g_assert_cmpuint(elapsed, >, 150 * 1600000);
+}
+
+static void test_late_itm_write_with_itv_masked_does_not_fire(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_write_after_a_stall(ITM_100US, 0x100ff,
+                                             ITM_SPIN_50MS, &elapsed), ==, 0);
+    g_assert_cmpuint(elapsed, >, 30 * 1600000);
+}
+
+/* A match the program has seen the ITC pass was not lost to a stall. */
+static void test_itm_behind_an_itc_the_guest_read_does_not_fire(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_write_after_a_stall(-ITM_100US, 0xff, ITM_SPIN_50MS,
+                                             &elapsed), ==, 0);
+    g_assert_cmpuint(elapsed, >, 30 * 1600000);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -7036,6 +7158,14 @@ int main(int argc, char **argv)
                    test_itc_strictly_advances_without_clock_tick);
     qtest_add_func("ia64/itc-equal-to-itm-on-write-does-not-fire",
                    test_itc_equal_to_itm_on_write_does_not_fire);
+    qtest_add_func("ia64/itm-written-late-by-a-host-stall-fires",
+                   test_itm_written_late_by_a_host_stall_fires);
+    qtest_add_func("ia64/itm-written-far-behind-the-itc-does-not-fire",
+                   test_itm_written_far_behind_the_itc_does_not_fire);
+    qtest_add_func("ia64/late-itm-write-with-itv-masked-does-not-fire",
+                   test_late_itm_write_with_itv_masked_does_not_fire);
+    qtest_add_func("ia64/itm-behind-an-itc-the-guest-read-does-not-fire",
+                   test_itm_behind_an_itc_the_guest_read_does_not_fire);
     qtest_add_func("ia64/alat-io-store-under-icount",
                    test_alat_io_store_under_icount);
     qtest_add_func("ia64/alat-store-fault-does-not-wedge",
