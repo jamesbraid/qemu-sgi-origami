@@ -10,233 +10,233 @@ connector_population:
   occupancy: cabled
   peer: m05-numalink-0
   reason: Cabled to m05-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m01-numalink-1
   occupancy: empty
   reason: Modules 1 to 4 and 13 to 16 reach the router through their partner.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m02-numalink-0
   occupancy: cabled
   peer: m06-numalink-0
   reason: Cabled to m06-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m02-numalink-1
   occupancy: empty
   reason: Modules 1 to 4 and 13 to 16 reach the router through their partner.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m03-numalink-0
   occupancy: cabled
   peer: m07-numalink-0
   reason: Cabled to m07-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m03-numalink-1
   occupancy: empty
   reason: Modules 1 to 4 and 13 to 16 reach the router through their partner.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m04-numalink-0
   occupancy: cabled
   peer: m08-numalink-0
   reason: Cabled to m08-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m04-numalink-1
   occupancy: empty
   reason: Modules 1 to 4 and 13 to 16 reach the router through their partner.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m05-numalink-0
   occupancy: cabled
   peer: m01-numalink-0
   reason: Cabled to m01-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m05-numalink-1
   occupancy: cabled
   peer: r1-port-1
   reason: Cabled to r1-port-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m06-numalink-0
   occupancy: cabled
   peer: m02-numalink-0
   reason: Cabled to m02-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m06-numalink-1
   occupancy: cabled
   peer: r1-port-2
   reason: Cabled to r1-port-2.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m07-numalink-0
   occupancy: cabled
   peer: m03-numalink-0
   reason: Cabled to m03-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m07-numalink-1
   occupancy: cabled
   peer: r1-port-3
   reason: Cabled to r1-port-3.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m08-numalink-0
   occupancy: cabled
   peer: m04-numalink-0
   reason: Cabled to m04-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m08-numalink-1
   occupancy: cabled
   peer: r1-port-4
   reason: Cabled to r1-port-4.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m09-numalink-0
   occupancy: cabled
   peer: m13-numalink-0
   reason: Cabled to m13-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m09-numalink-1
   occupancy: cabled
   peer: r1-port-5
   reason: Cabled to r1-port-5.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m10-numalink-0
   occupancy: cabled
   peer: m14-numalink-0
   reason: Cabled to m14-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m10-numalink-1
   occupancy: cabled
   peer: r1-port-6
   reason: Cabled to r1-port-6.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m11-numalink-0
   occupancy: cabled
   peer: m15-numalink-0
   reason: Cabled to m15-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m11-numalink-1
   occupancy: cabled
   peer: r1-port-7
   reason: Cabled to r1-port-7.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m12-numalink-0
   occupancy: cabled
   peer: m16-numalink-0
   reason: Cabled to m16-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m12-numalink-1
   occupancy: cabled
   peer: r1-port-8
   reason: Cabled to r1-port-8.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m13-numalink-0
   occupancy: cabled
   peer: m09-numalink-0
   reason: Cabled to m09-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m13-numalink-1
   occupancy: empty
   reason: Modules 1 to 4 and 13 to 16 reach the router through their partner.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m14-numalink-0
   occupancy: cabled
   peer: m10-numalink-0
   reason: Cabled to m10-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m14-numalink-1
   occupancy: empty
   reason: Modules 1 to 4 and 13 to 16 reach the router through their partner.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m15-numalink-0
   occupancy: cabled
   peer: m11-numalink-0
   reason: Cabled to m11-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m15-numalink-1
   occupancy: empty
   reason: Modules 1 to 4 and 13 to 16 reach the router through their partner.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m16-numalink-0
   occupancy: cabled
   peer: m12-numalink-0
   reason: Cabled to m12-numalink-0.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: m16-numalink-1
   occupancy: empty
   reason: Modules 1 to 4 and 13 to 16 reach the router through their partner.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: r1-port-1
   occupancy: cabled
   peer: m05-numalink-1
   reason: Cabled to m05-numalink-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: r1-port-2
   occupancy: cabled
   peer: m06-numalink-1
   reason: Cabled to m06-numalink-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: r1-port-3
   occupancy: cabled
   peer: m07-numalink-1
   reason: Cabled to m07-numalink-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: r1-port-4
   occupancy: cabled
   peer: m08-numalink-1
   reason: Cabled to m08-numalink-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: r1-port-5
   occupancy: cabled
   peer: m09-numalink-1
   reason: Cabled to m09-numalink-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: r1-port-6
   occupancy: cabled
   peer: m10-numalink-1
   reason: Cabled to m10-numalink-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: r1-port-7
   occupancy: cabled
   peer: m11-numalink-1
   reason: Cabled to m11-numalink-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 - component: r1-port-8
   occupancy: cabled
   peer: m12-numalink-1
   reason: Cabled to m12-numalink-1.
-  provenance: vendor-document
+  provenance: derived
   sources: ["qemu:docs/system/ia64/altix350.rst#altix350-multi-module"]
 module_instances:
 - model: layers/modules/altix350.yaml

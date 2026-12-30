@@ -1175,12 +1175,15 @@
 #     enclosure's middle PIC crossbar at port 12 or 13 by one link;
 #     both heads carry empty PCI buses
 #
+# @pci-card: a PCI card in a module's own slot
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelIoBoardPreset',
   'data': ['ip29-io', 'ip29-io-crosstown', 'ip30', 'io6', 'io6g', 'io8', 'fuel', 'io9',
            'pci-shoehorn', 'pci-carrier', 'gigachannel', 'menet', 'kona',
-           'mscsi', 'mgras', 'odyssey', 'vbrick', 'io7', 'pic'] }
+           'mscsi', 'mgras', 'odyssey', 'vbrick', 'io7', 'pic',
+           'pci-card'] }
 
 ##
 # @SGIModelIoBoardCarrier:

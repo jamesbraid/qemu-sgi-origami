@@ -76,6 +76,14 @@ layer:
       datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/sii680.rst#sgi-sii680]
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/hardware/sii680.rst#sgi-sii680-placement"]
+    - id: ethernet
+      name: Broadcom BCM5704 dual Gigabit Ethernet
+      kind: io-controller
+      parent: pic
+      hardware_kind: bcm5701
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/bcm570x.rst#sgi-bcm570x-5704]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix330.rst#altix330"]
     - id: numalink-1
       name: NUMAlink port
       kind: connector

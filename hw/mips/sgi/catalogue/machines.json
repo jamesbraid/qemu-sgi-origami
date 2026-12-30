@@ -1051,7 +1051,7 @@
     "memory": {"accepted-mib": [2048], "default-mib": 2048}
    }
   ],
-  "usb-input": false, "hostid-source": "address",
+  "usb-input": true, "hostid-source": "address",
   "clock": {"icount-shifts": [], "icount-off": true, "default-rtc": "host", "rtc": ["host"], "vm-needs-icount": false},
   "target": "ia64",
   "builds": ["prism-power"]

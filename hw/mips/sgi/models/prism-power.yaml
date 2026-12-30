@@ -6,7 +6,7 @@ layers:
 - layers/assemblies/ip57.yaml
 - layers/products/prism-power.yaml
 module_instances:
-- model: layers/modules/altix350.yaml
+- model: layers/modules/prism-altix350.yaml
   prefix: m1-
   parent: system
 - model: layers/modules/prism-xg2n.yaml

@@ -1478,6 +1478,7 @@ hw/mips/sgi/models/layers/modules/altix-cr-brick.yaml
 hw/mips/sgi/models/layers/modules/altix4700-c2-blade.yaml
 hw/mips/sgi/models/layers/modules/altix4700-iru.yaml
 hw/mips/sgi/models/layers/modules/altix450-iru.yaml
+hw/mips/sgi/models/layers/modules/prism-altix350.yaml
 hw/mips/sgi/models/layers/products/altix330.yaml
 hw/mips/sgi/models/layers/products/altix3300.yaml
 hw/mips/sgi/models/layers/products/altix350-single-plane.yaml

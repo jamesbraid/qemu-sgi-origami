@@ -52,7 +52,26 @@
   "crossbars": [],
   "xio-attachments": [],
   "xio-slots": [],
-  "io-boards": [],
+  "io-boards": [
+   {
+    "id": "m1-io9", "module-index": 0, "preset": "io9", "carrier": "machine-placed", "populated": true,
+    "other-identity-parts": [],
+    "pci-head": 0,
+    "pci-functions": [
+     {"kind": "ioc4", "revision": 83, "pci-device": 1, "pci-function": 0, "intx-pin": "inta", "pic-input": 0},
+     {"kind": "isp12160", "revision": 6, "pci-device": 3, "pci-function": 0, "intx-pin": "inta", "pic-input": 2},
+     {"kind": "bcm5701", "revision": 0, "pci-device": 4, "pci-function": 0, "intx-pin": "inta", "pic-input": 3}
+    ]
+   },
+   {
+    "id": "m1-usb", "module-index": 0, "preset": "pci-card", "carrier": "machine-placed", "populated": true,
+    "other-identity-parts": [],
+    "pci-head": 1,
+    "pci-functions": [
+     {"kind": "nec-ohci", "revision": 65, "pci-device": 2, "pci-function": 0, "intx-pin": "inta", "pic-input": 1}
+    ]
+   }
+  ],
   "controllers": [],
   "console": 0, "junk-uart": -1,
   "node-populations": [

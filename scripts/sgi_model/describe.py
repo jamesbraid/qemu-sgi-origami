@@ -103,11 +103,15 @@ def describe_machine(name: str, spec: dict, topologies: list[dict]) -> dict:
 
 # ---- The parts of the machines whose record does not hold them ----
 
-# hw/ia64/sgi-altix330.c takes four SAS disks, and an IDE CD at unit 0.
-_ALTIX330_BUSES = [
-    {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3],
-     "boot-target": 1},
-    {"type": "ide", "bus": "ide.0", "targets": [0]}]
+# The SAS bus of each product that fits a SAS controller; the model says
+# whether it does. hw/ia64/sgi-altix4700.c: eight targets are an approximation.
+_SAS_BUSES = {
+    "altix330": {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3],
+                 "boot-target": 1},
+    "altix4700-iru": {"type": "sas", "bus": "scsi.0",
+                      "targets": list(range(8)), "boot-target": 0}}
+# hw/ia64/sgi-altix330.c takes an IDE CD at unit 0.
+_ALTIX330_IDE_BUS = {"type": "ide", "bus": "ide.0", "targets": [0]}
 # The base I/O blade's SAS controller has eight ports.
 _SHUB2_BUSES = [
     {"type": "sas", "bus": "scsi.0", "targets": list(range(8)),
@@ -117,6 +121,20 @@ _IO9_BUSES = [
     {"type": "scsi", "bus": "scsi.0", "targets": list(range(1, 16)),
      "boot-target": 1},
     {"type": "scsi", "bus": "scsi.1", "targets": []}]
+
+
+def _ia64_scsi_buses(topology: dict) -> list:
+    """The buses of the storage controllers the model fits."""
+    controllers = topology["scsi_hbas"]
+    buses = []
+    if "mptsas1064" in controllers:
+        buses.append(_SAS_BUSES[topology["name"]])
+    if "sii680" in controllers:
+        buses.append(_ALTIX330_IDE_BUS)
+    if "isp12160" in controllers:
+        buses.extend(_IO9_BUSES)
+    return buses
+
 
 # The address prefix QEMU's own NICs have; the launcher adds the emu-id.
 _JAZZ_EMU_ID_MAC_PREFIX = "52:54:00"
@@ -302,11 +320,13 @@ def _ia64_parts(topology: dict) -> dict:
         # include/hw/ia64/sgi-shub.h's SGI_SHUB_PROM_FLASH_SIZE.
         "stores": [_store(f"node{node}-flash", 8 * 1024 * 1024, "boot-prom")
                    for node in range(len(topology["nodes"]))],
-        "scsi-buses": _ALTIX330_BUSES if name == "altix330" else _IO9_BUSES,
-        # No source gives an Altix station address.
-        "networks": [] if name == "altix330" else [
+        "scsi-buses": _ia64_scsi_buses(topology),
+        # One default NIC per machine that fits a BCM5704; no source gives an
+        # Altix station address.
+        "networks": [
             _nic("bcm5701-ethernet", "bcm570x", "eth0",
-                 {**_DEFAULT_MAC, "default-provenance": "approximated"})],
+                 {**_DEFAULT_MAC, "default-provenance": "approximated"})]
+        if topology["nic_nodes"] else [],
         "serial-lines": [_line("l1", "console", 0)] + (
             [_line("l1-node1", "system-controller", 1, 1)] if prism else []),
         "properties": (
@@ -321,14 +341,22 @@ def _ia64_parts(topology: dict) -> dict:
 
 
 def _shub2_parts(topology: dict) -> dict:
-    """An Altix 4700 or 450, whose flash is kept in no store. Each compute
-    blade has a console of its own; the first one's runs the EFI shell."""
+    """An Altix 4700 or 450. The 450's flash is kept in no store. Each
+    compute blade has a console of its own; the first one's runs the EFI
+    shell."""
+    altix4700 = topology["name"] == "altix4700-iru"
     return {
-        "stores": [],
-        "scsi-buses": _SHUB2_BUSES,
+        # The 4700's flash holds the PROM's variables (the PROM is -bios).
+        "stores": ([_store("node0-flash", 4 * 1024 * 1024, "shub2-flash")]
+                   if altix4700 else []),
+        # The 4700's layers fit the controller and the card, so the model
+        # says whether to list them; the 450's layers fit neither.
+        "scsi-buses": (_ia64_scsi_buses(topology) if altix4700
+                       else _SHUB2_BUSES),
         "networks": [
             _nic("bcm5701-ethernet", "bcm570x", "eth0",
-                 {**_DEFAULT_MAC, "default-provenance": "approximated"})],
+                 {**_DEFAULT_MAC, "default-provenance": "approximated"})]
+        if topology["nic_nodes"] or not altix4700 else [],
         "serial-lines": [_line("l1", "console", 0)] + [
             _line(f"l1-node{node}", "system-controller", node, node)
             for node in range(1, len(topology["nodes"]))],

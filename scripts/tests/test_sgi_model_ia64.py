@@ -56,7 +56,7 @@ class IA64CatalogueTests(unittest.TestCase):
         with self.assertRaises(CompileError):
             compile_model(model)
 
-    def test_planned_targets_are_not_in_the_catalogue(self):
+    def test_the_catalogue_lists_the_catalogued_altix_machines(self):
         self.assertEqual(sorted(n for n in catalogue_sources()
                                 if n.startswith("altix")),
                          ["altix330", "altix3300", "altix350-single-plane",
@@ -122,6 +122,14 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(compile_model(self.model330())["scsi_hbas"],
                          ["mptsas1064", "sii680"])
 
+    def test_altix330_ethernet_controller_hangs_off_the_pic(self):
+        model = self.model330()
+        components = {c["id"]: c for c in model["components"]}
+        nic = components["ethernet"]
+        self.assertEqual((nic["hardware_kind"], nic["parent"]),
+                         ("bcm5701", "pic"))
+        self.assertEqual(compile_model(model)["nic_nodes"], [0])
+
     def test_altix330_refuses_what_it_does_not_have(self):
         def refused(change):
             model = copy.deepcopy(self.model330())
@@ -144,8 +152,9 @@ class IA64CatalogueTests(unittest.TestCase):
             ide = next(c for c in model["components"] if c["id"] == "ide")
             model["components"].append({**ide, "id": "ide-2"})
 
-        for change in (drop("pic"), drop("scsi"), drop("ide"), second_ide,
-                       drop("cpu1"), third_processor, two_fitted):
+        for change in (drop("pic"), drop("scsi"), drop("ide"),
+                       drop("ethernet"), second_ide, drop("cpu1"),
+                       third_processor, two_fitted):
             refused(change)
 
     def test_altix350_refuses_an_ide_controller(self):
@@ -260,7 +269,7 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual([r["module-index"] for r in topology["routers"]],
                          [0] * 4)
         self.assertEqual(len({r["serial"] for r in topology["routers"]}), 4)
-        # The blade-to-router ports are unknown, so nothing is cabled.
+        # The entry draws no cables.
         self.assertEqual(topology["cables"], [])
         [row] = topology["node-populations"]
         self.assertEqual((row["grade"], row["nodes"], row["routers"],
@@ -306,10 +315,25 @@ class IA64CatalogueTests(unittest.TestCase):
 
     def test_a_single_blade_iru_has_no_pic_and_no_riser(self):
         topology = compile_model(self.iru_model())
-        self.assertEqual(topology["scsi_hbas"], [])
-        self.assertEqual(topology["scsi_hba_nodes"], [])
-        self.assertEqual(topology["nic_nodes"], [])
+        self.assertEqual(topology["scsi_hbas"], ["mptsas1064"])
+        self.assertEqual(topology["scsi_hba_nodes"], [0])
+        self.assertEqual(topology["nic_nodes"], [0])
+        self.assertEqual(topology["io_boards"], [])
         self.assertEqual(topology["l1_modules"], [0])
+
+    def test_the_iru_catalogue_lists_the_controllers_the_model_fits(self):
+        def parts(drop):
+            model = self.iru_model()
+            model["components"] = [c for c in model["components"]
+                                   if c["id"] not in drop]
+            return fixed_parts(compile_model(model))
+
+        fitted = parts(())
+        self.assertEqual([b["type"] for b in fitted["scsi-buses"]], ["sas"])
+        self.assertEqual([n["nic-model"] for n in fitted["networks"]],
+                         ["bcm570x"])
+        bare = parts(("iru-sas", "iru-ethernet"))
+        self.assertEqual((bare["scsi-buses"], bare["networks"]), ([], []))
 
     def test_a_router_must_be_the_eight_port_nl4_part(self):
         model = load_checked_system_model(
