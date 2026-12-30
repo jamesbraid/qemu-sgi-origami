@@ -65,6 +65,7 @@
 #define CP_CONTROL_PAGE     BIT_ULL(21)
 #define CP_CONTROL_RO       0x33ULL
 #define CP_PINS             8
+#define CP_ID_REV_SHIFT     28
 #define CP_PIN_MASK         0xffULL
 #define CP_INT_DEST_ADDR    MAKE_64BIT_MASK(3, 51)
 #define CP_INT_VECTOR       MAKE_64BIT_MASK(56, 8)
@@ -84,6 +85,7 @@ struct SGITIOCPState {
     PCIHostState parent_obj;
 
     uint32_t corelet;
+    uint8_t revision;
     MemoryRegion *dma_mr;
     uint64_t reg[TIOCP_REG_WORDS];
     uint64_t ram[TIOCP_RAM_SIZE / 8];   /* map entries first */
@@ -119,13 +121,18 @@ static MemTxResult tiocp_refuse(SGITIOCPState *s, hwaddr off, unsigned size,
     return result;
 }
 
-/* A pin's vector goes to its coretalk address as an 8-byte store, on top. */
+/* A pin's vector (cp_int_addr bits 63:56) is stored in bits 7:0 of the word. */
 static void tiocp_send(SGITIOCPState *s, unsigned pin)
 {
     uint64_t dest = REG(s, CP_INT_ADDR + pin * 8);
     uint8_t bytes[8];
 
-    stq_le_p(bytes, dest & CP_INT_VECTOR);
+    if (!(dest & CP_INT_DEST_ADDR)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-tiocp%u: interrupt pin %u has no "
+                      "destination in cp_int_addr\n", s->corelet, pin);
+        return;
+    }
+    stq_le_p(bytes, (dest & CP_INT_VECTOR) >> 56);
     if (address_space_write(&s->dma_mr_as, dest & CP_INT_DEST_ADDR,
                             MEMTXATTRS_UNSPECIFIED, bytes, sizeof(bytes))
         != MEMTX_OK) {
@@ -169,7 +176,8 @@ static MemTxResult tiocp_reg_read(void *opaque, hwaddr off, uint64_t *data,
     switch (off & ~7ULL) {
     case CP_ID:
         value = (uint64_t)(CP_PART_NUM + s->corelet * CP_PART_CORELET) << 12 |
-                CP_MFGR_NUM << 1 | 1;
+                CP_MFGR_NUM << 1 | 1 |
+                (uint64_t)s->revision << CP_ID_REV_SHIFT;
         break;
     case CP_INT_STATUS:
         value = (REG(s, CP_INT_STATUS) & ~CP_PIN_MASK) | s->pins;
@@ -530,6 +538,10 @@ static void tiocp_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-tiocp: corelet must be 0 or 1");
         return;
     }
+    if (s->revision > 15) {
+        error_setg(errp, "sgi-tiocp: revision must be 0 to 15");
+        return;
+    }
     address_space_init(&s->dma_mr_as, s->dma_mr, "sgi-tiocp.dma-memory");
     memory_region_init(&s->pci_mem, OBJECT(s), "sgi-tiocp.pci-mem",
                        UINT64_MAX);
@@ -595,6 +607,7 @@ static const VMStateDescription vmstate_tiocp = {
 
 static const Property tiocp_properties[] = {
     DEFINE_PROP_UINT32("corelet", SGITIOCPState, corelet, 0),
+    DEFINE_PROP_UINT8("revision", SGITIOCPState, revision, 0),
     DEFINE_PROP_LINK("dma-memory", SGITIOCPState, dma_mr, TYPE_MEMORY_REGION,
                      MemoryRegion *),
 };
