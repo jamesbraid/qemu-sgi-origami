@@ -1831,3 +1831,52 @@ engine's drawing is covered by its cargo tests in ``subprojects/sgi-engines/crat
 - ``tests/functional/mips64/test_onyx2_deskside_prom.py`` and
   ``test_onyx2_rack_prom.py``: the stock IP27 PROM's ``hinv -v`` names
   the pipe in each chassis.
+
+The model runs no controller firmware or geometry microcode and draws
+from power-up, so no guest run reaches the firmware-on start-up that the
+Windows driver follows. Only host tests in the shoji repository (commit
+``d88cb5673547``) cover it. Each rating is for the fact and the source
+beside it: the tests check the code against its authors' reading and are
+no measurement of hardware.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 35 25
+
+   * - What the guest software relies on
+     - Host tests
+     - Rating and source
+   * - The firmware and microcode are stored with their directory in IRIX's
+       order, the unstall last.
+     - ``load_writes_the_irix_order_and_the_unstall_last``,
+       ``load_stores_every_section_and_the_directory_word_for_word`` in
+       ``crates/kona/src/fwtests.rs``
+     - :re:`kona
+       platforms/ir/microcode-load.md#3-the-host-sequence-store-by-store
+       @e7372f14537c; software expectation; software`
+   * - The start-up packets are sent in order and take the board set from
+       the configuration answer.
+     - ``the_start_up_runs_in_order_and_reports_what_the_configuration_says``
+       in ``crates/kona/src/startup.rs``
+     - :re:`kona platforms/ir/desktop-startup-packets.md#the-packets
+       @e7372f14537c; software expectation; software`;
+       :re:`kona platforms/ir/non-irix-driver.md#7-reading-the-board-configuration
+       @e7372f14537c; software expectation; software`
+   * - A new context is initialised with its return page, a switch
+       deactivates the running one first, and a context switched back is
+       read from its save area.
+     - ``a_new_context_is_initialised_and_given_its_return_page``,
+       ``a_second_context_deactivates_the_first_and_waits_for_the_pipe``,
+       ``a_context_switched_back_reads_its_length_and_token_from_its_save_area``
+       in ``crates/kona/src/gltests.rs``
+     - :re:`kona
+       platforms/ir/context-tokens.md#what-the-kernel-sends-and-waits-for
+       @e7372f14537c; software expectation; software`
+   * - A swap sends the kernel's four packets and alternates the bank.
+     - ``the_swap_is_the_four_packets_in_the_kernels_order``,
+       ``the_bank_alternates_with_each_swap`` in
+       ``crates/kona/src/window.rs``;
+       ``a_swap_flips_the_bank_and_sends_the_four_packets_in_order`` in
+       ``crates/kona/src/gltests.rs``
+     - :re:`kona platforms/ir/window-packets.md#the-swap-path
+       @e7372f14537c; software expectation; software`

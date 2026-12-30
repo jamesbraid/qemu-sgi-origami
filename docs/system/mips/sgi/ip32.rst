@@ -1203,6 +1203,64 @@ Tests
 
 The chip pages list the CRIME, MACE, GBE and Ethernet tests.
 
+The model raises no Cache Error and keeps no cached copy of memory, so
+no guest run checks the cache-error routine or the secondary-cache
+maintenance of the Windows HAL. Only host tests in the shoji repository
+(commit ``d88cb5673547``) cover them. Each rating is for the fact and
+the source beside it: the tests check the code against its authors'
+reading and are no measurement of hardware. The assembly at the
+exception vector, which saves the registers, has no test.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 35 25
+
+   * - What the guest software relies on
+     - Host tests
+     - Rating and source
+   * - R10000: CacheErr bits 31:30 name the primary instruction cache,
+       primary data cache, secondary cache or system interface.
+     - ``r10000_cache_err_bits_31_30_pick_the_structure`` in
+       ``ip32/hal/src/fault.rs``
+     - *established*, :src:`r10000-users-manual-2.0 p. 274-277`
+   * - R5000: CacheErr bit 31 picks data over instruction, the other
+       structure code is reserved, and the report lists the error flags and
+       secondary index, taking the NEC VR5000 layout for SGI's part.
+     - ``an_r5000_cache_error_names_the_structure_by_er_and_ec``,
+       ``an_r5000_cache_error_lists_its_flags_and_the_secondary_index``,
+       ``the_longest_r5000_message_fits_the_buffer``,
+       ``the_message_carries_the_saved_registers`` in
+       ``ip32/hal/src/fault.rs``
+     - :re:`chips devices/r5000/README.md#error-behaviour
+       @610d2b2709a3; inferred; spec page`
+   * - R5000: the secondary cache is maintained only when Config says it is
+       present and enabled, size code 3 means no cache, and sweeps, page
+       flushes and range sweeps invalidate it.
+     - ``an_r5000_secondary_cache_counts_only_when_present_and_enabled``,
+       ``the_r5000_without_a_secondary_cache_issues_no_secondary_operation``,
+       ``an_r5000_dcache_sweep_then_invalidates_every_page_of_the_secondary_cache``,
+       ``an_r5000_page_flush_invalidates_the_secondary_page_by_its_kseg0_address_after_the_primary``,
+       ``an_r5000_range_sweep_covers_the_secondary_pages_of_the_range``,
+       ``a_dump_flush_of_an_r5000_with_a_secondary_cache_invalidates_its_pages``
+       in ``ip32/hal/src/cache.rs``
+     - :re:`chips devices/r5000/README.md#config
+       @610d2b2709a3; inferred; spec page`;
+       :re:`chips devices/r5000/README.md#caches
+       @610d2b2709a3; inferred; spec page`
+   * - R10000: the secondary size and line come from Config, and sweeps,
+       page operations and dump flushes write back through the secondary
+       cache.
+     - ``the_r10000_secondary_size_and_line_come_from_config``,
+       ``the_r10000_dcache_sweep_visits_both_ways_of_each_index_then_the_secondary_cache``,
+       ``r10000_page_operations_go_through_the_secondary_cache``,
+       ``the_r10000_dump_flush_writes_back_through_the_secondary_cache``,
+       ``the_r10000_sweeps_a_buffer_only_once_it_exceeds_the_secondary_cache``
+       in ``ip32/hal/src/cache.rs``
+     - :re:`chips platforms/ip32/cpu-cache.md#cache-operations
+       @610d2b2709a3; inferred; spec page`;
+       :re:`chips devices/r10000_cache/README.md#secondary-cache-size-and-block-size-by-board
+       @610d2b2709a3; established; spec page`
+
 .. _sgi-ip32-unknowns:
 
 Open questions
