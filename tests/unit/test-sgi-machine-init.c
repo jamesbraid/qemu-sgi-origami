@@ -1115,6 +1115,39 @@ static void test_altix350_prom_size(void)
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
 }
 
+/* The 4700's one store is its 4 MiB flash; the tool takes no PROM for it. */
+static void test_altix4700(void)
+{
+    g_autofree char *dir = scratch_path("altix4700");
+    g_autofree char *refused = scratch_path("altix4700-prom");
+    g_autofree uint8_t *flash = NULL;
+    gsize size;
+    ToolRun run = run_tool("--machine", "altix4700", dir, NULL);
+
+    g_assert_true(run_succeeded(&run));
+    tool_run_clear(&run);
+    g_assert_cmpuint(count_entries(dir), ==, 1);
+    flash = read_store(dir, "node0-flash", &size);
+    g_assert_cmpuint(size, ==, 4 * 1024 * 1024);
+    assert_all(flash, 0, 0x10, 0xff);
+    g_assert_cmpmem(flash + 0x10, 12, "IOLP\x01\0\0\0\x01\0\0\0", 12);
+    g_assert_cmphex(flash[0x100], ==, 1);
+    g_assert_cmpstr((char *)flash + 0x101, ==, "NoACPIIO");
+    g_assert_cmpstr((char *)flash + 0x110, ==, "1");
+    assert_all(flash, 0x140, size, 0xff);
+    remove_tree(dir);
+
+    run = run_tool("--machine", "altix4700", "--boot-prom", altix_prom,
+                   refused, NULL);
+    assert_refused(&run, "takes no --boot-prom");
+    tool_run_clear(&run);
+    run = run_tool("--machine", "altix4700", "--prom-variable", "a=b", refused,
+                   NULL);
+    assert_refused(&run, "takes no --prom-variable");
+    tool_run_clear(&run);
+    g_assert_false(g_file_test(refused, G_FILE_TEST_EXISTS));
+}
+
 /* The tool takes only the stock IP35 PROM's size. */
 static void test_ip35_prom_size(void)
 {
@@ -1418,6 +1451,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-machine-init/altix350", test_altix350);
     g_test_add_func("/sgi-machine-init/altix350-prom-size",
                     test_altix350_prom_size);
+    g_test_add_func("/sgi-machine-init/altix4700", test_altix4700);
     g_test_add_func("/sgi-machine-init/fuel", test_fuel);
     g_test_add_func("/sgi-machine-init/octane", test_octane);
     g_test_add_func("/sgi-machine-init/octane-container",

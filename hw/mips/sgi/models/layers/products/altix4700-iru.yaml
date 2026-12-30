@@ -19,9 +19,10 @@ layer:
       notes: >-
         Not a printed system: the guide prints no system of one compute blade
         and no base I/O blade. It is the smallest configuration the SHub 2
-        PROM's first console request needs. The routers are fitted and
-        uncabled, because no source gives the router port each blade slot
-        uses.
+        PROM's first console request needs. The routers are fitted and the
+        entry draws no cables; the machine cables each blade's two network
+        interfaces to the routers as the backplane section of the page says,
+        and the entry has not been brought up to date.
     provenance: derived
     sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
   population:

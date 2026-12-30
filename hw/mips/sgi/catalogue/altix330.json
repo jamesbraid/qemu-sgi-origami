@@ -48,7 +48,16 @@
    {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3], "boot-target": 1},
    {"type": "ide", "bus": "ide.0", "targets": [0]}
   ],
-  "networks": [],
+  "networks": [
+   {
+    "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "eth0",
+    "default": true, "required": false,
+    "mac": {
+     "derived": true, "machine-property": "mac", "offset": 0, "default-address": "08:00:69:e1:00:00",
+     "default-provenance": "approximated"
+    }
+   }
+  ],
   "serial-lines": [{"name": "l1", "chardev": "l1", "kind": "console", "node": 0, "serial": 0, "local-name": "l1"}],
   "properties": [],
   "firmware": [{"name": "boot-prom", "kind": "snprom", "required": true, "size": 6291456}],

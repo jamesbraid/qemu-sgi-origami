@@ -64,3 +64,21 @@ layer:
       provenance: derived
       sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
       notes: Two routers sit on each router board. The part number is the router chip's. Its revision is the model's own choice, an approximation; no source gives an IRU router's.
+    - id: sas
+      name: LSI Logic SAS controller
+      kind: storage-hba
+      hardware_kind: mptsas1064
+      parent: chassis
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/mptsas1064.rst#sgi-mptsas1064]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+      notes: The base I/O blade's controller, listed on the IRU because the entry draws no blade.
+    - id: ethernet
+      name: Broadcom BCM5704 dual Gigabit Ethernet
+      kind: io-controller
+      hardware_kind: bcm5701
+      parent: chassis
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/bcm570x.rst#sgi-bcm570x-5704]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/altix4700.rst#altix4700-catalogue"]
+      notes: The base I/O blade's network card, listed on the IRU because the entry draws no blade.

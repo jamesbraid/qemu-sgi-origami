@@ -5,7 +5,7 @@ import copy
 from collections import Counter
 
 from . import synthetic_serial
-from .model_compile import CompileError
+from .model_compile import _IO9_PCI_KINDS, CompileError
 from .model_shared import num
 
 _PRODUCTS = {"altix330", "altix350-single-plane", "altix3300",
@@ -15,7 +15,7 @@ _BOARDS = {
     "ip57": Counter({"ip57": 1, "madison": 2, "shub": 1, "pic": 1, "ioc4": 1,
                      "isp12160": 1, "bcm5701": 1}),
     "ip67": Counter({"ip67": 1, "madison": 2, "shub": 1, "pic": 1,
-                     "mptsas1064": 1, "sii680": 1}),
+                     "mptsas1064": 1, "sii680": 1, "bcm5701": 1}),
     "ip41": Counter({"ip41": 1, "madison": 2, "shub": 1}),
     "ip65": Counter({"ip65": 1, "madison": 2, "shub2": 1}),
     # The XG2N's node board: its own name is unknown, so the model fits the
@@ -170,6 +170,35 @@ def _xio_node(model: dict, components: dict, connector: str) -> str | None:
     return None
 
 
+def _pci_cards(model: dict, components: dict) -> list[dict]:
+    """The catalogue's records for the Prism base module's two PCI buses,
+    the IO9's and the USB card's."""
+    heads = {c["bus"]: c["pci_head"] for c in model["connections"]
+             if c["role"] == "bridge-downstream"}
+    cards = []
+    for bus, head in sorted(heads.items(), key=lambda item: item[1]):
+        functions = []
+        for link in model["connections"]:
+            if link["bus"] != bus or link["role"] != "endpoint":
+                continue
+            part = components[link["component"]]
+            kind = part["hardware_kind"]
+            functions.append({
+                "kind": kind,
+                "revision": part.get("identity", {}).get(
+                    "pci_revision", _IO9_PCI_KINDS[kind]["revision"]),
+                **{key: link[key] for key in (
+                    "pci_device", "pci_function", "intx_pin", "pic_input")}})
+        kind = "IO9" if head == 0 else "PCI_CARD"
+        cards.append({
+            "id": bus.removesuffix("-pci"), "module_index": 0,
+            "board_kind": kind, "pci_head": head, "other_identities": [],
+            "part": None, "revision": None, "serial": None,
+            "ioc3_serial": None,
+            "pci" if kind == "IO9" else "pci_functions": functions})
+    return cards
+
+
 def compile_ia64(model: dict) -> dict:
     product = model["composition"]["product"]
     if product not in _PRODUCTS:
@@ -314,6 +343,8 @@ def compile_ia64(model: dict) -> dict:
                                 if c["kind"] == "storage-hba"]
     result["nic_nodes"] = [host(i) for i, c in components.items()
                            if c.get("hardware_kind") == "bcm5701"]
+    if product == "prism-power":
+        result["io_boards"] = _pci_cards(model, components)
     if model["machine"].get("graphics"):
         result["graphics"] = copy.deepcopy(model["machine"]["graphics"])
     return result

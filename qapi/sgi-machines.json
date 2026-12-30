@@ -815,11 +815,15 @@
 #     with: zero-filled apart from the header's state word, which the
 #     PROM requires to read 2
 #
+# @shub2-flash: the 4 MiB flash an Altix 4700 node keeps its PROM
+#     variables in: erased apart from a variable log, generation 1,
+#     that holds ``NoACPIIO=1``
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIStoreInitial',
   'data': ['zero', 'boot-prom', 'io-prom', 'ip27-nvram',
-           'controller-nvram', 'kona-flash'] }
+           'controller-nvram', 'kona-flash', 'shub2-flash'] }
 
 ##
 # @SGIStore:

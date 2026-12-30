@@ -59,8 +59,10 @@
   ]
  },
  "parts": {
-  "stores": [],
-  "scsi-buses": [{"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6, 7], "boot-target": 1}],
+  "stores": [
+   {"name": "node0-flash", "size": 4194304, "read-only": false, "initial": "shub2-flash", "local-name": "node0-flash"}
+  ],
+  "scsi-buses": [{"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3, 4, 5, 6, 7], "boot-target": 0}],
   "networks": [
    {
     "kind": "bcm5701-ethernet", "nic-model": "bcm570x", "nic-mac-option": "macaddr", "index": 0, "interface": "eth0",

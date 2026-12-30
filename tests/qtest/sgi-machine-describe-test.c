@@ -1962,6 +1962,7 @@ static void test_shub2_parts(void)
         g_autoptr(QDict) asked = qdict_new();
         g_autoptr(QDict) answer = NULL;
         QDict *found, *prom;
+        QList *stores;
         const QListEntry *e;
         unsigned int line = 0;
 
@@ -1980,8 +1981,15 @@ static void test_shub2_parts(void)
             line++;
         }
         g_assert_cmpuint(line, ==, MAX(nodes, 1));
-        /* Nothing keeps the flash, so the PROM comes from -bios alone. */
-        g_assert_true(qlist_empty(qdict_get_qlist(found, "stores")));
+        /* Only the 4700's flash is a store; the PROM is -bios on both. */
+        stores = qdict_get_qlist(found, "stores");
+        g_assert_cmpuint(qlist_size(stores), ==, nodes ? 0 : 1);
+        if (!nodes) {
+            QDict *flash = qobject_to(QDict, qlist_peek(stores));
+
+            g_assert_cmpstr(qdict_get_str(flash, "name"), ==, "node0-flash");
+            g_assert_cmpint(qdict_get_int(flash, "size"), ==, 4 * MiB);
+        }
         prom = qobject_to(QDict, qlist_peek(qdict_get_qlist(found,
                                                             "firmware")));
         g_assert_cmpstr(qdict_get_str(prom, "kind"), ==, "snprom-shub2");
@@ -2010,6 +2018,10 @@ static void test_start_input(void)
              !parts && (qdict_get_int(c, "nodes") > 1 ||
                         (!g_str_equal(name, "origin300") &&
                          !g_str_equal(name, "fuel"))))) {
+            continue;
+        }
+        /* A SHub 2 has no UART: its console is the L1's word link. */
+        if (g_str_equal(qdict_get_str(c, "machine"), "altix4700")) {
             continue;
         }
         g_test_message("%s", qdict_get_str(c, "id"));
@@ -2041,6 +2053,30 @@ static void test_o2_rom_alone(void)
     o2_product_cleanup(&t);
 }
 
+/* The Altix 330 offers one default NIC, and the machine fits it. */
+static void test_altix330_default_nic(void)
+{
+    g_autoptr(QDict) asked = from_json("{'machine':'altix330'}");
+    g_autoptr(QDict) answer = sgi_check(none, asked);
+    QList *nets = qdict_get_qlist(qdict_get_qdict(answer, "configuration"),
+                                  "networks");
+    QDict *net;
+    g_autofree char *pci = NULL;
+    QTestState *qts;
+
+    g_assert_cmpuint(qlist_size(nets), ==, 1);
+    net = qobject_to(QDict, qlist_entry_obj(qlist_first(nets)));
+    g_assert_true(qdict_get_bool(net, "default"));
+    g_assert_cmpstr(qdict_get_str(net, "nic-model"), ==, "bcm570x");
+    qts = qtest_initf("-M altix330 -nodefaults -nic user,model=%s,mac=%s",
+                      qdict_get_str(net, "nic-model"),
+                      qdict_get_str(qdict_get_qdict(net, "mac"),
+                                    "default-address"));
+    pci = qtest_hmp(qts, "info pci");
+    g_assert_nonnull(strstr(pci, "14e4:1648"));
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     int result;
@@ -2064,6 +2100,8 @@ int main(int argc, char **argv)
     }
     if (g_str_equal(qtest_get_arch(), "ia64")) {
         qtest_add_func("/sgi-machine-describe/shub2-parts", test_shub2_parts);
+        qtest_add_func("/sgi-machine-describe/altix330-default-nic",
+                       test_altix330_default_nic);
     }
     if (g_str_equal(qtest_get_arch(), "mips64")) {
         qtest_add_func("/sgi-machine-describe/default-clocks",

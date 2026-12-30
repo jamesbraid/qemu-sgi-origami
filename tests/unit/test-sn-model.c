@@ -277,7 +277,7 @@ static void check_crime_node_shape(const SGIModelNode *node)
     g_assert_cmpuint(node->flash->size, ==, 524288);
 }
 
-/* The Altix 350 node board fits one SHub, two processors and 2 GiB. */
+/* An Altix 350 or 4700 node fits two processors and 2 GiB. */
 static void check_shub_node_shape(const SGIModelNode *node)
 {
     g_assert_null(node->identity);
@@ -577,11 +577,13 @@ static void check_io_board_presets(const SGIModelTopology *t)
                       preset == SGI_MODEL_IO_BOARD_PRESET_ODYSSEY ||
                       preset == SGI_MODEL_IO_BOARD_PRESET_VBRICK ||
                       preset == SGI_MODEL_IO_BOARD_PRESET_IO7 ||
-                      preset == SGI_MODEL_IO_BOARD_PRESET_PIC);
+                      preset == SGI_MODEL_IO_BOARD_PRESET_PIC ||
+                      preset == SGI_MODEL_IO_BOARD_PRESET_PCI_CARD);
         if (preset != SGI_MODEL_IO_BOARD_PRESET_IO8 &&
             preset != SGI_MODEL_IO_BOARD_PRESET_FUEL &&
             preset != SGI_MODEL_IO_BOARD_PRESET_IO9 &&
-            preset != SGI_MODEL_IO_BOARD_PRESET_IO7) {
+            preset != SGI_MODEL_IO_BOARD_PRESET_IO7 &&
+            preset != SGI_MODEL_IO_BOARD_PRESET_PCI_CARD) {
             g_assert_nonnull(entry->value->part);
             g_assert_true(entry->value->has_revision);
             g_assert_true(entry->value->has_serial);

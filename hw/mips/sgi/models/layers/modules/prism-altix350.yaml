@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# The Prism's base module: the Altix 350 module with its PCI cards named.
+layer_version: 1
+layer:
+  kind: module
+  id: prism-altix350-module
+  extends: altix350.yaml
+  data:
+    components:
+    - id: usb-card
+      name: Four-port USB PCI card
+      kind: board
+      parent: compute-module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-usb"]
+    - id: usb-ohci
+      name: NEC OHCI function of the USB card
+      kind: io-controller
+      hardware_kind: nec-ohci
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/nec-usb-hcd.rst]
+      parent: usb-card
+      identity: {pci_vendor: "0x1033", pci_device: "0x0035", pci_revision: 0x41}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-usb"]
+    buses:
+    - {id: io9-pci, name: "IO9, PIC head 0", kind: pci, master: pic, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}
+    - {id: usb-pci, name: "PIC head 1", kind: pci, master: pic, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-usb"]}
+    connections:
+    - {component: pic, bus: io9-pci, role: bridge-downstream, pci_head: 0, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}
+    - {component: pic, bus: usb-pci, role: bridge-downstream, pci_head: 1, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-usb"]}
+    - {component: ioc4, bus: io9-pci, role: endpoint, pci_device: 1, pci_function: 0, intx_pin: inta, pic_input: 0, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}
+    - {component: scsi, bus: io9-pci, role: endpoint, pci_device: 3, pci_function: 0, intx_pin: inta, pic_input: 2, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}
+    - {component: ethernet, bus: io9-pci, role: endpoint, pci_device: 4, pci_function: 0, intx_pin: inta, pic_input: 3, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}
+    - {component: usb-ohci, bus: usb-pci, role: endpoint, pci_device: 2, pci_function: 0, intx_pin: inta, pic_input: 1, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-usb"]}

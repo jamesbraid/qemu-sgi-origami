@@ -189,7 +189,8 @@ HOSTID_SOURCES = {
 
 # The machines with an OHCI controller to put a keyboard and mouse on, read
 # off each machine's device tree.
-USB_INPUT = frozenset({"fuel", "origin300", "origin3000", "onyx350", "visws"})
+USB_INPUT = frozenset({"fuel", "origin300", "origin3000", "onyx350", "prism",
+                       "visws"})
 
 _OCTANE_AUDIO = {"device": "sgi-rad1-octane", "output": True, "input": True}
 _O2_AUDIO = {"device": "sgi-mace", "output": True, "input": True}
