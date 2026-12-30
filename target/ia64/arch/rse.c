@@ -2094,6 +2094,7 @@ void ia64_rse_br_call(CPUIA64State *env, uint32_t b_reg, uint64_t next_ip,
  * keyed from the block at the pal-auth-key-addr property (p, g and y, then q).
  */
 #define IA64_IMGCHECK_MAX_BYTES   (1 * MiB)
+#define IA64_IMGCHECK_FAMILY_OFFSET 0x17 /* top byte of the dword at +0x14 */
 
 typedef enum IA64ImageVerdict {
     IA64_IMAGE_OK,
@@ -2128,8 +2129,21 @@ static IA64ImageVerdict ia64_image_check(CPUIA64State *env, uint64_t image,
     }
     buf = g_malloc(size);
     if (!ia64_exec_physical_read_mem(env, ia64_physical_address(image), buf,
-                                     size) ||
-        !ia64_exec_physical_read_mem(env, cpu->pal_auth_key_addr, &key,
+                                     size)) {
+        return IA64_IMAGE_UNREADABLE;
+    }
+    /*
+     * Approximation: the family 0x20 PAL_A signature scheme is unknown, so
+     * the header's family byte is trusted and the signature is not checked.
+     */
+    if (ia64_env_cpu_class(env)->model == IA64_CPU_MODEL_MONTECITO &&
+        buf[IA64_IMGCHECK_FAMILY_OFFSET] == 0x20) {
+        warn_report_once("ia64: br.ia accepts the family 0x20 image at 0x%"
+                         PRIx64 " without checking its signature; this is"
+                         " an approximation", image);
+        return IA64_IMAGE_OK;
+    }
+    if (!ia64_exec_physical_read_mem(env, cpu->pal_auth_key_addr, &key,
                                      3 * IA64_DSA_P_BYTES) ||
         !ia64_exec_physical_read_mem(env, cpu->pal_auth_key_addr +
                                          3 * IA64_DSA_P_BYTES, key.q,

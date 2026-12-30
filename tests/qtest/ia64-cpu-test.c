@@ -1121,6 +1121,7 @@ static void test_other_reserved_words_still_fault(void)
 #define IC_NO_KEY       8  /* key address 0x2000000 is past 16 MiB RAM */
 #define IC_NO_KEY_ADDR  16 /* leave the pal-auth-key-addr property at 0 */
 #define IC_L3_KEY       32 /* a private L3 way covers the key addresses */
+#define IC_MONTECITO    64 /* run on a family 0x20 CPU, key in place */
 
 /* The PAL's way install: tag state 3, one range write for way 0, MSR 1504. */
 #define IC_L3_WAY_BASE  UINT64_C(0x40000)
@@ -1167,7 +1168,7 @@ static void load_shifted(QTestState *s, uint64_t *at, unsigned reg,
 static QTestState *start_image_check(const uint8_t *component, uint64_t units,
                                      unsigned flags, bool *shared)
 {
-    bool can_share = !(flags & (IC_NO_KEY | IC_NO_KEY_ADDR));
+    bool can_share = !(flags & (IC_NO_KEY | IC_NO_KEY_ADDR | IC_MONTECITO));
     QTestState *s;
     uint64_t at = 0x2020;
 
@@ -1184,12 +1185,15 @@ static QTestState *start_image_check(const uint8_t *component, uint64_t units,
         s = shared_ic_qts;
     } else {
         g_autofree char *key_arg = (flags & IC_NO_KEY_ADDR) ? g_strdup("") :
+            (flags & IC_MONTECITO) ?
+            g_strdup_printf(",pal-auth-key-addr=0x%" PRIx64, IC_KEY_BASE) :
             g_strdup(",pal-auth-key-addr=0x2000000");
 
         *shared = false;
         s = qtest_initf(
-            "-machine none -cpu madison-1600-3m%s -m 16M -accel tcg -S "
+            "-machine none -cpu %s%s -m 16M -accel tcg -S "
             "-action panic=pause -device loader,addr=0x2000,cpu-num=0",
+            (flags & IC_MONTECITO) ? "montecito-9050" : "madison-1600-3m",
             key_arg);
     }
 
@@ -1266,6 +1270,39 @@ static void test_bria_image_check_rejects_tampered_image(void)
     memcpy(tampered, vec_component, sizeof(tampered));
     tampered[100] ^= 1;
     g_assert_cmphex(run_image_check(tampered, 63, 0), ==, 1);
+}
+
+/* The PAL header's family byte is at image offset 0x17. */
+static void test_bria_image_check_accepts_family_20_image(void)
+{
+    uint8_t image[sizeof(vec_component)];
+
+    memcpy(image, vec_component, sizeof(image));
+    g_assert_cmphex(image[0x17], !=, 0x20);
+    image[0x17] = 0x20;
+    g_assert_cmphex(run_image_check(image, 63, IC_MONTECITO), ==, 0);
+    /* Corrupt it further: the signature is not looked at. */
+    image[100] ^= 1;
+    g_assert_cmphex(run_image_check(image, 63, IC_MONTECITO), ==, 0);
+}
+
+static void test_bria_image_check_family_20_madison_still_verifies(void)
+{
+    uint8_t image[sizeof(vec_component)];
+
+    memcpy(image, vec_component, sizeof(image));
+    image[0x17] = 0x20;
+    g_assert_cmphex(run_image_check(image, 63, 0), ==, 1);
+}
+
+static void test_bria_image_check_montecito_rejects_tampered_image(void)
+{
+    uint8_t tampered[sizeof(vec_component)];
+
+    memcpy(tampered, vec_component, sizeof(tampered));
+    g_assert_cmphex(run_image_check(tampered, 63, IC_MONTECITO), ==, 0);
+    tampered[100] ^= 1;
+    g_assert_cmphex(run_image_check(tampered, 63, IC_MONTECITO), ==, 1);
 }
 
 static void test_bria_image_check_rejects_wrong_size(void)
@@ -7287,6 +7324,12 @@ int main(int argc, char **argv)
                    test_bria_image_check_accepts_signed_image);
     qtest_add_func("ia64/bria-image-check-rejects-tampered",
                    test_bria_image_check_rejects_tampered_image);
+    qtest_add_func("ia64/bria-image-check-accepts-family-20",
+                   test_bria_image_check_accepts_family_20_image);
+    qtest_add_func("ia64/bria-image-check-family-20-madison-verifies",
+                   test_bria_image_check_family_20_madison_still_verifies);
+    qtest_add_func("ia64/bria-image-check-montecito-rejects-tampered",
+                   test_bria_image_check_montecito_rejects_tampered_image);
     qtest_add_func("ia64/bria-image-check-rejects-size",
                    test_bria_image_check_rejects_wrong_size);
     qtest_add_func("ia64/bria-image-check-rejects-tiny",

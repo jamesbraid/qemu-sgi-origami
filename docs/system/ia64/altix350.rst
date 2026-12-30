@@ -302,6 +302,17 @@ are limited: ``r3`` times 16 must exceed 80 bytes (``r3`` of 5 or less is
 rejected) and must not exceed 1 MiB, and ``r3`` is range-checked before the
 multiply so a huge value cannot wrap into a valid size.
 
+The PROM's family ``0x20`` PAL_A images (Montecito and Montvale, PAL 7.46 and
+1.08) end in a 256-byte signature of unknown scheme, hashed range and key, and
+the DSA rule above does not verify them. On a Montecito-class CPU type the
+model therefore returns ``r1`` 0 for any image whose header family byte (image
+offset ``0x17``) is ``0x20``, without looking at the signature, and logs it
+once. This is an *approximation*: a corrupted family ``0x20`` image is accepted
+too, and the check is only as good as that one byte. Madison CPU types, and
+every image without that family byte, are verified as above. Evidence: chips
+``software/firmware/snprom/itanium-family-0x20.md``; the call and its return
+convention are read in the code, the scheme is *unknown*.
+
 PAL_B calls ``br.ia`` with ``r5`` 0, a nonzero ``r2`` that points at a table
 in PAL_B, ``r3`` 1 and ``r1`` preset to ``0x99`` (the chips notes read this
 as a table load for the processor, not authentication). The table load is *not
@@ -1099,6 +1110,10 @@ rating, the evidence for and against and what would settle it.
      - ``arch/rse.c``
      - Inferred. For: the PAL_A image check asks for exactly this verdict, and the algorithm and key are the PAL's own, read from the block at the CPU property ``pal-auth-key-addr`` (``0xffffa1d0``, set by the machine; with the default 0 every check fails). Against: the real service also does work the verdict hides.
      - The service's description.
+   * - On a Montecito-class CPU type, ``br.ia`` with ``r5`` 1 returns ``r1`` 0 for an image whose header family byte is ``0x20``, with no signature check
+     - ``arch/rse.c``
+     - Approximation. For: the two family ``0x20`` PAL_A images carry a signature no known rule verifies, and the PROM stops before any output without an accept. Against: a corrupted family ``0x20`` image is accepted, and the real check and key are unknown.
+     - Intel's description of PAL authentication, or the result of the call on a 9000-series part with an altered image.
    * - MSR 1632 to 1635 writes are accepted and discarded
      - ``arch/system.c``
      - Approximation. For: the firmware writes them and nothing reads them. Against: their function is unknown.
