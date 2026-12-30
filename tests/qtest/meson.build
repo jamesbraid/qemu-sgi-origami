@@ -169,6 +169,8 @@ slow_qtests = {
   'sgi-pci-expansion-ni-test': 2050,
   # The expanded PIC suite passed in 86s locally; CI reached 80/85 at 60s.
   'sgi-pic-test': 300,
+  # Killed at the 60 s default on loaded hosts; three times that.
+  'sgi-prism-test': 180,
   # Two full-machine migration cases used 43 s of the 60 s default in CI;
   # the 27-case router binary had completed only 12 cases at that limit.
   'sgi-sn1-router-test': 300,
@@ -1259,6 +1261,7 @@ qtests = {
                           'pnv-xive2-nvpg_bar.c'),
   'qos-test': [chardev, io, qos_test_ss.apply({}).sources()],
   'sgi-altix350-test': files('../../hw/mips/sgi/initial-flash.c'),
+  'sgi-altix4700-test': files('../../hw/mips/sgi/initial-flash.c'),
   'tpm-crb-swtpm-test': [io, tpmemu_files],
   'tpm-crb-test': [io, tpmemu_files],
   'tpm-tis-swtpm-test': [io, tpmemu_files, 'tpm-tis-util.c'],
@@ -1304,6 +1307,7 @@ if host_os == 'darwin'
                'sgi-arsenic-test',
                'sn0-origin2000-kona-scanout-test',
                'sn0-origin2000-kona-gvo-test',
+               'sgi-prism-test',
                'sn1-odyssey-test', 'sgi-odyssey-lend-test',
                'sgi-kona-lend-test', 'sgi-mgras-lend-test', 'sgi-visws-lend-test']
     qtests += {t: [mach_viewer]}

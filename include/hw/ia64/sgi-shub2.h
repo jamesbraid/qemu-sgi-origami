@@ -16,7 +16,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
 #define SGI_SHUB2_MMR_SIZE 0x100000000ULL
 
 /* Words firmware stores and reads back, one slot per instance of a row. */
-#define SGI_SHUB2_STORE_SLOTS 3827
+#define SGI_SHUB2_STORE_SLOTS 3826
 
 /* Bytes of L1 reply held behind the word the firmware is looking at. */
 #define SGI_SHUB2_L1_RX_SIZE 512
@@ -57,6 +57,8 @@ struct SGIShub2State {
     /* Properties: the address mode, the node's processors and the L1 link. */
     uint8_t address_mode;
     uint64_t rack_slot;
+    /* The flash file, unset for a flash that starts erased. */
+    BlockBackend *flash_blk;
     CPUState *slice_cpu[2];
     CharFrontend l1_chr;
     MemoryRegion *dma_mr;

@@ -133,6 +133,8 @@ struct SGIShubState {
     unsigned origin_slice;
     /* Counters behind the PROM timing log lines. */
     uint32_t rtc_reads;
+    /* Set while a store through the local window is being handled. */
+    bool local_window_store;
     /* Polled registers log their approximation once, not on every read. */
     bool pio_status_logged;
     bool slice_rec_logged;

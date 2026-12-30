@@ -11,7 +11,8 @@ of the Itanium 2 NUMAlink machines, the one in the Altix 4700 and Altix 450
 machine (:ref:`altix4700`) and the ``x-shub2-test`` test fixture use it. It
 models the rows that identify the chip and the node, the registers the firmware
 uses up to the EFI shell, the four words of its link to the L1 controller, the
-board's flash, the block transfer engines and the interprocessor interrupt.
+board's flash, the block transfer engines, the interprocessor interrupt and
+the hard reset.
 Every other register the chip has is storage. An offset with no register is
 refused and logged, never answered. It is a separate device from the SHub 1
 (:ref:`sgi-shub`): the two share no registers, no reset values and no ratings.
@@ -53,10 +54,10 @@ Sources
   ``SH2_REAL_JUNK_BUS_LED0`` to ``3``. A register without a Linux name below
   has a description and an offset only.
 
-- SGI's register description for its SHub 2 diagnostics (the ``shub2_01`` set),
-  which names every register, its offset and its fields. The offsets and the
-  names below that begin ``SH2_`` and are not in Linux come from it. Its reset
-  column is zero throughout, so it settles no reset value.
+- SGI's register list for the chip, above, which names every register, its
+  offset and its fields. The offsets and the names below that begin ``SH2_`` and
+  are not in Linux come from it. Its reset column is zero throughout, so it
+  settles no reset value.
 
 Address map
 -----------
@@ -329,10 +330,17 @@ also logs that the 0 is not a known value.
        ``0x1000_1480`` and ``0x1000_1500``)
      - Interrupt configuration words and their enables
      - Plain. Local interrupts 0 to 9 are raised by a word from the L1 when
-       their enable has bit 17; no other event raises one.
+       their enable has bit 17, and by a word sent to the L1 when it has bit 16;
+       no other event raises one.
      - the stores a *software expectation*; reset 0 an *approximation*; the
        field layout is *established*: vector in 59:52, processor in 19:4, agent
-       in 3 and type in 2:0, and enable bit 17 is ``L1_TO_ASIC``
+       in 3 and type in 2:0, and enable bit 17 is ``L1_TO_ASIC``; the console's
+       vector ``0xe9`` and ``local_int9_config``, and the names of bit 31
+       (``ASIC_TO_L1``) and bit 16 of ``0x1000_0e00``, rated *established* on
+       the chips page (:re:`chips devices/shub/shub2.md#the-console-interrupt
+       @2f9dc46508b2; software expectation; software`); that a transmitted
+       word raises bit 31 and the chip then sends the message itself is
+       *inferred* on the same page
    * - ``0x1001_0000`` (``SH2_EVENT_OCCURRED``), ``0x1001_0080``
        (``SH2_EVENT_OVERFLOW``)
      - Pending events and those that came twice. Bits 31 and 32 are the L1
@@ -340,7 +348,16 @@ also logs that the 0 is not a known value.
      - A one written to the first word sets a bit, as on the SHub 1, and an
        accepted interprocessor interrupt sets bit 28. A word presented by the L1
        sets bit 32 and, if it was clear, sends the mapped local interrupts:
-       Linux's console takes its input this way. No other source raises one.
+       Linux's console takes its input this way. A word sent to the L1 sets bit
+       31 at once, because the link is never busy, and, if it was clear, sends
+       the interrupts mapped by enable bit 16: one message for each change
+       from clear to set, as for bit 32 and as the SHub 1's bit 20 is read
+       (*inferred*). Whether the chip sends again while a bit stays set is
+       *unknown*; the model does not, so a second word sent before the bit is
+       cleared raises nothing. The firmware sends the message itself when it
+       enables a source that is already pending, so the model sends nothing
+       when an enable is written (chips ``devices/shub/shub2.md``, "The console
+       interrupt"). No other source raises one.
        The second reads 0 and takes no write.
      - *approximation*
    * - ``0x1001_0008`` (``SH2_EVENT_OCCURRED_ALIAS``), ``0x1001_0088``
@@ -370,6 +387,32 @@ also logs that the 0 is not a known value.
      - A run ends inside the write and passes: the go, fail and reset bits
        (40, 41 and 44) clear and idle (42) sets. No memory is written.
      - the bits are SGI's and the SHub 1's; no failure is an *approximation*
+   * - ``0x1006_0780`` (``SH2_HARD_RESET``)
+     - Hard reset, bit 0 ``HARD_RESET``, bits 63:1 reserved. The POD ``reset``
+       command makes one 8-byte store of 1 here and returns (image address
+       ``0xff529c40``)
+     - Write-only. An 8-byte store of 1 resets the machine: every device on
+       it, as a machine reset does, with the flash kept and the node's memory
+       cleared (the node's own reset does that, an *approximation*). A store
+       of 0 is accepted and does nothing. A store with any of bits 63:1 set
+       resets nothing and is refused and logged. Reads and other widths are
+       refused. The row exists in both windows and resets the one node there
+       is. A reset beyond the node and which registers return to their reset
+       values on a real chip are not modelled (tests
+       ``/sgi-shub2/local/hard-reset`` and
+       ``/sgi-altix4700/hard-reset-clears-node-memory``).
+     - the name, the offset and bit 0 *established* (:re:`chips
+       devices/shub/registers.shub2.md#register-hard_reset
+       @5805e50e6ccf; established; spec page`); the PROM's store a *software
+       expectation* (:re:`chips software/firmware/snprom/reset.md#pod-reset
+       @5805e50e6ccf; software expectation; software`); that the store resets
+       the SHub and restarts the node's processors at the PROM reset entry, and
+       that the flash keeps its contents, *inferred* (:re:`chips
+       software/firmware/snprom/reset.md#what-the-store-does-on-hardware
+       @5805e50e6ccf; inferred; software`); the reach beyond the node, the
+       fate of memory and the register values after it *unknown*, so a whole
+       machine reset, which clears node memory, is an *approximation*; a store
+       with a reserved bit set *unknown*, so refused
    * - ``0x5003_15e0``, ``0x5003_15f0``, ``0x5003_1590``, ``0x5003_15b0``
      - Per-slice words the processor lookup reads before any write
      - Plain. Reading 0 sends the lookup to its fallback, the first present
@@ -513,8 +556,13 @@ Flash
 ~~~~~
 
 The board's 16 MiB flash answers at ``0xff00_0000`` of both windows, and its
-last 12 MiB at the processors' reset window. Two byte registers of the FPGA
-between it and the junk bus (SGI's diagnostics call it the LBI) come first:
+last 12 MiB at the processors' reset window. Two byte registers at
+``0xf004_0000`` and ``0xf004_0008`` come first. The PROM names its flash driver
+class "SHub2 LBI Device", so this page calls them the LBI registers (*software
+expectation*, :re:`chips
+devices/shub/shub2.md#the-flash-open-and-the-lbi-byte-registers
+@c58b591a175c; software expectation; software`). Whether they belong to the
+junk bus or to a separate local-bus block is *unknown*:
 
 - ``0xf004_0000``: bit 0 enables writes to the flash; stored.
 - ``0xf004_0008``: status, read-only 0, which the PROM takes as flash that is
@@ -523,8 +571,17 @@ between it and the junk bus (SGI's diagnostics call it the LBI) come first:
 With writes enabled the PROM stores data directly and ``0xffff`` to erase, with
 no command cycles, and the model does the same; without, a write is refused.
 All of this is a *software expectation*, read from the PROM's flash routines
-(SAL 1.54). The array is erased at start, keeps its contents over a reset and
-is not saved to a file.
+(SAL 1.54). The array is erased at start and keeps its contents over a reset.
+The ``flash`` drive property binds the first 4 MiB to a block node of exactly
+that size, and so does ``-drive if=pflash``, the drive node 0 takes as its
+flash (``/sgi-shub2/local/flash-drive``, ``/sgi-altix4700/pflash-drive``). Either
+way it loads at start, a guest's write there reaches the file, and loading a
+saved state writes the range back (the model's own arrangement, an
+*approximation*). The rest of the array has no file. An incoming migration
+leaves the destination's flash file untouched, on the assumption that both ends
+share it (*approximation*). The IA-64 processor cannot migrate, so no shipped
+machine reaches this path; the test machine's ``migratable`` property exercises
+it (``/sgi-shub2/local/flash-drive-migration``).
 
 L1 link rows
 ~~~~~~~~~~~~
@@ -615,7 +672,8 @@ This is instrumentation, not a claim about the chip's error response.
 Reset and migration
 -------------------
 
-A reset sets the node identification word to 0, which returns the global window
+A store of 1 to the hard reset register asks for the same machine reset. A
+reset sets the node identification word to 0, which returns the global window
 to its base address and runs the notifiers, and returns every plain row, the
 election word, the locks, the events, the transfer engines, the clock control
 and the counter to 0. It drops the L1 reply queue and the word held, and clears
@@ -641,8 +699,8 @@ Model limits
   has no timing: a word goes out at once and a
   reply word is ready as soon as its bytes arrive.
 - **Properties.** ``chardev``, ``address-mode`` and ``rack-slot`` (the identity
-  word at ``0x1003_8200``), and the memory, slice and ``ni0-cable`` and
-  ``ni1-cable`` links.
+  word at ``0x1003_8200``), the ``flash`` drive and the memory, slice and
+  ``ni0-cable`` and ``ni1-cable`` links.
 - **Remote stores are posted.** A store that nothing takes is logged as lost and
   does not fail at the processor; a load does. The PROM stores progress codes to
   a NASID that does not take them and carries on (in a model run).
@@ -652,9 +710,14 @@ Model limits
 Network
 -------
 
-The SHub 2 has two NUMAlink ports, a vector engine and a remote region, so it
-crawls and reaches the IRU's routers and the TIO of a base I/O blade. The
-:ref:`altix450` machine puts up to four on two routers. Each reads and writes the
+The PROM's discovery reads two NUMAlink ports on a SHub 2 and reaches other
+chips through its vector engine (*software expectation*, :re:`chips
+devices/shub/shub2-numalink-neighbour.md#what-the-prom-walks-established
+@c58b591a175c; software expectation; software`). The node's remote region
+carries a register access to another node through those ports (*inferred*, as
+on :doc:`altix350`), so it crawls and reaches the IRU's routers and the TIO of
+a base I/O blade. The
+:ref:`altix450` machine puts up to four SHub 2 nodes on two routers. Each reads and writes the
 others' registers through their global windows, so an interrupt message or a TLB
 purge written there acts on the node it names, and their memory at its cacheable
 address. NASID 0's global window, ``0x3_0000_0000``, lies inside the hole a node
@@ -715,5 +778,7 @@ is refused without releasing, a read of the receive word with nothing waiting
 is refused, the transmit status stays 0 and refuses writes, the rack and slot
 word reads 0 and refuses writes, a reset drops the held word and the queued
 bytes, and a 1200-byte reply comes through in order. With no ``chardev`` the
-status stays 0 and two transmit words log one line. The tests do not prove
+status stays 0 and two transmit words log one line. A word sent sets event
+bit 31 and raises its mapped vector once, not again until the bit is cleared
+(``/sgi-shub2/l1/transmit-interrupt``). The tests do not prove
 that real firmware finds the link usable: no firmware runs against it.

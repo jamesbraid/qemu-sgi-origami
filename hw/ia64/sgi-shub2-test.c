@@ -11,9 +11,14 @@
 #include "chardev/char.h"
 #include "hw/core/boards.h"
 #include "hw/core/cpu.h"
+#include "hw/core/qdev.h"
 #include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
+#include "migration/vmstate.h"
 #include "qemu/notify.h"
 #include "system/address-spaces.h"
+#include "system/block-backend.h"
+#include "system/blockdev.h"
 #include "hw/ia64/sgi-shub2.h"
 
 #define TYPE_SHUB2_TEST_MACHINE MACHINE_TYPE_NAME("x-shub2-test")
@@ -23,6 +28,7 @@ typedef struct Shub2TestState {
 
     char *slice_cpus;
     char *l1_chardev;
+    bool migratable;
     uint8_t address_mode;
     Notifier nasid_notifier;
     uint32_t nasid_notified;
@@ -86,6 +92,17 @@ static void shub2_test_set_l1_chardev(Object *obj, const char *value,
     st->l1_chardev = g_strdup(value);
 }
 
+/* "migratable": drop the processor's unmigratable state, so the SHub 2 can. */
+static bool shub2_test_get_migratable(Object *obj, Error **errp)
+{
+    return SHUB2_TEST_MACHINE(obj)->migratable;
+}
+
+static void shub2_test_set_migratable(Object *obj, bool value, Error **errp)
+{
+    SHUB2_TEST_MACHINE(obj)->migratable = value;
+}
+
 /*
  * "probe": "r|w,address,size[,value]". Does the access and keeps its
  * MemTxResult in "probe-result", which a qtest read cannot show.
@@ -121,13 +138,22 @@ static void shub2_test_init(MachineState *machine)
     MemoryRegion *memory = get_system_memory();
     DeviceState *dev = qdev_new(TYPE_SGI_SHUB2);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    DriveInfo *flash = drive_get(IF_PFLASH, 0, 0);
     CPUState *cpus[2];
 
     for (unsigned i = 0; i < machine->smp.cpus; i++) {
         cpus[i] = cpu_create(machine->cpu_type);
+        if (st->migratable) {
+            vmstate_unregister(VMSTATE_IF(cpus[i]),
+                               qdev_get_vmsd(DEVICE(cpus[i])), cpus[i]);
+        }
     }
     object_property_add_child(OBJECT(st), "shub", OBJECT(dev));
     shub2_test_link_slices(st, dev, cpus, machine->smp.cpus);
+    if (flash) {
+        qdev_prop_set_drive_err(dev, "flash", blk_by_legacy_dinfo(flash),
+                                &error_fatal);
+    }
     qdev_prop_set_uint8(dev, "address-mode", st->address_mode);
     if (st->l1_chardev) {
         Chardev *chr = qemu_chr_find(st->l1_chardev);
@@ -171,6 +197,8 @@ static void shub2_test_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "l1-chardev",
                                   shub2_test_get_l1_chardev,
                                   shub2_test_set_l1_chardev);
+    object_class_property_add_bool(oc, "migratable", shub2_test_get_migratable,
+                                   shub2_test_set_migratable);
     object_class_property_add_str(oc, "probe", NULL, shub2_test_set_probe);
     mc->init = shub2_test_init;
     mc->default_cpu_type = "madison-1600-3m-ia64-cpu";

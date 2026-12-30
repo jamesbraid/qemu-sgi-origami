@@ -14,6 +14,8 @@
 #include "qemu/timer.h"
 #include "chardev/char-fe.h"
 #include "system/address-spaces.h"
+#include "system/block-backend.h"
+#include "system/runstate.h"
 #include "hw/core/cpu.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
@@ -51,18 +53,24 @@
 #define SHUB2_MMRBIST_FAIL              BIT_ULL(41)
 #define SHUB2_MMRBIST_GO                BIT_ULL(40)
 
+/* SH2_HARD_RESET: bit 0 is HARD_RESET, bits 63:1 are reserved. */
+#define SHUB2_HARD_RESET                0x10060780ULL
+#define SHUB2_HARD_RESET_BIT            BIT_ULL(0)
+
 /* SH2_IPI_INT: SHub 1's fields, less the vector area. */
 #define SHUB2_IPI_INT                   0x10000380ULL
 #define SHUB2_IPI_INT_SEND              BIT_ULL(63)
 #define SHUB2_IPI_TYPE_INIT             5
 #define SHUB2_EVENT_IPI_INT             BIT_ULL(28)
 #define SHUB2_EVENT_L1_TO_ASIC          BIT_ULL(32)
+#define SHUB2_EVENT_ASIC_TO_L1          BIT_ULL(31)
 
 /* SH2_LOCAL_INT0_CONFIG to 9 and their enables, one every 0x100. */
 #define SHUB2_LOCAL_INTS                10
 #define SHUB2_LOCAL_INT_CONFIG(n)       (0x10000480ULL + 0x100 * (n))
 #define SHUB2_LOCAL_INT_ENABLE(n)       (0x10000500ULL + 0x100 * (n))
 #define SHUB2_LOCAL_INT_L1_TO_ASIC      BIT_ULL(17)
+#define SHUB2_LOCAL_INT_ASIC_TO_L1      BIT_ULL(16)
 
 /* No write is ever pending or failed. */
 #define SHUB2_PIO_WRITES_OK             BIT_ULL(63)
@@ -77,7 +85,7 @@
 #define SHUB2_BTE_PIO_MODES             (BIT_ULL(32) | BIT_ULL(33))
 #define SHUB2_BTE_ADDR_MASK             MAKE_64BIT_MASK(7, 47)
 
-/* Byte registers of the FPGA (the LBI) between the junk bus and the flash. */
+/* The flash's byte registers, named LBI after the PROM's flash class. */
 #define SHUB2_LBI_CTL                   0xf0040000ULL
 #define SHUB2_LBI_CTL_WRITE_ENABLE      BIT(0)
 #define SHUB2_LBI_STATUS                0xf0040008ULL
@@ -159,6 +167,7 @@ typedef enum {
     K_NI_STAT,          /* a port's link state */
     K_NI_FLOW,          /* a port's link credit words */
     K_LBI_STATUS,       /* a read-only byte: the flash type and its errors */
+    K_HARD_RESET,       /* write-only: bit 0 resets the machine */
 } Shub2Kind;
 
 /* @count instances (0 is one) at @offset + n * @stride. */
@@ -207,6 +216,7 @@ static const Shub2Row shub2_rows[] = {
     ROW(SHUB2_LBI_CTL, K_LBI_CTL),
     ROW(SHUB2_LBI_STATUS, K_LBI_STATUS),
     ROW(SHUB2_MMRBIST_CTL, K_MMRBIST_CTL),
+    ROW(SHUB2_HARD_RESET, K_HARD_RESET),
 
     ROW(SHUB2_IPI_INT, K_IPI_INT),
     /* One presence bit per node: 128 words, of which SGI names the first. */
@@ -396,6 +406,7 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
     }
     if (!write && ((*row)->kind == K_ELECT_ALIAS ||
                    (*row)->kind == K_LOCK_RELEASE ||
+                   (*row)->kind == K_HARD_RESET ||
                    (*row)->kind == K_L1_TX_DATA)) {
         return shub2_refuse(offset, size, write, value,
                             "register is not readable", MEMTX_ERROR);
@@ -607,6 +618,17 @@ static MemTxResult shub2_ipi(SGIShub2State *s, hwaddr offset, uint64_t msg)
     return r;
 }
 
+/* Send the message of each local interrupt whose enable has @bit. */
+static void shub2_local_int_send(SGIShub2State *s, uint64_t bit)
+{
+    for (unsigned n = 0; n < SHUB2_LOCAL_INTS; n++) {
+        if (*shub2_word(s, SHUB2_LOCAL_INT_ENABLE(n)) & bit) {
+            shub2_message(s, SHUB2_LOCAL_INT_CONFIG(n),
+                          *shub2_word(s, SHUB2_LOCAL_INT_CONFIG(n)));
+        }
+    }
+}
+
 /*
  * A word from the L1 is ready: latch its event and send the message of each
  * local interrupt it is mapped to. As on the SHub 1, an event still pending
@@ -618,13 +640,17 @@ static void shub2_l1_event(SGIShub2State *s)
         return;
     }
     s->event |= SHUB2_EVENT_L1_TO_ASIC;
-    for (unsigned n = 0; n < SHUB2_LOCAL_INTS; n++) {
-        if (*shub2_word(s, SHUB2_LOCAL_INT_ENABLE(n)) &
-            SHUB2_LOCAL_INT_L1_TO_ASIC) {
-            shub2_message(s, SHUB2_LOCAL_INT_CONFIG(n),
-                          *shub2_word(s, SHUB2_LOCAL_INT_CONFIG(n)));
-        }
+    shub2_local_int_send(s, SHUB2_LOCAL_INT_L1_TO_ASIC);
+}
+
+/* A word sent is gone at once: latch the event, sending when it was clear. */
+static void shub2_l1_idle(SGIShub2State *s)
+{
+    if (s->event & SHUB2_EVENT_ASIC_TO_L1) {
+        return;
     }
+    s->event |= SHUB2_EVENT_ASIC_TO_L1;
+    shub2_local_int_send(s, SHUB2_LOCAL_INT_ASIC_TO_L1);
 }
 
 /*
@@ -1025,6 +1051,7 @@ static MemTxResult shub2_write(void *opaque, hwaddr offset, uint64_t value,
         break;
     case K_L1_TX_DATA:
         shub2_l1_send(s, value);
+        shub2_l1_idle(s);
         break;
     case K_MMRBIST_CTL:
         /*
@@ -1036,6 +1063,15 @@ static MemTxResult shub2_write(void *opaque, hwaddr offset, uint64_t value,
         break;
     case K_LBI_CTL:
         s->lbi_ctl = value;
+        break;
+    case K_HARD_RESET:
+        if (value & ~SHUB2_HARD_RESET_BIT) {
+            return shub2_refuse(offset, size, true, value,
+                                "bits 63:1 are reserved", MEMTX_ERROR);
+        }
+        if (value) {
+            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        }
         break;
     case K_L1_RX_STATUS:
         /* Only the release is known: a write of 0 takes the word. */
@@ -1082,6 +1118,13 @@ static MemTxResult shub2_flash_write(void *opaque, hwaddr offset,
     stn_le_p((uint8_t *)memory_region_get_ram_ptr(&s->flash) + offset, size,
              value);
     memory_region_flush_rom_device(&s->flash, offset, size);
+    if (s->flash_blk && offset < SGI_SHUB2_FLASH_IMAGE &&
+        blk_pwrite(s->flash_blk, offset, size,
+                   (uint8_t *)memory_region_get_ram_ptr(&s->flash) + offset,
+                   0) < 0) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-shub2: the flash file write at "
+                      "0x%" HWADDR_PRIx " failed\n", offset);
+    }
     return MEMTX_OK;
 }
 
@@ -1357,6 +1400,24 @@ static void shub2_realize(DeviceState *dev, Error **errp)
         return;
     }
     memset(memory_region_get_ram_ptr(&s->flash), 0xff, SGI_SHUB2_FLASH_SIZE);
+    if (s->flash_blk) {
+        int64_t len = blk_getlength(s->flash_blk);
+
+        if (len != SGI_SHUB2_FLASH_IMAGE) {
+            error_setg(errp, "sgi-shub2: the flash file is %" PRId64 " bytes, "
+                       "not %u", len, (unsigned)SGI_SHUB2_FLASH_IMAGE);
+            return;
+        }
+        if (blk_set_perm(s->flash_blk, BLK_PERM_CONSISTENT_READ |
+                         BLK_PERM_WRITE, BLK_PERM_ALL, errp) < 0) {
+            return;
+        }
+        if (blk_pread(s->flash_blk, 0, SGI_SHUB2_FLASH_IMAGE,
+                      memory_region_get_ram_ptr(&s->flash), 0) < 0) {
+            error_setg(errp, "sgi-shub2: cannot read the flash file");
+            return;
+        }
+    }
     memory_region_init_alias(&s->flash_local, OBJECT(dev),
                              "sgi-shub2.flash.local", &s->flash, 0,
                              SGI_SHUB2_FLASH_SIZE);
@@ -1409,6 +1470,8 @@ static void shub2_finalize(Object *obj)
 static const Property shub2_properties[] = {
     DEFINE_PROP_UINT8("address-mode", SGIShub2State, address_mode, 0),
     DEFINE_PROP_CHR("chardev", SGIShub2State, l1_chr),
+    /* The first 4 MiB of the flash, the PROM's variables; unset: erased. */
+    DEFINE_PROP_DRIVE("flash", SGIShub2State, flash_blk),
     /* SH2_RACK_SLOT_DATA, the identity word the L1 shifts in; 0 is none. */
     DEFINE_PROP_UINT64("rack-slot", SGIShub2State, rack_slot, 0),
     SHUB2_SLICE_CPU(0),
@@ -1430,6 +1493,12 @@ static int shub2_post_load(void *opaque, int version_id)
         return -EINVAL;
     }
     shub2_global_remap(s);
+    /* An incoming migration's images are inactive: the file is shared then. */
+    if (s->flash_blk && !runstate_check(RUN_STATE_INMIGRATE) &&
+        blk_pwrite(s->flash_blk, 0, SGI_SHUB2_FLASH_IMAGE,
+                   memory_region_get_ram_ptr(&s->flash), 0) < 0) {
+        return -EIO;
+    }
     return 0;
 }
 
@@ -1446,8 +1515,8 @@ static const VMStateDescription shub2_bte_vmstate = {
 
 static const VMStateDescription shub2_vmstate = {
     .name = "sgi-shub2",
-    .version_id = 5,
-    .minimum_version_id = 5,
+    .version_id = 6,
+    .minimum_version_id = 6,
     .post_load = shub2_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(node_word, SGIShub2State),
