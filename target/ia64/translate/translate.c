@@ -1580,19 +1580,30 @@ static void ia64_gen_predicate_end(TCGLabel *skip)
 
 /*
  * Reserved M and B words run as no-ops at privilege level 0 with qp 0 on a
- * family 0x1f CPU (approximation); all else faults.
+ * family 0x1f CPU (approximation), and the M word 0x108000000 on family 0x20;
+ * all else faults.
  */
 static bool ia64_madison_word(const DisasContext *ctx,
                               const Ia64Instruction *insn)
 {
     uint64_t cpuid = ia64_env_cpu_class(ctx->env)->cpuid_version;
+    bool m_word = insn->unit == IA64_UNIT_M && insn->raw == IA64_PAL_RESERVED_M;
     bool word =
         (insn->unit == IA64_UNIT_M && (insn->raw == IA64_PAL_RESERVED_M ||
                                        ia64_pal_reserved_m2(insn->raw))) ||
         (insn->unit == IA64_UNIT_B && insn->raw == IA64_PAL_RESERVED_B);
 
-    return word && insn->qp == 0 && ctx->reg.cpl == 0 &&
-           ((cpuid >> 24) & 0xff) == 0x1f;
+    if (insn->qp != 0 || ctx->reg.cpl != 0) {
+        return false;
+    }
+    switch ((cpuid >> 24) & 0xff) {
+    case 0x1f:
+        return word;
+    case 0x20:
+        return m_word;
+    default:
+        return false;
+    }
 }
 
 typedef enum IA64KnownPredicate {

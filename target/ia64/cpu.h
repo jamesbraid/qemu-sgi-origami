@@ -1403,6 +1403,8 @@ struct ArchCPU {
     bool msr1552_written;
     /* Estimated: MSR 1212 reports a command complete (see arch/system.c). */
     bool msr1212_complete;
+    /* Family 0x20: MSR 522 holds an array command (bit 63) the M word runs. */
+    bool msr522_armed;
     /* Estimated cache-array port (arch/cache-array.c): lines by index. */
     GHashTable *ca_lines;
     GHashTable *ca_l3;          /* second-level array lines, by index */

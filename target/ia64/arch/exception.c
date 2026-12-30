@@ -191,11 +191,35 @@ static G_NORETURN void ia64_cpu_park(CPUIA64State *env)
     cpu_loop_exit(cs);
 }
 
+/*
+ * Approximation (family 0x20): finish the armed MSR 522 command at once, 0x82
+ * leaving 0 in MSR 521; MSR 522 bit 62 with MSR 690 bit 45 is the halt.
+ */
+static void ia64_family20_m_word(CPUIA64State *env)
+{
+    IA64CPU *cpu = env_archcpu(env);
+    uint64_t cmd = ia64_system_peek_msr(env, IA64_MSR_ARRAY_CMD);
+
+    if ((cmd & IA64_MSR_ARRAY_CMD_HALT) &&
+        (ia64_system_peek_msr(env, IA64_MSR_HALT_ARM) &
+         IA64_MSR_HALT_ARM_BIT)) {
+        ia64_cpu_halt(env);
+    } else if (cpu->msr522_armed) {
+        cpu->msr522_armed = false;
+        if ((cmd >> 56) == IA64_MSR_ARRAY_CMD_READ) {
+            ia64_system_store_msr(env, IA64_MSR_ARRAY_DATA, 0);
+        }
+    }
+}
+
 /* Approximation: the PROM needs the reserved M word not to fault; traced. */
 void ia64_reserved_noop(CPUIA64State *env, uint64_t ip, uint32_t slot,
                         uint64_t word)
 {
     trace_ia64_reserved_noop(env_cpu(env)->cpu_index, ip, slot, word);
+    if (word == IA64_PAL_RESERVED_M && ia64_env_family_0x20(env)) {
+        ia64_family20_m_word(env);
+    }
     if (word == IA64_PAL_RESERVED_M &&
         ia64_env_cpu_class(env)->model == IA64_CPU_MODEL_MADISON) {
         /* Halt windows set MSR 1553 bits 43:42; command windows clear them. */

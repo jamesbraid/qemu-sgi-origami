@@ -65,6 +65,15 @@ void ia64_system_reset_dahr(CPUIA64State *env);
 #define IA64_MSR_CMD1552_START   (1ULL << 4)
 /* Family 0x20: bit 0 is the thread semaphore (erratum 192), see system.c. */
 #define IA64_MSR_THREAD_SEM      1166
+/* Family 0x20: operand, data and command of the reserved M word 0x108000000. */
+#define IA64_MSR_ARRAY_DATA      521
+#define IA64_MSR_ARRAY_CMD       522
+#define IA64_MSR_ARRAY_CMD_VALID (1ULL << 63)
+#define IA64_MSR_ARRAY_CMD_HALT  (1ULL << 62)
+#define IA64_MSR_ARRAY_CMD_READ  0x82
+/* Family 0x20: PAL_B 9.68 sets MSR 690 bit 45 around its halt word. */
+#define IA64_MSR_HALT_ARM        690
+#define IA64_MSR_HALT_ARM_BIT    (1ULL << 45)
 /* Write value as the MSR's stored contents, as a plain MSR write would. */
 void ia64_system_store_msr(CPUIA64State *env, uint64_t index, uint64_t value);
 /* Cache-array port, see arch/cache-array.c. */

@@ -2776,6 +2776,168 @@ static void test_msr1166_is_storage_on_madison(void)
     qtest_quit(s);
 }
 
+#define M_WORD_ARRAY_READ  0x8206001030700000ULL
+#define M_WORD_ARRAY_WRITE 0x8306001030700000ULL
+
+/* Write value to MSR index through r9 and r7; each value has its own slot. */
+static void write_msr_const(QTestState *s, uint64_t *at, unsigned index,
+                            uint64_t value)
+{
+    static unsigned used;
+
+    load_const(s, at, 9, 0x1e00 + 8 * (used++ % 64), value);
+    step(s, at, adds(7, index, 0));
+    step(s, at, to_msr(7, 9));
+}
+
+/* Read MSR index into r12 and store it at the next result slot. */
+static void read_msr_and_store(QTestState *s, uint64_t *at, unsigned index)
+{
+    step(s, at, adds(7, index, 0));
+    step(s, at, adds(12, -1, 0));
+    step(s, at, from_msr(12, 7));
+    store_result(s, at);
+}
+
+static void m_word_step(QTestState *s, uint64_t *at)
+{
+    bundle(s, *at, 0x0b, NOP, 0x108000000ULL, NOP);
+    *at += 16;
+}
+
+/*
+ * The reserved M word with an MSR 522 array command: a read (0x82) leaves 0
+ * in MSR 521, a write (0x83) leaves it, and a command runs once. Results at
+ * 0x1000 to 0x1010, marker at 0x1018.
+ */
+static QTestState *run_m_word_commands(const char *cpu)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-action panic=pause "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint64_t at = 0x2000;
+
+    /* Illegal Operation at IVA 0 would store 0x77 at 0x1100. */
+    bundle(s, 0x5400, 1, adds(11, 0x77, 0), adds(12, 0x1100, 0), NOP);
+    bundle(s, 0x5410, 1, st8(12, 11), NOP, NOP);
+    bundle(s, 0x5420, 0x11, NOP, NOP, branch(0));
+    step(s, &at, adds(10, 0x1000, 0));
+    write_msr_const(s, &at, 521, 0x1234);
+    write_msr_const(s, &at, 522, M_WORD_ARRAY_READ);
+    m_word_step(s, &at);
+    read_msr_and_store(s, &at, 521);
+    /* The command has run: the word again must not touch the data. */
+    write_msr_const(s, &at, 521, 0x77);
+    m_word_step(s, &at);
+    read_msr_and_store(s, &at, 521);
+    write_msr_const(s, &at, 521, 0x55);
+    write_msr_const(s, &at, 522, M_WORD_ARRAY_WRITE);
+    m_word_step(s, &at);
+    read_msr_and_store(s, &at, 521);
+    step(s, &at, adds(10, 0x1018, 0));
+    step(s, &at, adds(13, 0x42, 0));
+    step(s, &at, st8(10, 13));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    return s;
+}
+
+static void test_m_word_completes_array_commands_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = run_m_word_commands(types[i]);
+
+        run_to_marker_at(s, 0x1018);
+        g_assert_cmphex(qtest_readq(s, 0x1100), ==, 0);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0);
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0x77);
+        g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x55);
+        qtest_quit(s);
+    }
+}
+
+/* Madison has no MSR 522 command: the word leaves MSR 521 alone. */
+static void test_m_word_leaves_msr521_on_madison(void)
+{
+    QTestState *s = run_m_word_commands("madison-1600-3m");
+
+    run_to_marker_at(s, 0x1018);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x1234);
+    g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0x77);
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0x55);
+    qtest_quit(s);
+}
+
+/*
+ * MSR 522 bit 62 with MSR 690 bit 45 set, then the M word, is the halt: a wait
+ * for an interrupt. Without bit 45 (or on Madison) the word is a no-op.
+ * The interval timer wakes it when armed; timestamps at 0x1000 and 0x1008.
+ */
+static QTestState *m_word_halt_program(const char *cpu, bool arm_bit,
+                                       bool arm_timer)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint64_t at = 0x2000;
+
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, adds(9, 0x40, 0));
+    step(s, &at, to_cr(72, 9));                 /* cr.itv = 0x40 */
+    write_msr_const(s, &at, 522, 1ULL << 62);
+    write_msr_const(s, &at, 690, arm_bit ? 1ULL << 45 : 0);
+    step(s, &at, m_from_ar(10, 44));
+    bundle(s, at, 1, st8(14, 10), adds(15, 8, 14), NOP);
+    at += 16;
+    if (arm_timer) {
+        load_const(s, &at, 12, 0x1c40, ITM_MARGIN);
+        step(s, &at, add(10, 10, 12));
+        step(s, &at, to_cr(1, 10));             /* cr.itm = ar.itc + margin */
+    }
+    m_word_step(s, &at);
+    step(s, &at, m_from_ar(11, 44));
+    bundle(s, at, 1, st8(15, 11), adds(16, 0x42, 0), adds(17, 16, 14));
+    bundle(s, at + 16, 1, st8(17, 16), NOP, NOP);
+    bundle(s, at + 32, 0x11, NOP, NOP, branch(0));
+    return s;
+}
+
+static void test_m_word_halts_on_montecito_until_an_interrupt(void)
+{
+    QTestState *s = m_word_halt_program("montecito-9050", true, true);
+    uint64_t before, after;
+
+    run_to_marker_at(s, 0x1010);
+    before = qtest_readq(s, 0x1000);
+    after = qtest_readq(s, 0x1008);
+    g_assert_cmpuint(after - before, >=, ITM_MARGIN);
+    qtest_quit(s);
+
+    s = m_word_halt_program("montvale-9150n", true, false);
+    g_autofree char *registers = NULL;
+
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    /* Negative wait: a halted CPU runs nothing that could show time passed. */
+    g_usleep(500000);
+    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0);
+    registers = qtest_hmp(s, "info registers");
+    g_assert_nonnull(strstr(registers, "HALTED: 1"));
+    qtest_quit(s);
+}
+
+static void test_m_word_does_not_halt_without_msr690_bit45(void)
+{
+    static const char *const types[] = { "montecito-9050", "madison-1600-3m" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        /* Madison arms nothing here either: MSR 1553 is its halt control. */
+        QTestState *s = m_word_halt_program(types[i], i == 1, false);
+
+        run_to_marker_at(s, 0x1010);
+        qtest_quit(s);
+    }
+}
+
 /*
  * The platform assigns cr.lid bits 31:16; they read back as set, survive a
  * guest write and hold no other bits.
@@ -7278,6 +7440,14 @@ int main(int argc, char **argv)
                    test_msr1166_is_a_semaphore_on_montecito);
     qtest_add_func("ia64/msr1166-is-storage-on-madison",
                    test_msr1166_is_storage_on_madison);
+    qtest_add_func("ia64/m-word-completes-array-commands-on-montecito",
+                   test_m_word_completes_array_commands_on_montecito);
+    qtest_add_func("ia64/m-word-leaves-msr521-on-madison",
+                   test_m_word_leaves_msr521_on_madison);
+    qtest_add_func("ia64/m-word-halts-on-montecito-until-an-interrupt",
+                   test_m_word_halts_on_montecito_until_an_interrupt);
+    qtest_add_func("ia64/m-word-does-not-halt-without-msr690-bit45",
+                   test_m_word_does_not_halt_without_msr690_bit45);
     qtest_add_func("ia64/sapic-id-is-the-platform-assignment",
                    test_sapic_id_is_the_platform_assignment);
     qtest_add_func("ia64/smp-fetchadd-loses-no-increment",
