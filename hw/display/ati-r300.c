@@ -59,6 +59,7 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_IO_SIZE            0x100       /* BAR 1 */
 #define R300_HEADS              2
 #define R300_SLICE_NS           (2 * SCALE_MS)
+#define R300_STILL_FRAMES       8   /* longest wait between looks */
 #define R300_QUIESCE_NS         (10 * NANOSECONDS_PER_SECOND)
 /* An access that waits this long for the engine stops the machine. */
 #define R300_RETRIES            5000
@@ -113,6 +114,8 @@ typedef struct R300Head {
     uint64_t frame_clocks;
     void (*done)(void *done_opaque);    /* a console update awaits a collect */
     void *done_opaque;
+    unsigned look_every;    /* retraces between display-shm samples */
+    unsigned unlooked;      /* retraces since the last one asked for */
 } R300Head;
 
 struct ATIR300State {
@@ -903,6 +906,7 @@ static void r300_compose(R300Head *h)
     ATIR300State *s = h->owner;
     uint32_t w = 0, hgt = 0, clock_hz = 0;
     uint64_t frame_clocks = 0;
+    bool changed = false;
     int r;
 
     if (!s->engine || s->fault_reported ||
@@ -936,6 +940,7 @@ static void r300_compose(R300Head *h)
         frame_clocks != h->frame_clocks) {
         memcpy(h->pic, h->next, (size_t)w * hgt * sizeof(uint32_t));
         r300_set_mode(h, w, hgt, clock_hz, frame_clocks);
+        h->look_every = 1;
         return;
     }
     for (uint32_t y = 0; y < hgt; y++) {
@@ -944,8 +949,11 @@ static void r300_compose(R300Head *h)
         if (memcmp(h->pic + at, h->next + at, w * sizeof(uint32_t))) {
             memcpy(h->pic + at, h->next + at, w * sizeof(uint32_t));
             sgi_scanout_invalidate(&h->sc, y, 1);
+            changed = true;
         }
     }
+    h->look_every = changed ? 1 :
+                    MIN(MAX(h->look_every, 1) * 2, R300_STILL_FRAMES);
 }
 
 /* A tap's frame is not deferred: stores show in the one after it. */
@@ -1007,12 +1015,24 @@ static bool r300_vga_update(void *opaque)
     return true;
 }
 
+/* Guest stores mark nothing: a waiting viewer looks, less often when still. */
+static void r300_retrace(void *opaque)
+{
+    R300Head *h = opaque;
+
+    if (dshm_head_active(h->sc.dshm) && ++h->unlooked >= h->look_every) {
+        h->unlooked = 0;
+        dshm_head_marked(h->sc.dshm);
+    }
+}
+
 static const SGIHeadOps r300_head_ops = {
     .resolve_row = r300_resolve_row,
     .pre_update = r300_pre_update,
     .vga_update = r300_vga_update,
     .pre_update_async = r300_pre_update_async,
     .async_console = true,
+    .retrace = r300_retrace,
 };
 
 static void r300_add_head(R300Head *h)

@@ -29,6 +29,13 @@ While an ATI R300's VGA core draws its first head
 (:ref:`sgi-ati-r300-vga`), that head's reference frame is the console surface
 the core drew, polled with the display refresh.
 
+Nothing tells the R300 model that a guest stored into the frame buffer, so in
+a native mode a waiting viewer has the head composed once a frame and is sent
+the lines that changed. While nothing changes the model looks less often, down
+to once every eighth frame, so the first change after a still picture can take
+that long to arrive. A mode whose pixel clock the model cannot derive has
+no retrace and is not sampled this way.
+
 A board that draws on the GPU lends its images instead of pixels to a viewer
 that takes them; see the VPro's :ref:`GPU back end <sgi-odyssey-gpu>`.
 

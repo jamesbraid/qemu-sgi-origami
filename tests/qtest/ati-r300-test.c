@@ -2358,6 +2358,77 @@ static void test_vga_text_on_display_shm(void)
     g_rmdir(dir);
 }
 
+/* Request head 0 with no forced sample and step frames until one arrives. */
+static bool step_for_frame(QTestState *qts, Viewer *v, uint64_t seen, VFrame *f,
+                           int frames)
+{
+    v_request(v, 0, DSHM_REQ_FRAME, seen, 0, 0);
+    while (frames--) {
+        qtest_clock_step(qts, 16666667);
+        if (v_frame(v, f, 50)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A viewer alone follows a native mode, and hears nothing while it stands. */
+static void test_native_mode_on_display_shm(void)
+{
+    static const uint32_t mode[][2] = {
+        { 0x200, (1344 / 8 - 1) | (1024 / 8 - 1) << 16 },
+        { 0x208, (806 - 1) | (768 - 1) << 16 },
+        { 0x22c, 0x80 },
+        { 0x8, 3 << 8 | 0x80 | 3 }, { 0xc, 27 << 18 },
+        { 0x8, 3 << 8 | 0x80 | 7 }, { 0xc, 2 << 16 | 260 },
+        { R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8 },
+    };
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-live-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "d.sock", NULL);
+    g_autofree char *extra = g_strdup_printf("-display none "
+                                             "-device display-shm,path=%s",
+                                             sock);
+    QTestState *qts = start_with(extra, NULL, NULL);
+    uint64_t seen;
+    Viewer *v;
+    VFrame f;
+
+    /* The retrace runs on virtual time, which stands while stopped. */
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    enable(qts);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00112233);
+    for (unsigned i = 0; i < ARRAY_SIZE(mode); i++) {
+        reg_write(qts, mode[i][0], mode[i][1]);
+    }
+    v = v_open(sock, (VOpts) { .credit = 1 });
+    for (int i = 0; i < 1000 && v->head[0].width != 1024; i++) {
+        v_pump(v, 10);
+    }
+    g_assert_true(step_for_frame(qts, v, 0, &f, 20));
+    g_assert_cmphex(v_px(v, &f, 0, 0), ==, 0x112233);
+    seen = f.serial;
+    v_release(v, &f);
+
+    g_assert_false(step_for_frame(qts, v, seen, &f, 5));
+
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00445566);
+    g_assert_true(step_for_frame(qts, v, seen, &f, 20));
+    g_assert_cmphex(v_px(v, &f, 0, 0), ==, 0x445566);
+    seen = f.serial;
+    v_release(v, &f);
+
+    /* Long still, so it is no longer looked at on every retrace. */
+    g_assert_false(step_for_frame(qts, v, seen, &f, 25));
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00778899);
+    g_assert_false(step_for_frame(qts, v, seen, &f, 2));
+    g_assert_true(step_for_frame(qts, v, seen, &f, 20));
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+    g_unlink(sock);
+    g_rmdir(dir);
+}
+
 /*
  * The guest's hardware cursor is where each head steers a viewer's pointer
  * to: the image's corner, less the part of it that is past the screen's top
@@ -2587,6 +2658,8 @@ int main(int argc, char **argv)
 #ifndef _WIN32
     qtest_add_func("ati-r300/vga-text-on-display-shm",
                    test_vga_text_on_display_shm);
+    qtest_add_func("ati-r300/native-mode-on-display-shm",
+                   test_native_mode_on_display_shm);
     qtest_add_func("ati-r300/cursor-is-reported", test_cursor_is_reported);
     qtest_add_func("ati-r300/second-head-migrates",
                    test_second_head_migrates);
