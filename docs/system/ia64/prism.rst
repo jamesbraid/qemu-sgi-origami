@@ -297,6 +297,29 @@ position needs no pointer grab in a viewer.
    * - Subsystem IDs and SGI part number
      - *unknown*
      - No source held.
+   * - Debian 7's Linux 3.14 stops enumerating the keyboard and tablet: its
+       hub thread blocks after the first control transfers
+     - *inferred*
+     - In a model run the guest enabled the OHCI's start-of-frame interrupt
+       inside the handler for the card's interrupt, and the next frame set
+       that bit before the handler cleared the done-queue bit. The line,
+       high since the interrupt that started the handler, never fell, so
+       the PIC, which sends a packet only when an input rises, sent no
+       second one and the guest never looked at the controller again. The
+       handler took 3.7 to 8.1 ms of guest clock between that enable and its
+       last register write, against 1 ms frames. The PIC rule is the Bridge
+       (rev 4.0 section 11.2) and XBridge (rev 0.5 section 10.2) rule,
+       *inferred* for the PIC, which has no specification held. SGI's own
+       kernels force the input again after every interrupt with a
+       force-with-pin write (``sn_end_irq`` in ``arch/ia64/sn/kernel/irq.c``
+       of Linux 2.6.33-rc5, on unless ``sn_force_interrupt_flag`` is
+       cleared), a *software expectation* that rearms exactly this case. Linux
+       3.14 has no such hook and checks for lost interrupts on the SHub 1
+       only (``is_shub1()`` in ``arch/ia64/sn/kernel/sn2/timer_interrupt.c``),
+       so a real card may lose the same race, with a window the real
+       processor makes far shorter. No capture of a real Prism running that
+       kernel is held, and a 2.6.2x or 2.6.32 era ia64 kernel on the model
+       has not been tried. The T2 kernel above is not affected.
 
 In one model run each, on the stock SHub 1 PROM image, the PROM placed BAR 0
 and wrote interrupt line 63, and its EFI shell loaded its OHCI, USB bus and
