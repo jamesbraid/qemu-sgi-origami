@@ -1580,8 +1580,8 @@ static void ia64_gen_predicate_end(TCGLabel *skip)
 
 /*
  * Reserved M and B words run as no-ops at privilege level 0 with qp 0 on a
- * family 0x1f CPU (approximation), and the M word 0x108000000 on family 0x20;
- * all else faults.
+ * family 0x1f CPU (approximation), and the M word 0x108000000 and the B word
+ * on family 0x20; all else faults.
  */
 static bool ia64_madison_word(const DisasContext *ctx,
                               const Ia64Instruction *insn)
@@ -1600,7 +1600,8 @@ static bool ia64_madison_word(const DisasContext *ctx,
     case 0x1f:
         return word;
     case 0x20:
-        return m_word;
+        return m_word || (insn->unit == IA64_UNIT_B &&
+                          insn->raw == IA64_PAL_RESERVED_B);
     default:
         return false;
     }
@@ -4361,8 +4362,14 @@ bool ia64_gen_insn(DisasContext *ctx, const Ia64Instruction *insn,
     }
     if (ia64_madison_word(ctx, insn) &&
         insn->raw == IA64_PAL_RESERVED_B) {
-        gen_helper_reserved_b_rfi(tcg_env, tcg_constant_i64(insn->address),
-                                  tcg_constant_i32(insn->slot));
+        if (ia64_env_family_0x20(ctx->env)) {
+            gen_helper_reserved_b_service(tcg_env,
+                                          tcg_constant_i64(insn->address),
+                                          tcg_constant_i32(insn->slot));
+        } else {
+            gen_helper_reserved_b_rfi(tcg_env, tcg_constant_i64(insn->address),
+                                      tcg_constant_i32(insn->slot));
+        }
         ia64_gen_lookup_or_exit(ctx);
         if (skip == NULL) {
             return true;

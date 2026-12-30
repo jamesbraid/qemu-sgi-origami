@@ -235,6 +235,29 @@ void ia64_reserved_noop(CPUIA64State *env, uint64_t ip, uint32_t slot,
                   word == IA64_PAL_RESERVED_B ? "B" : "M", word, ip);
 }
 
+/*
+ * Approximation (family 0x20): with cr.iip 0xff000000 and r5 2 the word is
+ * PAL_A's PAL_B check: r8 = 0, PSR kept, continue at b0. Other uses fault.
+ */
+#define IA64_PAL_B_SERVICE_IIP 0xff000000ULL
+#define IA64_PAL_B_SERVICE_R5  2
+
+void ia64_family20_b_word(CPUIA64State *env, uint64_t ip, uint32_t slot)
+{
+    if (env->cr_iip != IA64_PAL_B_SERVICE_IIP ||
+        env->gr[5] != IA64_PAL_B_SERVICE_R5) {
+        env->ip = ip;
+        ia64_raise_exception(env, IA64_EXCP_ILLEGAL, ip, IA64_PAL_RESERVED_B,
+                             slot);
+    }
+    ia64_reserved_noop(env, ip, slot, IA64_PAL_RESERVED_B);
+    env->gr[8] = 0;
+    ia64_gr_nat_set(env, 8, false);
+    env->psr &= ~IA64_PSR_RI_MASK;
+    env->ip = ia64_ip_bundle_addr(env->br[IA64_BR_RETURN_LINK]);
+    env->instruction_group_start = true;
+}
+
 G_NORETURN void ia64_raise_disabled_isa_transition(CPUIA64State *env,
                                                    uint64_t fault_ip,
                                                    uint32_t fault_slot)

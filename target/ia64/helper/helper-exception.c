@@ -22,6 +22,12 @@ void HELPER(reserved_b_rfi)(CPUIA64State *env, uint64_t ip, uint32_t slot)
     ia64_rfi_reserved_b(env, ip, slot);
 }
 
+void HELPER(reserved_b_service)(CPUIA64State *env, uint64_t ip,
+                                uint32_t slot)
+{
+    ia64_family20_b_word(env, ip, slot);
+}
+
 void HELPER(raise_exception)(CPUIA64State *env, uint32_t exception,
                             uint64_t fault_ip, uint64_t fault_imm,
                             uint32_t fault_slot)

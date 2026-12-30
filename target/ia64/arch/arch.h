@@ -97,6 +97,8 @@ static inline bool ia64_pal_reserved_m2(uint64_t raw)
     return (raw & ~IA64_PAL_RESERVED_M2_R3) == IA64_PAL_RESERVED_M2 &&
            (raw & IA64_PAL_RESERVED_M2_R3) != 0;
 }
+/* Approximation: the reserved B word on family 0x20, see exception.c. */
+void ia64_family20_b_word(CPUIA64State *env, uint64_t ip, uint32_t slot);
 /* Approximation: a Madison at PL0 runs the reserved words wherever fetched. */
 void ia64_reserved_noop(CPUIA64State *env, uint64_t ip, uint32_t slot,
                         uint64_t word);
