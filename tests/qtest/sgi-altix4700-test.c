@@ -25,6 +25,8 @@
 #define PROM_SIZE (12 * MiB)
 /* Cacheable memory of NASID 0 in address mode 0. */
 #define NODE_RAM (3ULL << 38)
+#define NODE_RAM_SIZE (2ULL * GiB)
+#define NODE_RAM_LAST (NODE_RAM_SIZE - 8)
 #define NOP (UINT64_C(1) << 27)
 /* A node's registers and cacheable memory by NASID, in address mode 0. */
 #define GLOBAL_MMR(nasid) ((uint64_t)(nasid) << 40 | 0x300000000ULL)
@@ -496,6 +498,25 @@ static QTestState *altix450_start(unsigned nodes)
 }
 
 /*
+ * No node memory survives a reset, to its last word. The firmware is inferred
+ * to need that: its second run hangs without it (same-tree A/B, not read from
+ * the firmware).
+ */
+static void test_reset_clears_node_memory(void)
+{
+    QTestState *qts = altix4700_start();
+
+    qtest_writeq(qts, NODE_RAM + 0x40, 0xa1a1a1a1a1a1a1a1ULL);
+    qtest_writeq(qts, NODE_RAM + 0x4000, 0xb2b2b2b2b2b2b2b2ULL);
+    qtest_writeq(qts, NODE_RAM + NODE_RAM_LAST, 0xd4d4d4d4d4d4d4d4ULL);
+    qtest_system_reset(qts);
+    g_assert_cmphex(qtest_readq(qts, NODE_RAM + 0x40), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, NODE_RAM + 0x4000), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, NODE_RAM + NODE_RAM_LAST), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
  * A vector write from node 0 to the blade in @slot. Its NI0 is on the left
  * router's port 6 - @slot, which the route's first nibble names.
  */
@@ -518,6 +539,23 @@ static void altix450_set_nasids(QTestState *qts, unsigned nodes)
     for (unsigned i = 1; i < nodes; i++) {
         vector_write(qts, i + 1, NODE_WORD, 2ULL * i << 32);
     }
+}
+
+/* Every compute blade's memory is cleared, not only the first's. */
+static void test_altix450_reset_clears_node_memory(void)
+{
+    QTestState *qts = altix450_start(2);
+
+    altix450_set_nasids(qts, 2);
+    qtest_writeq(qts, NODE_MEM(0) + 0x40, 0xa1a1a1a1a1a1a1a1ULL);
+    qtest_writeq(qts, NODE_MEM(2) + 0x40, 0xc3c3c3c3c3c3c3c3ULL);
+    qtest_writeq(qts, NODE_MEM(2) + NODE_RAM_LAST, 0xd4d4d4d4d4d4d4d4ULL);
+    qtest_system_reset(qts);
+    altix450_set_nasids(qts, 2);
+    g_assert_cmphex(qtest_readq(qts, NODE_MEM(0) + 0x40), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, NODE_MEM(2) + 0x40), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, NODE_MEM(2) + NODE_RAM_LAST), ==, 0);
+    qtest_quit(qts);
 }
 
 /* Four compute blades in slots 1 to 4 on two routers that are not joined. */
@@ -751,9 +789,13 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix4700/refusals", test_refusals);
     qtest_add_func("/sgi-altix4700/reset-order", test_reset_order);
+    qtest_add_func("/sgi-altix4700/reset-clears-node-memory",
+                   test_reset_clears_node_memory);
     qtest_add_func("/sgi-altix4700/processors-read-different-msr1559-agents",
                    test_processors_read_different_msr1559_agents);
     qtest_add_func("/sgi-altix450/iru", test_altix450_iru);
+    qtest_add_func("/sgi-altix450/reset-clears-node-memory",
+                   test_altix450_reset_clears_node_memory);
     qtest_add_func("/sgi-altix450/remote-access", test_altix450_remote_access);
     qtest_add_func("/sgi-altix450/slave-clock", test_altix450_slave_clock);
     qtest_add_func("/sgi-altix450/sizes", test_altix450_sizes);
