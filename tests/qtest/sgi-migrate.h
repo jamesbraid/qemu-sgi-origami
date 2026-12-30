@@ -81,6 +81,36 @@ static inline void sgi_wait_migration_status(QTestState *s,
     sgi_wait_migration(s, status);
 }
 
+/* Wait for "failed" (a refused stream); "completed" fails the test at once. */
+static inline void sgi_wait_migration_failed(QTestState *s)
+{
+    int64_t deadline = g_get_monotonic_time() +
+                       SGI_MIGRATION_WAIT_MIN_S * G_TIME_SPAN_SECOND;
+    int64_t next_log = g_get_monotonic_time() +
+                       SGI_MIGRATION_WAIT_LOG_S * G_TIME_SPAN_SECOND;
+
+    for (;;) {
+        QDict *ret = qtest_qmp_assert_success_ref(s,
+            "{ 'execute': 'query-migrate' }");
+        g_autofree char *seen = g_strdup(qdict_get_str(ret, "status"));
+        int64_t now = g_get_monotonic_time();
+
+        qobject_unref(ret);
+        if (g_str_equal(seen, "failed")) {
+            return;
+        }
+        if (g_str_equal(seen, "completed") || now >= deadline) {
+            g_test_message("migration: %s, expected failed", seen);
+        } else if (now >= next_log) {
+            g_test_message("migration: still %s, waiting for failed", seen);
+            next_log = now + SGI_MIGRATION_WAIT_LOG_S * G_TIME_SPAN_SECOND;
+        }
+        g_assert_cmpstr(seen, !=, "completed");
+        g_assert_cmpint(now, <, deadline);
+        g_usleep(1000);
+    }
+}
+
 /*
  * Block until @s's run state is "postmigrate". The migration thread sets
  * the "completed" status in migration_completion_end(), drops the BQL, and

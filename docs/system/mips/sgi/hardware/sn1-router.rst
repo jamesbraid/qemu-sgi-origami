@@ -132,6 +132,18 @@ following properties.
 ``l1-uart``
   Link to a realized ``sgi-l1-uart``, which backs the UART window below.
 
+``table-masks``
+  Boolean, default off. In the diagnostic profile, on keeps a local route
+  table entry to its three 4-bit slots and a global one to its single slot,
+  as the ordinary profile does, and off keeps whole 64-bit words. The
+  machine builder turns it on for the routers of the R-bricks (see the table
+  width rule below) and leaves it off for the Origin 300 module's router. It
+  changes nothing in the ordinary profile or the SN2 mode. The default is the
+  diagnostic profile's own whole-word behaviour, a bounded model policy and an
+  *approximation* like the profile; the width itself is rated below. Like the
+  profile, it is fixed before realize, and a diagnostic-profile router
+  refuses a stream whose value differs.
+
 Two profiles exist, an *approximation* in both. The machine builder selects
 the diagnostic profile, through the topology record's
 ``synthetic-diagnostics`` flag, for the router of every module that has one.
@@ -145,6 +157,19 @@ refuses a mismatch. The diagnostic profile accepts more registers and masks
 some of them. The ordinary profile keeps each route table entry to its 4-bit
 field, stores full words elsewhere, and refuses everything outside the public
 layout. Both are bounded model policy, not statements about the silicon.
+
+The table width is a *software expectation*: an R-brick's field diagnostic
+from the sMDK (the manual lists a router test, :src:`108-0264-004 p. 2-26`)
+writes 64-bit patterns to every entry and requires a local entry to read back
+``pattern & 0xfff`` and a global entry ``pattern & 0xf``, which are the three
+slots and one slot of the :term:`PROM`'s register table (chips
+``devices/router_sn1/README.md`` at ``3df61ff8``, "Table
+entry width and the chip ID"; ``devices/router_nl3`` at ``4f7e5855``). That the
+silicon drops the bits above the slots is *inferred*: software cannot tell a
+discarded write from a stored word that reads zero. Applying the same masks to
+the Origin 300 module's router, or to an Altix router, is *inferred* only; no
+readback from either is held, so the module router and the SN2 mode keep whole
+words.
 
 SN2 mode is a third behaviour, which lets an Altix SHub reach the router as a
 network port. It is off by default and is entered by a C function called
@@ -297,12 +322,14 @@ the same rule.
    * - ``B(L)+0x100`` to ``+0x178``
      - Global route table
      - read, write
-     - 16 entries, each keeping its low 4 bits (approximation: inferred from
-       what the stock firmware writes). The diagnostic profile keeps full words.
+     - 16 entries, each keeping its low 4 bits, one slot (*software
+       expectation*; silicon *inferred*). The diagnostic profile of the Origin
+       300 module's router keeps full words.
    * - ``B(L)+0x200`` to ``+0x5f8``
      - Local route table
      - read, write
-     - 128 entries, with the same 4-bit rule.
+     - 128 entries, each keeping its low 12 bits, three 4-bit slots (same
+       rating).
 
 The register names and the offsets of the status, protection, global
 parameter, port reset, link, error and table registers are the public
@@ -610,11 +637,13 @@ Migration
 
 Warm reset forwarding adds no state. State is the registers, tables and images above, saved at version 4. A
 router that is unpowered or held adds a subsection holding the two line
-states; one that is online at the source sends nothing extra. The
-revision and the profile must match between source and destination, and
-loading checks the per-link masks, scratch 3 and 4 and the global
-port definition. Migration is supported only between identical
-builds.
+states; one that is online at the source sends nothing extra. A router in
+the diagnostic profile also sends a subsection holding its ``table-masks``
+value, which an ordinary router does not send; the destination refuses a
+stream whose value differs from its own. The revision and the profile must
+match between source and destination, and loading checks the per-link masks,
+scratch 3 and 4 and the global port definition. Migration is supported only
+between identical builds.
 
 .. _sgi-sn1-router-limits:
 

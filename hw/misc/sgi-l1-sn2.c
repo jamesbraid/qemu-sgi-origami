@@ -29,11 +29,15 @@
 #define L1_SN2_COMMAND_SIZE 128
 /* A C-brick opens two links, one per node; a CR-brick four. */
 #define L1_SN2_MAX_LINKS 4
+/* The CR-brick's routers answer on the channels after the nodes. */
+#define L1_SN2_ROUTER_BASE L1_SN2_MAX_LINKS
+#define L1_SN2_MAX_ROUTERS 2
+#define L1_SN2_CHANNELS (L1_SN2_ROUTER_BASE + L1_SN2_MAX_ROUTERS)
 
 #define TYPE_SGI_L1_SN2_LINK "chardev-sgi-l1-sn2"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIL1SN2Link, SGI_L1_SN2_LINK)
 
-/* One node's link; its index is the slab the L1 answers to that node. */
+/* One channel: a node's link or a router's mailbox; its index is the slab. */
 typedef struct SGIL1SN2Slab {
     Chardev *link;
     uint32_t cpus;
@@ -49,6 +53,7 @@ struct SGIL1SN2State {
     DeviceState parent_obj;
     CharFrontend chr;
     uint32_t links;
+    uint32_t router_links;
     uint32_t brick_type;
     uint32_t io_brick_type;
     uint32_t board_type;
@@ -56,7 +61,7 @@ struct SGIL1SN2State {
     uint32_t rack;
     uint32_t bay;
     uint32_t partition;
-    SGIL1SN2Slab slab[L1_SN2_MAX_LINKS];
+    SGIL1SN2Slab slab[L1_SN2_CHANNELS];
     /* The link typed input goes to: one target for the whole console. */
     uint8_t target;
     bool escaped;
@@ -467,6 +472,15 @@ static bool l1_sn2_request(SGIL1SN2State *s, unsigned link, uint8_t channel,
         qemu_log_mask(LOG_UNIMP, "sgi-l1-sn2: link %u controller type %u "
                       "answered as type 0\n", link, controller);
     }
+    if (command == 0x0008 && !count && s->brick_type == 'c') {
+        /* The SHub 2 PROM wants a string: this one is a model choice. */
+        static const char serial[] = "N0004700";
+        uint8_t text[1 + sizeof(serial)] = { 1 };
+
+        memcpy(text + 1, serial, sizeof(serial));
+        l1_sn2_reply(s, link, channel, 0, 1, text, sizeof(text));
+        return true;
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(l1_sn2_plain); i++) {
         uint8_t fields[20];
         uint32_t value[4];
@@ -759,7 +773,7 @@ static void l1_sn2_reset_enter(Object *obj, ResetType type)
 {
     SGIL1SN2State *s = SGI_L1_SN2(obj);
 
-    for (unsigned i = 0; i < L1_SN2_MAX_LINKS; i++) {
+    for (unsigned i = 0; i < L1_SN2_CHANNELS; i++) {
         memset(&s->slab[i].frame, 0, sizeof(s->slab[i].frame));
         s->slab[i].tx_len = 0;
         s->slab[i].port_field = 0;
@@ -842,6 +856,25 @@ static int l1_sn2_upper_links_post_load(void *opaque, int version_id)
     return 0;
 }
 
+static bool l1_sn2_router_links_needed(void *opaque)
+{
+    SGIL1SN2State *s = opaque;
+
+    return s->router_links > 0;
+}
+
+static int l1_sn2_router_links_post_load(void *opaque, int version_id)
+{
+    SGIL1SN2State *s = opaque;
+
+    for (unsigned i = 0; i < L1_SN2_MAX_ROUTERS; i++) {
+        if (!l1_sn2_slab_valid(&s->slab[L1_SN2_ROUTER_BASE + i])) {
+            return -EINVAL;
+        }
+    }
+    return 0;
+}
+
 /* The name must not start with another subsection's: names match by prefix. */
 static const VMStateDescription vmstate_l1_sn2_upper_links = {
     .name = "sgi-l1-sn2/upper-links",
@@ -872,6 +905,36 @@ static const VMStateDescription vmstate_l1_sn2_upper_links = {
     },
 };
 
+/* The routers' channels, sent only when the brick has routers. */
+static const VMStateDescription vmstate_l1_sn2_router_links = {
+    .name = "sgi-l1-sn2/router-links",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = l1_sn2_router_links_needed,
+    .post_load = l1_sn2_router_links_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BUFFER_UNSAFE(slab[4].frame.data, SGIL1SN2State, 0,
+                              L1_SN2_FRAME_CAPACITY),
+        VMSTATE_UINT32(slab[4].frame.length, SGIL1SN2State),
+        VMSTATE_BOOL(slab[4].frame.in_frame, SGIL1SN2State),
+        VMSTATE_BOOL(slab[4].frame.escape, SGIL1SN2State),
+        VMSTATE_BOOL(slab[4].frame.overflow, SGIL1SN2State),
+        VMSTATE_UINT8(slab[4].port_field, SGIL1SN2State),
+        VMSTATE_UINT32(slab[4].tx_len, SGIL1SN2State),
+        VMSTATE_UINT8_ARRAY(slab[4].tx, SGIL1SN2State, L1_SN2_TX_SIZE),
+        VMSTATE_BUFFER_UNSAFE(slab[5].frame.data, SGIL1SN2State, 0,
+                              L1_SN2_FRAME_CAPACITY),
+        VMSTATE_UINT32(slab[5].frame.length, SGIL1SN2State),
+        VMSTATE_BOOL(slab[5].frame.in_frame, SGIL1SN2State),
+        VMSTATE_BOOL(slab[5].frame.escape, SGIL1SN2State),
+        VMSTATE_BOOL(slab[5].frame.overflow, SGIL1SN2State),
+        VMSTATE_UINT8(slab[5].port_field, SGIL1SN2State),
+        VMSTATE_UINT32(slab[5].tx_len, SGIL1SN2State),
+        VMSTATE_UINT8_ARRAY(slab[5].tx, SGIL1SN2State, L1_SN2_TX_SIZE),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_l1_sn2 = {
     .name = "sgi-l1-sn2",
     .version_id = 1,
@@ -895,6 +958,7 @@ static const VMStateDescription vmstate_l1_sn2 = {
     .subsections = (const VMStateDescription * const []) {
         &vmstate_l1_sn2_links,
         &vmstate_l1_sn2_upper_links,
+        &vmstate_l1_sn2_router_links,
         NULL
     },
 };
@@ -911,7 +975,7 @@ static void l1_sn2_unrealize(DeviceState *dev)
         g_byte_array_free(s->out, true);
         s->out = NULL;
     }
-    for (unsigned i = 0; i < L1_SN2_MAX_LINKS; i++) {
+    for (unsigned i = 0; i < L1_SN2_CHANNELS; i++) {
         Chardev *link = s->slab[i].link;
 
         if (!link) {
@@ -932,6 +996,11 @@ static void l1_sn2_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-l1-sn2 links must be 1 to %d", L1_SN2_MAX_LINKS);
         return;
     }
+    if (s->router_links > L1_SN2_MAX_ROUTERS) {
+        error_setg(errp, "sgi-l1-sn2 router-links must be 0 to %d",
+                   L1_SN2_MAX_ROUTERS);
+        return;
+    }
     for (unsigned i = 0; i < s->links; i++) {
         if (s->slab[i].cpus > 2) {
             error_setg(errp, "sgi-l1-sn2 link %u cpus must be 0 to 2", i);
@@ -939,7 +1008,9 @@ static void l1_sn2_realize(DeviceState *dev, Error **errp)
         }
     }
     s->out = g_byte_array_new();
-    for (unsigned i = 0; i < s->links; i++) {
+    for (unsigned c = 0; c < s->links + s->router_links; c++) {
+        /* The routers follow the nodes' channels, from slab 4. */
+        unsigned i = c < s->links ? c : L1_SN2_ROUTER_BASE + c - s->links;
         /* The id is generated; the machine gets the chardev by accessor. */
         Chardev *link = qemu_chardev_new(NULL, TYPE_SGI_L1_SN2_LINK, NULL,
                                          NULL, errp);
@@ -967,9 +1038,16 @@ Chardev *sgi_l1_sn2_link_at(SGIL1SN2State *s, unsigned index)
     return index < s->links ? s->slab[index].link : NULL;
 }
 
+Chardev *sgi_l1_sn2_router_link(SGIL1SN2State *s, unsigned router)
+{
+    return router < s->router_links ?
+           s->slab[L1_SN2_ROUTER_BASE + router].link : NULL;
+}
+
 static const Property l1_sn2_properties[] = {
     DEFINE_PROP_CHR("chardev", SGIL1SN2State, chr),
     DEFINE_PROP_UINT32("links", SGIL1SN2State, links, 1),
+    DEFINE_PROP_UINT32("router-links", SGIL1SN2State, router_links, 0),
     DEFINE_PROP_UINT32("brick-type", SGIL1SN2State, brick_type, 'O'),
     DEFINE_PROP_UINT32("io-brick-type", SGIL1SN2State, io_brick_type, 0),
     DEFINE_PROP_UINT32("board-type", SGIL1SN2State, board_type, 0),

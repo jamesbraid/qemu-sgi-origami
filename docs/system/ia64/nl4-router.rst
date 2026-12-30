@@ -138,7 +138,7 @@ Board connections
 
 ``port1-cable`` to ``port8-cable``
     Links to the ``sgi-net-cable`` on connectors A to H, as ports 1 to 8. The
-    connector letters are *established*; the numbering 1 to 8 is the model's
+    connector letters are *established* (the Altix 3000 and 4700 guides listed under Sources); the numbering 1 to 8 is the model's
     index, an *approximation*. The router implements the network port
     interface (``sgi-net-port``) with these ports, forwards on every one and
     reports a neighbour while the cable is up and both ends are enabled.
