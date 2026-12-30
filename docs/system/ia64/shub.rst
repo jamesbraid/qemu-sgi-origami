@@ -46,7 +46,7 @@ Sources
   interface header for the block transfer engines.
 - The reviewed PROM reset-path register list (chips
   ``devices/shub/prom-reset.md``) for SAL 5.04: each access, the value the code needs back, and its grade.
-  It cites the stock ``shub1snprom.bin`` image by address.
+  It cites the stock SHub 1 PROM image by address.
 - Its generated register header, ``generated/c/shub.h``, copied to
   ``include/hw/ia64/sgi-shub-regs.h`` with a source notice. The header
   records Linux v5.3 ``arch/ia64/include/asm/sn/shub_mmr.h`` and the SN2
@@ -54,6 +54,9 @@ Sources
 - The reviewed SN2 address map (chips ``platforms/sn2/address-map.md``).
 - SGI 007-4660-001 pp. 100--105 for the Altix 350 node that carries one
   SHub.
+
+A chips page cited without a commit of its own is as of ``7e7f3d68caf9``, except
+``software/firmware/snprom/efi-qlogic.md``, which is as of ``a5d52987``.
 
 Address map
 -----------
@@ -350,10 +353,15 @@ core as a bus error. Access is little endian.
        ``0x3b03f7`` (shub_id revision above 2) or ``0x3f1``, inside a set and
        restore of bit 24 of ``pi_reg_2001_0100``, which serializes the
        processors' transactions (``SERIALIZE_FSB_EN``). A write of
-       ``0x1_0001_0000_0000`` is refused: that is SAL_A's fatal-error exit,
-       taken when PAL reported a fault, which one known cause explains (the
-       ALAT test, :ref:`altix350`). It clears bits 31:0 and sets the
-       system flush duration and interval to 1; that effect is
+       ``0x1_0001_0000_0000`` through the local window is refused: that is
+       the PROM's fatal-error exit, taken when PAL reported a fault (SAL_A, and
+       the processor self-test's failure tail), which one known cause explains (the
+       ALAT test, :ref:`altix350`). Through the global window or
+       a vector it is stored and the model logs (``-d unimp``) the four
+       progress history words, because the die routine and the claim walk
+       store it there before parking a node (*software expectation*, chips
+       ``devices/shub/prom-reset.md`` at ``b02871fb8314``). The value clears bits
+       31:0 and sets the system flush duration and interval to 1; that effect is
        not modelled.
    * - ``crb_nack_limit``, ``crb_timeout_prescale``, ``crb_timeout_skid``
      - ``0x1_2000_0080``, ``0100``, ``0180``
@@ -549,14 +557,15 @@ Ratings
   That the second store does the work, and that a store to the node's own
   window does the same, are *inferred* too (Linux uses ``ptc.ga`` for its own
   node). The width of the region id field is an *approximation*: 24 bits, the
-  width of a region id. What bit 63 does in the first word (the header calls
-  it start) and what the start bit that Linux ORs into the second does for
-  regions 4 to 7 are *unknown*, and the model ignores both, so a region 0 to 3
+  width of a region id. Linux sets start bit 63 in both words (*software expectation*, chips
+  ``devices/shub/README.md``, ``7e7f3d68caf9``). What the bit does, in the first word (the header
+  calls it start) or in the second for regions 4 to 7, is *unknown*, and the model ignores it, so a region 0 to 3
   address with bit 63 set is purged on its own region id. The region bits of
   the address never select the page, because the processor model matches on
   the region id. A processor not linked to the target SHub keeps its
-  translation. What the hardware does with ``DEADLOCK`` (bit 1 of the PIO
-  write status) is *unknown*, and the model never sets it. The purge reaches
+  translation. Bit 1 of the PIO write status is ``DEADLOCK`` and writing 7 to the alias
+  clears it (*software expectation*: Linux's header and ``ptc_deadlock.S``, chips
+  ``devices/shub/README.md``, ``7e7f3d68caf9``); what causes one is *unknown*, and the model never sets it. The purge reaches
   the processor through ``ia64_cpu_purge_tc()``, which queues the work
   (:ref:`ia64-device-tlb-purge`), so it lands when the processor next runs
   queued work, not when the store completes (*approximation*, see Purge under
@@ -581,9 +590,10 @@ Ratings
   the engine ends by writing the final status word to the notification
   address, a *software expectation* from Linux's ``bte_copy``
   (``arch/ia64/sn/kernel/bte.c``) and ``devices/shub_ii/README.md`` in the chips
-  repository. The word written is 0, no length, busy or error, which is
-  *inferred*: the kernel waits for anything but its busy marker (every bit
-  except 21) with bit 16 clear, and the PROM wants not all ones and bit 16 clear.
+  repository (``7e7f3d68caf9``). The word written is 0, no length, busy or error, which is
+  *inferred* for what the chip stores: Linux waits for anything but its busy
+  marker (every bit except 21), then tests only bit 16 (*software expectation*, from that code), and
+  the PROM wants not all ones and bit 16 clear.
   A failed transfer reaches the kernel through the CRB interrupt, which then
   writes bit 16 itself; that is not modelled. Without the notify bit nothing is
   written. The zero fill
@@ -601,7 +611,7 @@ Ratings
   after it and spins forever without one. SGI's register list has nothing at
   that address, 8 bytes past ``SH_LB_FIRST_ERROR``, which has no alias, so the
   PROM probably picks it because nothing is there. The latched address and detail
-  words follow the header's fields (*established* for the layout, *inferred*
+  words follow the header's fields (*software expectation* for the layout, from the public header; *inferred*
   for the command code ``0xea``, which the PROM tests as a software
   expectation). The PROM then runs its error clear lists, whose writes land in
   stored cells. The error summary and first-error registers are not set
@@ -611,9 +621,11 @@ Ratings
   write-one-to-clear (*inferred*).
 - The second ``SH_PIO_WRITE_STATUS_0_ALIAS`` / ``SH_PIO_WRITE_STATUS_1_ALIAS`` instance, ``rtc_ctl`` bits other than
   the period field, and the meaning of bits in ``cpu_bits`` are *inferred*.
-- The tick period formula is *software expectation* (the PROM and its runtime
-  compute it) and the 50 ns rate it gives is *inferred*: no document says the
-  chip counts at that rate.
+- The tick period formula, 10 ns times bits 13:4 plus one of the control word,
+  is a *software expectation* from the PROM code (the code only computes the
+  number), and so is the PROM writing 4, which gives 50 ns (20 MHz, as a RHEL
+  5.11 boot prints). That the 10 ns unit is a 100 MHz source is *inferred*
+  (chips ``software/firmware/snprom/smp-and-timers.md``, ``7e7f3d68caf9``).
 - The 48 XN compare words in the table are stored words with reset 0
   (*inferred*: the SN2 2.4 header gives 64-bit masks and an initial value of
   0 for the words checked, and the page that lists them is reviewed). The
@@ -873,10 +885,15 @@ Ratings
   the scratch bits, so the model stores the whole word and applies no write
   mask. What clearing the
   enables does in hardware is *inferred*, since no source states it. The
-  quiesce store stays refused on purpose, because accepting it would hide the PAL
-  fault behind a silent spin. Only SAL_A's store of it is confirmed to be a
-  plain 64-bit store; the SAL_B park path hands it to a write helper that was
-  not read.
+  quiesce store is refused through the local window only, because accepting
+  it there would hide a PAL fault behind a silent spin (*software
+  expectation*: the two fatal tails store through the local window, and
+  ``0xffa9fc70`` through the global window or a vector; chips
+  ``devices/shub/prom-reset.md`` at ``b02871fb8314``). The window is the whole
+  discriminator in the model, an *approximation*: a die or claim store from
+  the local window of the same node would be refused too, and
+  ``SH_SCRATCH1`` bit 41 does not separate the cases (the same page), so the
+  model does not test it.
 - ``SH_JUNK_BUS_LED0`` reading 0 is an *approximation*: the PROM accepts any
   value and turns its low byte into a progress code.
 - ``SH_JUNK_BUS_TIME``, ``md_reg_0003_0400`` and ``md_reg_0005_0400`` accept
@@ -940,7 +957,7 @@ Ratings
   are ``0x1_5003_13f0`` and ``0x1_5003_13d0``, the slots a node writes in its
   peer or parent by vector request, ``0x1_5003_1570``, the slot its peer
   writes in it, and ``0x1_5003_1580``, the counter the PROM polls. The roles
-  are read from who writes and who polls; the observed fact is a vector write
+  are read from who writes and who polls; the fact seen in a model run is a vector write
   of 1 then 0. ``13f0`` and ``1570`` are a *software expectation* (the stock
   PROM's tree barrier writes them into the peer in a two-module ring boot
   trace); ``13d0`` is *inferred* (the SHub reset notes,
@@ -961,7 +978,7 @@ Ratings
   17-line stderr tail of boot 1. Five earlier boots on an older composition
   agreed; their consoles were not kept. This is evidence for that tip, not
   acceptance of the final stack. Node 1's console ends after local I/O
-  discovery because, in the SHub 1 PROM image (chips ``7107d637``,
+  discovery because, in the SHub 1 PROM image (chips ``676e4e3fa073``,
   ``software/firmware/snprom/smp-and-timers.md``) every processor but one
   boot processor machine-wide parks in a slave loop and only the partition
   master gets the EFI console, a *software expectation* for the code with
@@ -972,9 +989,10 @@ Ratings
   at 300 s with a non-fatal timeout
   (``software/firmware/snprom/numalink-neighbours.md``). These facts are
   from the SHub 1 image: how two SHub 2 nodes behave is *unknown*.
-- The CRB message control word at ``0x1_2000_0000``, which a local store of
-  the quiesce value turns into an exit, only stores the value there
-  (*approximation*: what a neighbour's quiesce does is *unknown*).
+- The CRB message control word at ``0x1_2000_0000``, which a local-window
+  store of the quiesce value turns into an exit, only stores the value from the
+  global window or a vector (*approximation*: what that value does to a node
+  or a neighbour is *unknown*).
 - Every 4096th read of ``SH_RTC`` logs (``-d unimp``) its value, the period
   field of ``SH_GC_SRC_CTRL`` and whether the last two reads of
   ``fw_word_1540`` both saw bit 6 set, the PROM's lock spin. It changes
@@ -1161,3 +1179,372 @@ behaviour is covered through the ``altix350`` machine by
 the global window following the NASID, the election and lock, the clock
 sequence the PROM issues, the PIO write-error latch, block transfers, PIC DMA
 and the refusals.
+
+.. _shub-open-rows:
+
+Open rows
+---------
+
+Each row is a statement this page rates *approximation* or *unknown*, with
+where its evidence stands: "cited" names a source (chips paths are from the
+root of the chips repository, at ``7e7f3d68caf9``), "reached" says a recorded boot
+takes the path, and a row with no source says what would settle it.
+Manufacturer-only fields no supported guest reads stay deferred until one
+does.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 12 60
+
+   * - Row
+     - Rating
+     - Disposition
+   * - Odd/even NASID pairing other than the expected one is refused and
+       logged
+     - *approximation*
+     - No source for silicon's response. Not shown to be reached by a
+       recorded boot. A guest or PROM that writes a mismatched pair
+       would settle it.
+   * - Hardware response to the PROM's scrub store to an unassigned NASID
+     - *unknown*
+     - The store is made only with a network port up; on a lone node the PROM
+       does not make it, and all 29 recorded single-module consoles
+       print "no NI ports are up" (chips
+       ``devices/shub/prom-reset.md``, section "The memory scrub
+       ``0xffae3160`` on a lone node"). Not shown to be reached by a
+       recorded boot. No source gives the hardware's response.
+   * - Accepting that scrub store
+     - *approximation*
+     - Same path as the row above, so not shown to be reached by a recorded
+       boot. The model accepts and drops the store; no source says
+       what silicon does with it.
+   * - NASID map (no routing tables, no coherence)
+     - *approximation*
+     - The model has no routing tables and no coherence, by design; the limit
+       is on the page. The two-module boots read remote registers
+       through the map.
+   * - Vector by pid ignores the pid's NASID bits
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - MMRBIST op 80 result registers read 0
+     - *approximation*
+     - Reached on every single-node boot: the PROM issues operation 80 16384
+       times and reads the result register ``0x1_0003_2800``,
+       discarding the field, so any value passes (chips
+       ``devices/shub/memory-init.md``, section "Operation 80").
+       Nothing tests the value. What the hardware returns is unknown.
+   * - Other bits of an empty llp port
+     - *unknown*
+     - Cited: chips ``devices/shub_ii/README.md`` (check B3 tests ILCSR bit
+       13 only, a software expectation; the other bits are not read). Reached:
+       the PROM reads it and skips I/O when bit 13 is clear.
+   * - Model returns other llp bits as stored
+     - *approximation*
+     - Cited: chips ``devices/shub_ii/README.md``, same check. The PROM reads
+       bit 13 only, so the other bits are the model's choice.
+   * - INT0/INT1 packet names no processor
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - Effect of the write of 0x88c to the PI-to-memory credit register
+     - *unknown*
+     - Cited: chips ``devices/shub_ii/README.md`` section D: the PROM writes
+       ``0x88c`` to ``SH_PI_MD2PI_REQUEST_VC_CONFIG`` when its
+       block-transfer credit step runs (the section is marked
+       conditional); ``0x88c`` is the 2.4 header's INIT value, and
+       that it matches the credit count the PROM waits for is
+       inferred. The effect of the write is unknown.
+   * - Effect of a PI CAM lookup
+     - *unknown*
+     - Cited: chips ``devices/shub/registers.md`` (``pi_cam_control`` is
+       write-only with no known reset; the three CAM read-data
+       registers are header-inferred, read by the PROM after the
+       control write). No source gives the lookup's effect.
+   * - Event bit 20 re-latch after alias clear while line high
+     - *approximation*
+     - Cited: Linux 2.6.x interrupt entry; chips
+       ``devices/shub/interrupts.md`` notes that no PROM code reads
+       bit 20. Every kernel that reaches login runs with the rule;
+       latch versus level is unknown.
+   * - Region id field width
+     - *approximation*
+     - Cited: Linux ``sn2_global_tlb_purge``, ``shub_mmr.h`` and chips
+       ``devices/shub/README.md`` (the purge register and its SHub 1
+       and SHub 2 differences). Not shown to be reached by a recorded
+       boot.
+   * - Effect of start bit 63 in purge words
+     - *unknown*
+     - Cited: chips ``devices/shub/README.md`` (SHub 1 purge takes the region
+       id and the address in the data). Not shown to be reached by a
+       recorded boot.
+   * - Cause of PIO DEADLOCK
+     - *unknown*
+     - The model never sets DEADLOCK. chips ``devices/shub/registers.md``
+       records ``pio_write_status`` bit ``write_deadlock`` by name and
+       offset only; no source gives the cause.
+   * - Timing of purge (queued until CPU runs work)
+     - *approximation*
+     - Cited as the purge rows above. Not shown to be reached by a recorded
+       boot.
+   * - How the two election registers relate in hardware
+     - *unknown*
+     - Reached by the PROM election. chips ``devices/shub/registers.md``
+       lists ``SH_SCRATCH1`` and ``fw_word_1540`` (zeroed by the
+       election) as the PROM uses them; nothing says how the two
+       relate in hardware.
+   * - First-writer latch lets one CPU win
+     - *approximation*
+     - Reached by the PROM election. No source for a hardware latch; the rule
+       is the model's.
+   * - Hardware behaviour for a part number outside the four known
+     - *unknown*
+     - Boots use ``0x4363``, the part number the model offers; the PROM names
+       three more, ``0x3017``, ``0x239`` and ``0x4422``, and any other
+       value ends in a call through a null table (chips
+       ``devices/shub/registers.md``, ``part_number``, a software expectation).
+       What silicon does with another value is unknown.
+   * - Block copy completes inside the control write
+     - *approximation*
+     - Cited: Linux ``bte_copy`` and chips ``devices/shub_ii/README.md``
+       (notify write, a software expectation). Not shown to be reached by a
+       recorded boot.
+   * - Second window form of block engines at 0x141_0000
+     - *unknown*
+     - Cited: Linux ``bte_copy`` and chips ``devices/shub_ii/README.md`` (big
+       and small windows). Not shown to be reached by a recorded boot.
+   * - Credit count 8 at 0x1_2006_0980 and effect of 0x88c write
+     - *approximation*
+     - Cited: chips ``devices/shub_ii/README.md`` section D (the PROM reads
+       ``SH_PI_PI2MD_REQUEST_VC_STATUS`` and takes bits 5:0; the match
+       with ``0x88c`` is inferred). The model returns 8; the effect of
+       the write is unknown.
+   * - Error summary and first-error not set by write to local block hole
+     - *unknown*
+     - Cited: chips ``devices/shub/registers.md`` (the local block hole: the
+       PROM stores 0 to an unmapped offset on purpose to force a PIO
+       write error, inferred; the error mechanism is not documented).
+       Reached by the PROM; the hardware's error state is unknown.
+   * - Directory vector and presence cells read back what was written
+     - *approximation*
+     - Cited: chips ``devices/shub/registers.md`` (the PROM writes the bit
+       mask of present nodes into the directory presence vector
+       words). No source for the cells' read behaviour.
+   * - Link-buffer credit counts reset 0x1f, others 0
+     - *approximation*
+     - Cited: chips ``devices/shub/registers.md`` (``lb_max_rep_credit_cnt``
+       and ``lb_max_req_credit_cnt`` INIT ``0x1f`` from the 2.4
+       header, inferred; ``lb_liq_ctl`` written by the PROM).
+   * - Mask rule and fields of CPU/I/O permission words
+     - *unknown*
+     - Cited: chips ``devices/shub/registers.md`` (``cpu_perm``,
+       ``ext_io_perm`` and ``ext_ioi_access``: the PROM writes them,
+       and what a cleared bit blocks is in no source read). Reached by
+       the PROM's node set-up.
+   * - 100 error, mask and alias words read back what was written
+     - *approximation*
+     - Cited: chips ``devices/shub/registers.md`` (``pi_error_mask`` and
+       ``pi_crbp_error_mask`` as the PROM writes them through its list
+       writer). Reached by the PROM's node set-up.
+   * - Initial values of the other masks
+     - *unknown*
+     - Cited: chips ``devices/shub/registers.md`` (resets are the 2.4
+       header's INIT values, inferred; no source states a power-on
+       default). The PROM only writes these masks.
+   * - Write-one-to-clear and mask effects
+     - *unknown*
+     - Cited: chips ``devices/shub/registers.md`` and chips
+       ``devices/shub/prom-reset.md`` (offsets the PROM writes). The
+       write-one-to-clear and mask effects have no source.
+   * - Empty network port reads 0 (other bits)
+     - *approximation*
+     - Cited: chips ``devices/shub/prom-reset.md`` (section "The NI port
+       set-up before memory discovery": the probe reads
+       ``SH_NI0_LLP_STAT`` and a low nibble other than 9 means the
+       link is not up). Reached on a lone node. What other bits read
+       is unknown.
+   * - Linked network port reads exactly 9
+     - *approximation*
+     - Cited: chips ``devices/shub/prom-reset.md`` (the probe's low nibble 9
+       test, a software expectation). Reached only with a cable; the
+       two-module boots read it.
+   * - Error word accepts a write of 0 (write effect)
+     - *approximation*
+     - Cited: chips ``software/firmware/snprom/numalink-neighbours.md`` (node
+       set-up writes 0 to ``LLP_ERR`` on both ports). The write effect
+       has no source.
+   * - Flow word 0x1_0000 on a linked port
+     - *approximation*
+     - The value ``0x10000`` is the model's stand-in choice (chips
+       ``software/firmware/snprom/numalink-neighbours.md``, table of
+       the PROM's per-port checks), not a hardware fact. Linked ports
+       only.
+   * - Link training and flow-control fields
+     - *unknown*
+     - Cited: chips ``devices/shub/prom-reset.md`` and the 2.4 header. The
+       PROM sets up each port link before the memory test; no source
+       gives the field effect.
+   * - Values the PROM writes for a lone node are not checked
+     - *approximation*
+     - Cited: chips ``devices/shub/prom-reset.md`` (what the PROM writes for
+       a lone node with both ports down; the walk reads back only the
+       vector registers). Reached on every boot.
+   * - Layouts, write behaviour, reset of misc registers
+     - *unknown*
+     - Cited: chips ``devices/shub/registers.md`` (each register graded;
+       resets are the 2.4 header's INIT, inferred, with no power-on
+       source). Reached: the PROM writes and reads them.
+   * - Reset 0 for registers PROM reads before writing
+     - *approximation*
+     - Cited: chips ``devices/shub/registers.md`` (resets inferred from the
+       header; no source states a power-on default). Reached.
+   * - shub_id reset NASID 0, revision 3
+     - *approximation*
+     - Cited: chips ``devices/shub/registers.md`` (``shub_id`` reset
+       ``0x10300000000000``, inferred) and chips
+       ``devices/shub/README.md`` (SAL 5.04 names revision 3 "SHub
+       1.2"). The 3 is evidenced for the 330 (inferred, see that
+       page); no source gives the revision of a 350's chip, so it
+       stays an approximation here.
+   * - Lock status read: bits above bit 0
+     - *unknown*
+     - Cited: chips ``devices/shub/registers.md`` (``lb_lock_status``, reset
+       unknown, graded inferred). Reached: the PROM polls the lock;
+       only bit 0 is used.
+   * - I/O interface cells: reset values and side effects
+     - *approximation*
+     - Cited: chips ``devices/shub_ii/registers.md`` (the register table).
+       Reached: the PROM sets up the I/O interface. Resets are
+       header-inferred.
+   * - Flash decode of bits 35:32; effect of alias write
+     - *unknown*
+     - Cited: the 2.6.5 kernel ``lookup_fit`` in ``prominfo_proc.c``. Reached
+       only by 2.6.5-era kernels, not by the RHEL 5.11 guest.
+   * - Byte-stream case under PIC memory swap bit
+     - *unknown*
+     - Cited: chips ``devices/shub_ii/README.md`` (other points). Not shown
+       to be reached by a recorded boot.
+   * - What a requester sees from a refused request
+     - *unknown*
+     - No source. Not shown to be reached by a recorded boot.
+   * - Route a remote interrupt packet takes
+     - *approximation*
+     - Cited: Linux address build. Not shown to be reached by a recorded
+       boot. Single-module boots send no remote packets.
+   * - Layout of clear packet (bit 8 clear)
+     - *unknown*
+     - Cited: Linux address build. Not shown to be reached by a recorded
+       boot.
+   * - PIC head registers outside the model
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - PIC interrupt reaches CPU named by ii_int_config pid
+     - *approximation*
+     - No source beyond the kernel's use. Not shown to be reached by a
+       recorded boot. Every kernel that reaches login takes PIC
+       interrupts this way.
+   * - SH_JUNK_BUS_LED0 reads 0
+     - *approximation*
+     - Cited: chips ``devices/shub/registers.md`` (``junk_bus_led`` is
+       write-only, reset unknown). The PROM writes it as a progress
+       code, so a read is not reached.
+   * - TIME and md_reg_0003/0005_0400 writes ignored
+     - *approximation*
+     - Cited: chips ``devices/shub/registers.md`` (``md_reg_0003_0000``,
+       ``md_reg_0003_0200`` and ``md_reg_0005_0400`` are written by
+       the PROM, a software expectation at its sites). The ignored writes are the
+       model's rule.
+   * - Slave counter follows master count
+     - *approximation*
+     - No source. Multi-node only; the two-module boots run it.
+   * - Slave with no reachable master
+     - *unknown*
+     - No source. Multi-node only. Not shown to be reached by a recorded
+       boot.
+   * - Slave hardware clock equals master's
+     - *unknown*
+     - No source. Multi-node only.
+   * - Slave real rate and source select
+     - *unknown*
+     - No source. Multi-node only.
+   * - Vector request finishes inside the start write
+     - *approximation*
+     - Cited: chips ``devices/router_nl4/node-access.md``. Not shown to be
+       reached by a recorded boot.
+   * - What hardware returns for a refused register
+     - *unknown*
+     - Cited: chips ``devices/router_nl4/node-access.md``. Not shown to be
+       reached by a recorded boot.
+   * - What a non-master node prints
+     - *unknown*
+     - Cited: chips ``software/firmware/snprom/smp-and-timers.md``. In a model
+       run of the two-module boot, node 1 prints it.
+   * - How two SHub 2 nodes behave
+     - *unknown*
+     - No machine here boots SHub 2 from this page. The Altix 4700 boot would
+       settle it.
+   * - Neighbour's quiesce effect
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - Identification word revision taken from shub_id
+     - *approximation*
+     - Follows the ``shub_id`` row; see chips ``devices/shub/README.md``. Not
+       shown to be reached by a recorded boot.
+   * - Bit-35-clear access to a SHub's NASID
+     - *unknown*
+     - Cited: chips ``devices/tio/prom-access-shub1.md``. Not shown to be
+       reached by a recorded boot. No TIO device exists.
+   * - Mismatched NASID pairing refused (even held by non-SHub, odd by SHub)
+     - *approximation*
+     - Cited: chips ``devices/tio/prom-access-shub1.md``. No TIO device
+       exists yet.
+   * - Vector by pid picks processor as IPI does
+     - *approximation*
+     - Cited: chips ``devices/tio/prom-access-shub1.md``. Not shown to be
+       reached by a recorded boot.
+   * - IPI message goes to processor whose id equals pid
+     - *approximation*
+     - Cited: chips ``devices/shub/interrupts.md`` (section "Processor id and
+       message layout the PROM uses", a software expectation from the PROM's
+       sites: the ``pid`` field is bits 31:16 of the target's
+       ``cr.lid``). Linux sends IPIs on SN2 and the two-CPU boots
+       reach login with it.
+   * - Slice route for vector or interrupt (NASID bits compared?)
+     - *approximation*
+     - No source. Not shown to be reached by a recorded boot.
+   * - How an enable bit maps to an event bit
+     - *unknown*
+     - No source. Not shown to be reached by a recorded boot.
+   * - IPI to another node delivered by target SHub
+     - *approximation*
+     - No source. Multi-node only.
+   * - Comparator fires on a passed compare
+     - *unknown*
+     - Cited: chips ``devices/shub/interrupts.md`` (section on the RTC
+       comparators the PROM programs; the PROM only reads RTC1 to
+       RTC3). The passed-compare case is not shown to be reached.
+   * - IPI gated by IPI enable register
+     - *unknown*
+     - No source. Not shown to be reached by a recorded boot.
+   * - Chip effect of an INIT beyond parking
+     - *unknown*
+     - The PROM sends INIT (type 5) to the other processors before its
+       system-reset and power-down calls (chips
+       ``devices/shub/interrupts.md``, table of interrupt uses). No
+       source gives a chip effect beyond the processor's.
+   * - Park of the target processor
+     - *approximation*
+     - Same INIT path as the row above. The model parks the target; no source
+       describes the hardware park.
+   * - Deadlock on purge (none modelled)
+     - *approximation*
+     - The model never sets DEADLOCK; see the PIO deadlock row.
+   * - PIO pending count always idle
+     - *approximation*
+     - Cited: chips ``devices/shub/registers.md`` (``pio_write_status``: the
+       kernel spins until the pending count shows idle, and treats all
+       ones as idle). Whether a real count is ever non-idle has no
+       source.
+   * - Real-time clock value at reset
+     - *unknown*
+     - Cited: chips ``devices/shub/prom-reset.md`` (access A23: the PROM
+       writes 0 to the real-time clock before reading, so the clock
+       restarts from zero, inferred). The value at reset is unknown.

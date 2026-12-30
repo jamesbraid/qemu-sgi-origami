@@ -5,8 +5,10 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-migrate.h"
 #include "sgi-shub-test-util.h"
 #include "qemu/bswap.h"
+#include "qemu/units.h"
 #include "qobject/qdict.h"
 
 #define LOCAL 0x200000000ULL
@@ -21,6 +23,7 @@
 #define NASID(n) ((uint64_t)(n) << 32)
 #define GLOBAL_OF(nasid, shift) (GLOBAL | (uint64_t)(nasid) << (shift))
 
+#define HARD_RESET 0x10060780ULL
 #define RTC_CTL 0x10060700ULL
 #define RTC 0x101c0000ULL
 #define ELECT 0x101d0080ULL
@@ -927,6 +930,38 @@ static void test_mmrbist(void)
     qtest_quit(qts);
 }
 
+/* A store of 1 to the hard reset register resets the machine, flash kept. */
+static void test_hard_reset(void)
+{
+    const uint64_t word = LOCAL + 0xff000000ULL + 0x20;
+    QTestState *qts = start("");
+
+    qtest_writeq(qts, LOCAL + 0x101d0100, 0xabcd);
+    qtest_writeb(qts, LOCAL + 0xf0040000, 1);
+    qtest_writew(qts, word, 0x5a5a);
+    g_assert_cmpuint(probe(qts, false, LOCAL + HARD_RESET, 8, 0), ==,
+                     TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, LOCAL + HARD_RESET, 4, 1), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, LOCAL + HARD_RESET, 8, 3), ==, TX_ERROR);
+    g_assert_cmpuint(probe(qts, true, GLOBAL + HARD_RESET, 8, 1ULL << 63), ==,
+                     TX_ERROR);
+    g_assert_cmpuint(log_count("bits 63:1 are reserved"), ==, 2);
+    /* Bit 0 clear is no reset. */
+    g_assert_cmpuint(probe(qts, true, LOCAL + HARD_RESET, 8, 0), ==, TX_OK);
+    qtest_qmp_assert_success(qts, "{'execute': 'query-status'}");
+    qtest_qmp_assert_success(qts, "{'execute': 'query-status'}");
+    assert_reads(qts, 0x101d0100, 0xabcd);
+
+    /* The global window reaches the same register. */
+    g_assert_cmpuint(probe(qts, true, GLOBAL + HARD_RESET, 8, 1), ==, TX_OK);
+    qtest_qmp_eventwait(qts, "RESET");
+    assert_reads(qts, 0x101d0100, 0);
+    g_assert_cmphex(qtest_readw(qts, word), ==, 0x5a5a);
+    qtest_writeq(qts, LOCAL + HARD_RESET, 1);
+    qtest_qmp_eventwait(qts, "RESET");
+    qtest_quit(qts);
+}
+
 /* 16 MiB in both windows, erased, written only while the FPGA allows it. */
 static void test_flash(void)
 {
@@ -948,6 +983,83 @@ static void test_flash(void)
     g_assert_cmpuint(probe(qts, true, LOCAL + word, 2, 0), ==, TX_ERROR);
     g_assert_cmphex(qtest_readw(qts, LOCAL + word), ==, 0x1234);
     qtest_quit(qts);
+}
+
+/* The PROM's variables are the first 4 MiB of the flash, held in a file. */
+#define FLASH_FILE_SIZE (4 * MiB)
+#define FLASH_FILE_WORD 0x1000
+
+static char *flash_file(const char *name, uint8_t fill)
+{
+    g_autofree uint8_t *data = g_malloc(FLASH_FILE_SIZE);
+    char *path = g_build_filename(tmp_dir, name, NULL);
+
+    memset(data, fill, FLASH_FILE_SIZE);
+    g_assert_true(g_file_set_contents(path, (char *)data, FLASH_FILE_SIZE,
+                                      NULL));
+    return path;
+}
+
+static QTestState *flash_start(const char *path, bool incoming)
+{
+    g_autofree char *extra = g_strdup_printf(
+        "-S %s -drive if=pflash,format=raw,file=%s",
+        incoming ? "-incoming defer" : "", path);
+
+    return start_full("migratable=on", 1, extra);
+}
+
+static void flash_program(QTestState *qts)
+{
+    qtest_writeb(qts, LOCAL + 0xf0040000, 1);
+    qtest_writew(qts, LOCAL + 0xff000000ULL + FLASH_FILE_WORD, 0x1234);
+}
+
+/* -drive if=pflash fills the flash's first 4 MiB, and a program is kept. */
+static void test_flash_drive(void)
+{
+    g_autofree char *path = flash_file("flash-drive.raw", 0x5a);
+    g_autofree char *after = NULL;
+    QTestState *qts = flash_start(path, false);
+
+    g_assert_cmphex(qtest_readq(qts, LOCAL + 0xff000000ULL), ==,
+                    0x5a5a5a5a5a5a5a5aULL);
+    g_assert_cmphex(qtest_readq(qts, LOCAL + 0xff000000ULL + FLASH_FILE_SIZE),
+                    ==, ~0ULL);
+    flash_program(qts);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &after, NULL, NULL));
+    g_assert_cmphex(lduw_le_p(after + FLASH_FILE_WORD), ==, 0x1234);
+    g_assert_cmphex(after[0], ==, 0x5a);
+    g_unlink(path);
+}
+
+/* The flash array migrates; the destination's inactive file is not written. */
+static void test_flash_drive_migration(void)
+{
+    g_autofree char *from_path = flash_file("flash-from.raw", 0x11);
+    g_autofree char *to_path = flash_file("flash-to.raw", 0x22);
+    g_autofree char *uri = g_strdup_printf("unix:%s/flash-migration.sock",
+                                           tmp_dir);
+    g_autofree char *after = NULL;
+    QTestState *from = flash_start(from_path, false);
+    QTestState *to = flash_start(to_path, true);
+
+    flash_program(from);
+    qtest_qmp_assert_success(to,
+        "{'execute': 'migrate-incoming', 'arguments': {'uri': %s}}", uri);
+    qtest_qmp_assert_success(from,
+        "{'execute': 'migrate', 'arguments': {'uri': %s}}", uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmphex(qtest_readw(to, LOCAL + 0xff000000ULL + FLASH_FILE_WORD),
+                    ==, 0x1234);
+    g_assert_cmphex(qtest_readb(to, LOCAL + 0xff000000ULL), ==, 0x11);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_assert_true(g_file_get_contents(to_path, &after, NULL, NULL));
+    g_assert_cmphex(after[FLASH_FILE_WORD], ==, 0x22);
+    g_unlink(from_path);
+    g_unlink(to_path);
 }
 
 /* An event alias reads its event word; what clears it is traced. */
@@ -1122,6 +1234,7 @@ static void test_l1_receive_words(void)
 }
 
 #define EVENT_L1_TO_ASIC (1ULL << 32)
+#define EVENT_ASIC_TO_L1 (1ULL << 31)
 #define LOCAL_INT_CONFIG(n) (LOCAL + 0x10000480ULL + 0x100 * (n))
 #define LOCAL_INT_ENABLE(n) (LOCAL + 0x10000500ULL + 0x100 * (n))
 
@@ -1165,6 +1278,37 @@ static void test_l1_receive_interrupt(void)
     l1_take(l1.qts);
     wait_vector(l1.qts, 0, 0x49);
     g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 1ULL << 4 | 1ULL << 9);
+    l1_stop(&l1);
+}
+
+/*
+ * A word sent latches event bit 31 and interrupts through each local
+ * interrupt whose enable has bit 16, once per clear-to-set change.
+ */
+static void test_l1_transmit_interrupt(void)
+{
+    uint8_t got[8];
+    L1 l1;
+
+    l1_start(&l1);
+    qtest_writeq(l1.qts, LOCAL_INT_CONFIG(5), 0x45ULL << 52);
+    /* The enable is clear: the event sets and nothing is sent. */
+    qtest_writeq(l1.qts, LOCAL + L1_TX_DATA, 1);
+    g_assert_cmpuint(l1_read(&l1, got, 8, 5000), ==, 8);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + 0x10010000), ==,
+                    EVENT_ASIC_TO_L1);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 0);
+    /* The event is still set, so the next word sends nothing either. */
+    qtest_writeq(l1.qts, LOCAL_INT_ENABLE(5), 1 << 16);
+    qtest_writeq(l1.qts, LOCAL + L1_TX_DATA, 2);
+    g_assert_cmpuint(l1_read(&l1, got, 8, 5000), ==, 8);
+    g_assert_cmphex(irr_of(l1.qts, 0, 1), ==, 0);
+    /* A 1 written to the alias clears the event; the next word is a change. */
+    qtest_writeq(l1.qts, LOCAL + 0x10010008, EVENT_ASIC_TO_L1);
+    g_assert_cmphex(qtest_readq(l1.qts, LOCAL + 0x10010000), ==, 0);
+    qtest_writeq(l1.qts, LOCAL + L1_TX_DATA, 3);
+    g_assert_cmpuint(l1_read(&l1, got, 8, 5000), ==, 8);
+    wait_vector(l1.qts, 0, 0x45);
     l1_stop(&l1);
 }
 
@@ -1429,7 +1573,11 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub2/local/named-words", test_named_words);
     qtest_add_func("/sgi-shub2/local/error-aliases", test_error_aliases);
     qtest_add_func("/sgi-shub2/local/mmrbist", test_mmrbist);
+    qtest_add_func("/sgi-shub2/local/hard-reset", test_hard_reset);
     qtest_add_func("/sgi-shub2/local/flash", test_flash);
+    qtest_add_func("/sgi-shub2/local/flash-drive", test_flash_drive);
+    qtest_add_func("/sgi-shub2/local/flash-drive-migration",
+                   test_flash_drive_migration);
     qtest_add_func("/sgi-shub2/local/routing-tables", test_routing_tables);
     qtest_add_func("/sgi-shub2/local/fsb-power-on-config",
                    test_fsb_power_on_config);
@@ -1449,6 +1597,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub2/local/purge-store", test_purge_store);
     qtest_add_func("/sgi-shub2/l1/transmit-word", test_l1_transmit_word);
     qtest_add_func("/sgi-shub2/l1/receive-words", test_l1_receive_words);
+    qtest_add_func("/sgi-shub2/l1/transmit-interrupt",
+                   test_l1_transmit_interrupt);
     qtest_add_func("/sgi-shub2/l1/receive-interrupt",
                    test_l1_receive_interrupt);
     qtest_add_func("/sgi-shub2/l1/partial-word", test_l1_partial_word);

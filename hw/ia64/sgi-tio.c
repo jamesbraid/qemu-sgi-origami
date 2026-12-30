@@ -60,7 +60,9 @@
 #define TIO_TARGET_NASID_SHIFT  50
 #define TIO_TARGET_PID_SHIFT    4
 #define TIO_TARGET_PID_BITS     16
+#define TIO_TARGET_TYPE_BITS    3
 #define TIO_VECTOR_SHIFT        56
+#define TIO_SHUB2_VECTOR_MASK   0xff
 #define TIO_GC_SOURCE_SHIFT     32
 #define TIO_GC_SOURCE_INTERNAL  1
 #define TIO_GC_MAX_COUNT_MASK   0x3ff0ULL
@@ -670,6 +672,7 @@ static MemTxResult tio_trigger(SGITIOState *s, hwaddr addr, uint64_t *value,
     unsigned chiplet = extract64(addr, TIO_CHIPLET_SHIFT, 2), slot;
     uint64_t target, in = *value;
     Object *shub;
+    unsigned pid;
 
     if (chiplet != TIO_CHIPLET_LOCAL ||
         tio_decode(addr & (BIT_ULL(TIO_CHIPLET_SHIFT) - 1), &slot) !=
@@ -688,9 +691,22 @@ static MemTxResult tio_trigger(SGITIOState *s, hwaddr addr, uint64_t *value,
                           "no single SHub holds the slot's target NASID",
                           MEMTX_ERROR);
     }
-    return tio_deliver(shub, extract64(target, TIO_TARGET_PID_SHIFT,
-                                       TIO_TARGET_PID_BITS),
-                       in >> TIO_VECTOR_SHIFT) ? MEMTX_OK : MEMTX_ERROR;
+    pid = extract64(target, TIO_TARGET_PID_SHIFT, TIO_TARGET_PID_BITS);
+    if (!object_dynamic_cast(shub, TYPE_SGI_SHUB2)) {
+        return tio_deliver(shub, pid, in >> TIO_VECTOR_SHIFT) ? MEMTX_OK :
+                                                                MEMTX_ERROR;
+    }
+    if (!(s->slot_in_use[slot] & 1)) {
+        return tio_refuse(addr, size, write, in, "the slot is not enabled",
+                          MEMTX_ERROR);
+    }
+    if (extract64(target, 0, TIO_TARGET_TYPE_BITS)) {
+        return tio_refuse(addr, size, write, in, "only type 0, an external "
+                          "interrupt, is modelled", MEMTX_ERROR);
+    }
+    /* A SHub 2 takes the vector in data bits 7:0, a SHub 1 in 63:56. */
+    return tio_deliver(shub, pid, in & TIO_SHUB2_VECTOR_MASK) ? MEMTX_OK :
+                                                                MEMTX_ERROR;
 }
 
 /*

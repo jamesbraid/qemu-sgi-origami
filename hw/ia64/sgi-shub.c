@@ -1377,6 +1377,17 @@ static void shub_vec_start(SGIShubState *s)
     }
 }
 
+/* Logs the per-slice progress words the die routine wrote before parking. */
+static void shub_log_die_history(SGIShubState *s)
+{
+    for (int i = 0; i < SHUB_CPU_HIST_COUNT; i++) {
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-shub: nasid %u quiesce store: history[%d]=0x%016"
+                      PRIx64 "\n", sgi_shub_nasid(s), i,
+                      s->slot[SHUB_SLOT_HIST + i].value);
+    }
+}
+
 static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
                               unsigned size, MemTxAttrs attrs)
 {
@@ -1427,10 +1438,17 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
          */
         return MEMTX_OK;
     case K_CRB_MSG:
-        /* The quiesce store means PAL reported a fault: report it. */
+        /*
+         * Only the local-window store is the PAL fault exit (approximation:
+         * the global-window store, from the die routine, is merely kept).
+         */
         if (value == SHUB_CRB_QUIESCE) {
-            return shub_unmodelled(offset, size, true, value,
-                                   "firmware fatal-error exit: PAL reported a fault");
+            if (s->local_window_store) {
+                shub_log_die_history(s);
+                return shub_unmodelled(offset, size, true, value,
+                                       "firmware fatal-error exit: PAL reported a fault");
+            }
+            shub_log_die_history(s);
         }
         s->slot[SHUB_SLOT_CRB_MSG].value = value;
         return MEMTX_OK;
@@ -1649,6 +1667,28 @@ static MemTxResult shub_write(void *opaque, hwaddr offset, uint64_t value,
     }
 }
 
+/* A store through the local window is the one that takes the fatal exit. */
+static MemTxResult shub_local_write(void *opaque, hwaddr offset,
+                                    uint64_t value, unsigned size,
+                                    MemTxAttrs attrs)
+{
+    SGIShubState *s = opaque;
+    MemTxResult r;
+
+    s->local_window_store = true;
+    r = shub_write(opaque, offset, value, size, attrs);
+    s->local_window_store = false;
+    return r;
+}
+
+static const MemoryRegionOps shub_local_ops = {
+    .read_with_attrs = shub_read,
+    .write_with_attrs = shub_local_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 static const MemoryRegionOps shub_ops = {
     .read_with_attrs = shub_read,
     .write_with_attrs = shub_write,
@@ -1771,7 +1811,7 @@ static void shub_init(Object *obj)
     SGIShubState *s = SGI_SHUB(obj);
 
     notifier_list_init(&s->nasid_notifiers);
-    memory_region_init_io(&s->local_mmr, obj, &shub_ops, s,
+    memory_region_init_io(&s->local_mmr, obj, &shub_local_ops, s,
                           "sgi-shub.local-mmr", SGI_SHUB_MMR_SIZE);
     memory_region_init_io(&s->global_mmr, obj, &shub_ops, s,
                           "sgi-shub.global-mmr", SGI_SHUB_MMR_SIZE);

@@ -29,7 +29,7 @@ set the bridges up, so it shows a warm restart and not a reset.
 
 Register names are the members of Linux's ``struct tioca`` and its ``CA_``
 masks; field names in capitals are SGI's. Every register the model keeps has a Linux name. Where the page says
-the PROM, it means SAL 5.04 in ``shub1snprom.bin`` from snprom 10.54-70399, as
+the PROM, it means SAL 5.04 in the SHub 1 image of snprom 10.54-70399, as
 read in the chips repository.
 
 Sources
@@ -53,7 +53,7 @@ Sources
 - chips ``devices/tioca/README.md`` and its register list at ``0f8e025``: the 35
   registers and their fields. Reviewed for names, offsets and fields; not for
   access directions or reset values.
-- chips ``devices/tioca/pio-windows.md`` at ``8d041838``: the path of a
+- chips ``devices/tioca/pio-windows.md`` at ``da1539eab5c0``: the path of a
   processor load through a TIO big window to PCI space, and how the PROM sets
   the windows of the Prism's TIOCA. The byte-lane, size and split rules of a
   PIO cycle, the data a read returns after a master abort and whether the
@@ -66,7 +66,7 @@ Sources
 - Linux ``linux-sn2`` commit ``eb5ca12536d3``, the kernel of the T2 Linux
   live image for the Prism (its ``sgi-agp.c``, ``tioca_provider.c`` and
   ``tioca_provider.h``), and chips ``devices/tioca/gart-and-agp.md`` at
-  ``bef01319`` and
+  ``67f4f3837058`` (sections 2 and 2b) and
   :src:`voyager b4f5b41 software/linux-sn2/radeon-r350-probe-and-modeset.md`:
   which registers the provider and the AGP backend read, write and never touch,
   with the values they store. Nothing from the image was run.

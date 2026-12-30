@@ -268,12 +268,13 @@ and ``itte`` are those of the chips README.
    * - ``0x9000_1080`` + ``0x100`` i, i < 8
      - interrupt slot target
      - storage; a trigger store reads the target NASID from bits 63:50 and the
-       processor id from 19:4
+       processor id from 19:4, and, for a SHub 2, the type from 2:0
      - *software expectation* for the storage, *inferred* for the fields
    * - ``0x9000_1800`` + ``0x80`` i, i < 8
-     - interrupt slot in use
-     - storage; the model does not act on it
-     - *software expectation*
+     - interrupt slot in use (``TIO_INTn_ENABLE``, bit 0)
+     - storage; for a SHub 2 a trigger store needs bit 0 set
+     - *software expectation* for the storage; that a disabled slot sends
+       nothing is *inferred*
    * - ``0x9000_1000`` + ``0x100`` i, i < 8
      - interrupt slot trigger
      - refused with a bus error: the PROM hands the address to a bridge, so it
@@ -436,20 +437,45 @@ Any other address fails with a decode error and the refusal line.
 
 An address with the TIO's own NASID is an interrupt trigger. A store of 8
 bytes with chiplet 1 and node offset ``0x9000_1000`` + ``0x100`` i, i < 8,
-takes the vector from bits 63:56 of the data and the NASID and processor id
-from slot i's target word. The TIO finds the one SHub over its up cables that
-holds that NASID and raises the vector on the processor with that id, as an
-interrupt message to that SHub does. That a trigger store raises the interrupt
-is *inferred*, since what a TIOCA stores there when its pin rises is itself
-*unknown* (see ``tioca.rst``). Chiplet 1 is *inferred* from the PROM's marker
-bit on local registers, and the chiplet the PROM's own bridge address carries
-is open. Another chiplet or offset fails with a decode error. A read or a
-width other than 8 fails with a bus error. A target NASID that no SHub, or
-several, hold fails with a bus error and a refusal line; a processor id no
-processor has, or a reserved vector, fails with a bus error and the SHub's
-own line. All of these are *approximation*. A TIO has no memory, so a
-memory-looking offset with its own NASID is a trigger miss, not memory. Until
-the PROM numbers the TIO it holds NASID 1, so coretalk NASID 1 is its own.
+takes the NASID and processor id from slot i's target word and the vector from
+the data. For a SHub 2 the vector is bits 7:0 of the data: SGI's register
+table puts it in the trigger's ``idx`` field, bits 7:0, beside a ``send`` bit
+8 (:re:`chips devices/tio/bridge-interrupts-prom.md#the-address-one-slot-of-the-tios-own-interrupt-block-established
+@2f9dc46508b2; software expectation; software`, which rates it *established*),
+and the bridge driving the vector there is *inferred* on the same page. Whether
+a store with bit 8 clear raises the interrupt is *unknown*, so the model does
+not look at bit 8. For a SHub 1 the model still reads bits 63:56, the form the
+TIOCA stores (*approximation*: the register field is the same whatever the
+SHub, so the two probably do not agree with the chip). The TIO finds the one
+SHub over its up cables that holds that NASID and raises the vector on the
+processor with that id, as an interrupt message to that SHub does. That a
+trigger store raises the interrupt is *inferred*, since what a TIOCA stores
+there when its pin rises is itself *unknown* (see ``tioca.rst``). Chiplet 1 is
+*inferred* from the PROM's marker bit on local registers, and the chiplet the
+PROM's own bridge address carries is open. Another chiplet or offset fails with
+a decode error. A read or a width other than 8 fails with a bus error. A
+target NASID that no SHub, or several, hold fails with a bus error and a
+refusal line; a processor id no processor has, or a reserved vector, fails with
+a bus error and the SHub's own line. These error answers are *approximation*.
+
+For a SHub 2 two more checks apply. The slot's enable word (``0x9000_1800`` +
+``0x80`` i) must have bit 0 set: SGI's register table describes it as the
+enable of that interrupt and the PROM sets it after it has written the slot's
+configuration (*established*), so that a disabled slot sends nothing is
+*inferred*. Whether a trigger to a disabled slot is dropped or held until the
+slot is enabled is *unknown*; the model drops it, failing with a bus error and
+a refusal line.
+The target's type bits 2:0 must be 0. They are read as the IA-64 delivery mode
+the SHub uses in the same position, 0 interrupt, 2 PMI, 4 NMI and 5 INIT
+(*inferred*), and the PROM writes only 0, so the model refuses any other type
+the same way (*approximation*: PMI, NMI and INIT are not delivered). Whether
+``SH2_IPI_INT``'s enable also gates the delivery is *unknown* and not modelled
+(chips ``devices/tio/bridge-interrupts-prom.md``, "The address" and "Delivery
+to a SHub 2 processor"). All of these checks are *approximation*.
+
+A TIO has no memory, so a memory-looking offset with its own NASID is a
+trigger miss, not memory. Until the PROM numbers the TIO it holds NASID 1, so
+coretalk NASID 1 is its own.
 
 The TIO's own error interrupt, vector ``0x36``, and the TIOCA's error
 interrupt are not raised.
