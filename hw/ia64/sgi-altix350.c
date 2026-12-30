@@ -199,6 +199,8 @@ static void altix350_add_io9_riser(Altix350State *s, SGISN2NodeState *node,
     isp = pci_new(PCI_DEVFN(3, 0), TYPE_QLOGIC_ISP12160);
     /* The EFI driver stores bit 3 and requires it to read back. */
     qdev_prop_set_bit(DEVICE(isp), "cfg1-sxp-select", true);
+    /* The EFI driver sets initiator ID 0, so no disk can take it. */
+    qdev_prop_set_int32(DEVICE(isp), "initiator-id", 0);
     pci_realize_and_unref(isp, sgi_pic_pci_bus(pic, 0), &error_fatal);
     /* Device 4 is the NIC of every riser when any -nic names a bcm570x. */
     if (s->nics) {
@@ -263,9 +265,13 @@ static unsigned altix350_router_bay(const SGIModelTopology *t,
     return m ? m->value->initial_module_number : ALTIX350_BAY;
 }
 
+/* Router brick letter: 'O' makes the PROM read the board info area first. */
+#define ALTIX350_ROUTER_BRICK_TYPE 'D'
+
 /* A module's L1; @chr is its console, NULL for a router's. */
 static DeviceState *altix350_add_l1(Altix350State *s, const char *name,
-                                    unsigned bay, unsigned cpus, Chardev *chr)
+                                    unsigned bay, unsigned cpus, Chardev *chr,
+                                    uint32_t brick_type)
 {
     DeviceState *l1 = qdev_new(TYPE_SGI_L1_SN2);
 
@@ -274,6 +280,7 @@ static DeviceState *altix350_add_l1(Altix350State *s, const char *name,
         qdev_prop_set_chr(l1, "chardev", chr);
     }
     qdev_prop_set_uint32(l1, "cpus", cpus);
+    qdev_prop_set_uint32(l1, "brick-type", brick_type);
     qdev_prop_set_uint32(l1, "rack", ALTIX350_RACK);
     qdev_prop_set_uint32(l1, "bay", bay);
     qdev_prop_set_uint32(l1, "partition", ALTIX350_PARTITION);
@@ -431,7 +438,7 @@ static void altix350_init(MachineState *machine)
 
         s->module[i].l1 = altix350_add_l1(s, l1_name,
                                           altix350_module_number(t, i),
-                                          per_node->value, serial_hd(i));
+                                          per_node->value, serial_hd(i), 'O');
         node[i] = qdev_new(TYPE_SGI_SN2_NODE);
         object_property_add_child(OBJECT(machine), node_name, OBJECT(node[i]));
     }
@@ -440,7 +447,8 @@ static void altix350_init(MachineState *machine)
     for (const SGIModelRouterList *e = t->routers; e; e = e->next, r++) {
         g_autofree char *l1_name = g_strdup_printf("%s-l1", e->value->id);
         DeviceState *l1 = altix350_add_l1(
-            s, l1_name, altix350_router_bay(t, e->value), 0, NULL);
+            s, l1_name, altix350_router_bay(t, e->value), 0, NULL,
+            ALTIX350_ROUTER_BRICK_TYPE);
 
         router[r] = qdev_new(TYPE_SGI_NL4_ROUTER);
         object_property_add_child(OBJECT(machine), e->value->id,

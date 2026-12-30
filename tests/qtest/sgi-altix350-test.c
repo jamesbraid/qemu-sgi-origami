@@ -134,6 +134,22 @@ static void test_early_ram(void)
     qtest_quit(qts);
 }
 
+/* A reset zeroes node RAM, as the SHub PROM's memory init does. */
+static void test_reset_clears_memory(void)
+{
+    QTestState *qts = altix350_start();
+    const uint8_t data[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    uint8_t result[sizeof(data)], zero[sizeof(data)] = { 0 };
+
+    qtest_memwrite(qts, 0x2000, data, sizeof(data));
+    qtest_memread(qts, 0x2000, result, sizeof(result));
+    g_assert_cmpmem(result, sizeof(result), data, sizeof(data));
+    qtest_system_reset(qts);
+    qtest_memread(qts, 0x2000, result, sizeof(result));
+    g_assert_cmpmem(result, sizeof(result), zero, sizeof(zero));
+    qtest_quit(qts);
+}
+
 static void test_cacheable_alias(void)
 {
     QTestState *qts = altix350_start();
@@ -1371,6 +1387,58 @@ static void test_isp12160_interrupt_reaches_pic(void)
     qtest_quit(qts);
 }
 
+/* The EFI driver sets initiator ID 0 on both channels: mailbox 1 is 0, 0x80. */
+static void test_isp12160_set_initiator_id_zero(void)
+{
+    QTestState *qts = altix350_start();
+    const uint64_t w15 = 0x800000000ULL + (15ULL << 24);
+    const uint64_t big = 0x800000000ULL + (6ULL << 29);
+    const uint16_t mbox1[] = { 0x0000, 0x0080 };
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    shub_wr(qts, 0x1c00188ULL, 0xf02);
+    qtest_writel(qts, w15 + 0x23000 + 0x14, 0x800000);
+    qtest_writel(qts, w15 + 0x23000 + 4, 2);
+    for (int i = 0; i < 2; i++) {
+        qtest_writew(qts, big + 0x800072, mbox1[i]);
+        qtest_writew(qts, big + 0x800070, 0x0030);
+        qtest_writew(qts, big + 0x8000c0, 0x5000);
+        g_assert_cmphex(qtest_readw(qts, big + 0x800070), ==, 0x4000);
+        /* Clear the RISC interrupt and the semaphore for the next command. */
+        qtest_writew(qts, big + 0x8000c0, 0x7000);
+        qtest_writew(qts, big + 0x80000c, 0);
+    }
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
+/* The adapter holds target 0, so a disk is refused there and lands on 1. */
+static void test_isp12160_initiator_id_reserved(void)
+{
+    QTestState *qts = altix350_start_with(
+        "-blockdev driver=null-co,node-name=n0,size=1048576 "
+        "-blockdev driver=null-co,node-name=n1,size=1048576");
+    QDict *rsp;
+
+    rsp = qtest_qmp(qts, "{'execute': 'device_add', 'arguments': "
+                    "{'driver': 'scsi-hd', 'drive': 'n0', 'bus': 'scsi.0', "
+                    "'scsi-id': 0, 'id': 'd0'}}");
+    g_assert(qdict_haskey(rsp, "error"));
+    qobject_unref(rsp);
+
+    rsp = qtest_qmp(qts, "{'execute': 'device_add', 'arguments': "
+                    "{'driver': 'scsi-hd', 'drive': 'n1', 'bus': 'scsi.0', "
+                    "'id': 'd1'}}");
+    g_assert(qdict_haskey(rsp, "return"));
+    qobject_unref(rsp);
+    rsp = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                    "{'path': '/machine/peripheral/d1', "
+                    "'property': 'scsi-id'}}");
+    g_assert_cmpint(qdict_get_int(rsp, "return"), ==, 1);
+    qobject_unref(rsp);
+    qtest_quit(qts);
+}
+
 /* The NIC's INTA is wired to PIC input 3: a posted status block sets it. */
 static void test_nic_interrupt_reaches_pic(void)
 {
@@ -1638,6 +1706,215 @@ static void test_ioc4_ata_interrupt(void)
     qtest_readb(qts, bar + 0x11c);
     g_assert_cmphex(qtest_readl(qts, bar + 0xc) & 1, ==, 0);
     qtest_quit(qts);
+}
+
+/* The IOC4's ATA DMA engine at BAR 0x140, driven as Linux's sgiioc4 does. */
+#define ATA_DMA_PTR 0x144
+#define ATA_DMA_BC_DEV 0x154
+#define ATA_DMA_BC_MEM 0x158
+#define ATA_DMA_CTRL 0x15c
+#define ATA_DMA_END 0x160
+#define ATA_DMA_START 1
+#define ATA_DMA_STOP 2
+#define ATA_DMA_TO_MEM 4
+#define ATA_DMA_ACTIVE 8
+#define ATA_DMA_ERROR 0x10
+#define IOC4_BAR (0x800000000ULL + (15ULL << 24) + 0x200000 + 0x100000)
+
+static void ioc4_ata_dma_desc(QTestState *qts, uint64_t node, uint32_t pci,
+                              uint32_t len, bool last)
+{
+    uint32_t d[4] = { 0, pci, 0, len | (last ? 0x80000000u : 0) };
+
+    for (unsigned i = 0; i < 4; i++) {
+        d[i] = cpu_to_be32(d[i]);
+    }
+    qtest_memwrite(qts, node, d, sizeof(d));
+}
+
+static void ioc4_ata_dma_map(QTestState *qts, bool allow)
+{
+    const uint64_t w15 = 0x800000000ULL + (15ULL << 24);
+    const uint64_t cfg = w15 + 0x21000;
+
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    if (allow) {
+        shub_wr(qts, 0x1c00118ULL, 0xff01);
+        qtest_writeq(qts, w15 + 0x20, 15);
+        qtest_writeq(qts, w15 + 0x80, 0);
+    }
+    qtest_writel(qts, cfg + 0x10, 0x100000);
+    qtest_writel(qts, cfg + 4, 6);
+}
+
+/* Issue READ DMA or WRITE DMA of one sector at LBA 0. */
+static void ioc4_ata_dma_command(QTestState *qts, uint8_t cmd)
+{
+    qtest_writeb(qts, IOC4_BAR + 0x118, 0xe0);
+    qtest_writeb(qts, IOC4_BAR + 0x108, 1);
+    qtest_writeb(qts, IOC4_BAR + 0x10c, 0);
+    qtest_writeb(qts, IOC4_BAR + 0x110, 0);
+    qtest_writeb(qts, IOC4_BAR + 0x114, 0);
+    qtest_writeb(qts, IOC4_BAR + 0x11c, cmd);
+}
+
+static void ioc4_ata_dma_wait(QTestState *qts)
+{
+    for (unsigned i = 0; i < 1000; i++) {
+        if (qtest_readl(qts, IOC4_BAR + 0xc) & 1) {
+            return;
+        }
+        qtest_clock_step(qts, 1000000);
+    }
+    g_assert_not_reached();
+}
+
+static char *ioc4_ata_dma_disk(void)
+{
+    g_autofree uint8_t *file = g_malloc0(1 * MiB);
+    char *path = NULL;
+    int fd = g_file_open_tmp("altix350-ioc4-ata-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    for (unsigned i = 0; i < 512; i++) {
+        file[i] = 0x30 + i;
+    }
+    g_assert_true(g_file_set_contents(path, (char *)file, 1 * MiB, NULL));
+    return path;
+}
+
+/* READ DMA fills the buffers to the last descriptor and sets the end block. */
+static void test_ioc4_ata_dma_read(void)
+{
+    g_autofree char *path = ioc4_ata_dma_disk();
+    g_autofree char *args = g_strdup_printf(
+        "-drive if=ide,index=0,format=raw,file=%s", path);
+    QTestState *qts = altix350_start_with(args);
+    uint8_t buf[512], canary[16], end[128], zero[128] = {};
+
+    ioc4_ata_dma_map(qts, true);
+    memset(canary, 0xee, sizeof(canary));
+    qtest_memwrite(qts, 0x600000, canary, sizeof(canary));
+    qtest_memwrite(qts, 0x500000, zero, sizeof(zero));
+    ioc4_ata_dma_desc(qts, 0x300000, 0x80400000, 0x100, false);
+    ioc4_ata_dma_desc(qts, 0x300010, 0x80401000, 0x100, true);
+    /* Past the last descriptor: must not be walked. */
+    ioc4_ata_dma_desc(qts, 0x300020, 0x80600000, 0x10, true);
+
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_PTR, 0x80300000);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_END, 0x80500000);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_TO_MEM);
+    ioc4_ata_dma_command(qts, 0xc8);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_TO_MEM | ATA_DMA_START);
+    ioc4_ata_dma_wait(qts);
+
+    qtest_memread(qts, 0x400000, buf, 0x100);
+    qtest_memread(qts, 0x401000, buf + 0x100, 0x100);
+    for (unsigned i = 0; i < 512; i++) {
+        g_assert_cmphex(buf[i], ==, (uint8_t)(0x30 + i));
+    }
+    qtest_memread(qts, 0x600000, buf, sizeof(canary));
+    g_assert(!memcmp(buf, canary, sizeof(canary)));
+    g_assert_cmpuint(qtest_readl(qts, IOC4_BAR + ATA_DMA_BC_DEV), ==, 512);
+    g_assert_cmpuint(qtest_readl(qts, IOC4_BAR + ATA_DMA_BC_MEM), ==, 512);
+    /* Done: not active, and the driver's end-block poll sees a word. */
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + ATA_DMA_CTRL) & ATA_DMA_ACTIVE,
+                    ==, 0);
+    qtest_memread(qts, 0x500000, end, sizeof(end));
+    g_assert(memcmp(end, zero, sizeof(end)));
+
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_STOP);
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + ATA_DMA_CTRL) & ATA_DMA_STOP,
+                    ==, 0);
+    assert_running(qts);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+/* WRITE DMA gathers the drive's sector from the descriptors' buffers. */
+static void test_ioc4_ata_dma_write(void)
+{
+    g_autofree char *path = ioc4_ata_dma_disk();
+    g_autofree char *args = g_strdup_printf(
+        "-drive if=ide,index=0,format=raw,file=%s", path);
+    QTestState *qts = altix350_start_with(args);
+    uint8_t buf[512];
+    g_autofree char *contents = NULL;
+    gsize length;
+
+    ioc4_ata_dma_map(qts, true);
+    for (unsigned i = 0; i < 512; i++) {
+        buf[i] = 0xa0 ^ i;
+    }
+    qtest_memwrite(qts, 0x400000, buf, 0x100);
+    qtest_memwrite(qts, 0x401000, buf + 0x100, 0x100);
+    ioc4_ata_dma_desc(qts, 0x300000, 0x80400000, 0x100, false);
+    ioc4_ata_dma_desc(qts, 0x300010, 0x80401000, 0x100, true);
+
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_PTR, 0x80300000);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_END, 0x80500000);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, 0);
+    ioc4_ata_dma_command(qts, 0xca);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_START);
+    ioc4_ata_dma_wait(qts);
+    g_assert_cmpuint(qtest_readl(qts, IOC4_BAR + ATA_DMA_BC_MEM), ==, 512);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_STOP);
+    qtest_quit(qts);
+
+    g_assert_true(g_file_get_contents(path, &contents, &length, NULL));
+    g_assert_cmpuint(length, ==, 1 * MiB);
+    g_assert(!memcmp(contents, buf, sizeof(buf)));
+    unlink(path);
+}
+
+/* START raises ACTIVE and STOP drops it; no command is pending, so no race. */
+static void test_ioc4_ata_dma_start_stop(void)
+{
+    QTestState *qts = altix350_start();
+
+    ioc4_ata_dma_map(qts, true);
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + ATA_DMA_CTRL), ==, 0);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_TO_MEM | ATA_DMA_START);
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + ATA_DMA_CTRL), ==,
+                    ATA_DMA_TO_MEM | ATA_DMA_ACTIVE);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_STOP);
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + ATA_DMA_CTRL), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A table the IOC4 cannot fetch sets the error bits; the driver clears them. */
+static void test_ioc4_ata_dma_table_fault(void)
+{
+    g_autofree char *path = ioc4_ata_dma_disk();
+    g_autofree char *log = g_strdup_printf("%s.log", path);
+    g_autofree char *args = g_strdup_printf(
+        "-drive if=ide,index=0,format=raw,file=%s -d unimp,guest_errors -D %s",
+        path, log);
+    g_autofree char *contents = NULL;
+    QTestState *qts = altix350_start_with(args);
+
+    /* The widget has no inbound access: every fetch is refused. */
+    ioc4_ata_dma_map(qts, false);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_PTR, 0x80300000);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_END, 0x80500000);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_TO_MEM);
+    ioc4_ata_dma_command(qts, 0xc8);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_TO_MEM | ATA_DMA_START);
+    qtest_clock_step(qts, 10000000);
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + ATA_DMA_CTRL) & ATA_DMA_ERROR,
+                    ==, ATA_DMA_ERROR);
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + 0xc) & 2, ==, 2);
+    qtest_writel(qts, IOC4_BAR + ATA_DMA_CTRL, ATA_DMA_STOP);
+    qtest_writel(qts, IOC4_BAR + 0xc, 3);
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + ATA_DMA_CTRL) & ATA_DMA_ERROR,
+                    ==, 0);
+    g_assert_cmphex(qtest_readl(qts, IOC4_BAR + 0xc) & 2, ==, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
+    g_assert_nonnull(strstr(contents, "ATA DMA descriptor fetch fault"));
+    unlink(log);
+    unlink(path);
 }
 
 /* With no drive attached the channel reads as a floating bus. */
@@ -2522,7 +2799,11 @@ static void test_shub_crb_message_control(void)
     shub_wr(qts, crb + 0x100, 3);
     shub_wr(qts, crb + 0x180, 1ULL << 63);
     assert_running(qts);
-    /* The die path's quiesce store is the PAL fault exit: a refused store. */
+    /* The die routine's store through the global window is kept. */
+    qtest_writeq(qts, SHUB_GLOBAL_MMR + crb, 0x1000100000000ULL);
+    g_assert_cmphex(shub_rd(qts, crb), ==, 0x1000100000000ULL);
+    assert_running(qts);
+    /* The same value through the local window is the PAL fault exit. */
     shub_wr(qts, crb, 0x1000100000000ULL);
     assert_unmodelled(qts);
     qtest_quit(qts);
@@ -3052,6 +3333,31 @@ static void test_uart_reaches_the_l1(void)
     qtest_quit(qts);
 }
 
+/* Processor presence: slices 0 and 2 of the SHub 1, one processor per bus. */
+static void test_l1_processor_presence(void)
+{
+    uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, 0x00, 0x10, 0 };
+    uint8_t reply[26] = { 0x25, 0, 0, 0, 0, 4 };
+    uint8_t wire[64], expect[64];
+    unsigned n, expect_len;
+    QTestState *qts = altix350_start_with("-smp 2");
+
+    stl_be_p(reply + 7, 1);
+    stl_be_p(reply + 12, 2);
+    stl_be_p(reply + 17, 5);
+    stl_be_p(reply + 22, 5);
+    n = encode_frame(wire, request, sizeof(request));
+    for (unsigned i = 0; i < n; i++) {
+        qtest_writeb(qts, UART_GLOBAL, wire[i]);
+    }
+    expect_len = encode_frame(expect, reply, sizeof(reply));
+    for (unsigned i = 0; i < expect_len; i++) {
+        g_assert_cmphex(qtest_readb(qts, UART_GLOBAL + UART_LSR) & 1, ==, 1);
+        g_assert_cmphex(qtest_readb(qts, UART_GLOBAL), ==, expect[i]);
+    }
+    qtest_quit(qts);
+}
+
 /* The PROM's reboot call: the L1 answers, then asks for a shutdown here. */
 static void test_l1_reboot_request(void)
 {
@@ -3165,6 +3471,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/wrong-cpu", test_wrong_cpu);
     qtest_add_func("/sgi-altix350/early-ram", test_early_ram);
     qtest_add_func("/sgi-altix350/cacheable-alias", test_cacheable_alias);
+    qtest_add_func("/sgi-altix350/reset-clears-memory",
+                   test_reset_clears_memory);
     qtest_add_func("/sgi-altix350/flash-write", test_flash_write);
     qtest_add_func("/sgi-altix350/flash-drive-boots", test_flash_drive_boots);
     qtest_add_func("/sgi-altix350/flash-drive-without-bios",
@@ -3185,6 +3493,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/pic-ate-reset", test_pic_ate_reset);
     qtest_add_func("/sgi-altix350/uart/line-status", test_uart_line_status);
     qtest_add_func("/sgi-altix350/uart/reaches-l1", test_uart_reaches_the_l1);
+    qtest_add_func("/sgi-altix350/l1/processor-presence",
+                   test_l1_processor_presence);
     qtest_add_func("/sgi-altix350/l1/reboot-request", test_l1_reboot_request);
     qtest_add_func("/sgi-altix350/l1/reboot-resets",
                    test_l1_reboot_resets_the_machine);
@@ -3221,6 +3531,13 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix350/ioc4/atapi-identify",
                    test_ioc4_atapi_identify);
     qtest_add_func("/sgi-altix350/ioc4/ata-interrupt", test_ioc4_ata_interrupt);
+    qtest_add_func("/sgi-altix350/ioc4/ata-dma-read", test_ioc4_ata_dma_read);
+    qtest_add_func("/sgi-altix350/ioc4/ata-dma-write",
+                   test_ioc4_ata_dma_write);
+    qtest_add_func("/sgi-altix350/ioc4/ata-dma-start-stop",
+                   test_ioc4_ata_dma_start_stop);
+    qtest_add_func("/sgi-altix350/ioc4/ata-dma-table-fault",
+                   test_ioc4_ata_dma_table_fault);
     qtest_add_func("/sgi-altix350/ioc4/ata-empty-channel",
                    test_ioc4_ata_empty_channel);
     qtest_add_func("/sgi-altix350/ioc4/sio-cr", test_ioc4_sio_cr);
@@ -3295,6 +3612,10 @@ int main(int argc, char **argv)
                    test_pic_direct64_dma_lanes);
     qtest_add_func("/sgi-altix350/isp12160/cfg1-sxp-select",
                    test_isp12160_cfg1_sxp_select);
+    qtest_add_func("/sgi-altix350/isp12160/set-initiator-id-zero",
+                   test_isp12160_set_initiator_id_zero);
+    qtest_add_func("/sgi-altix350/isp12160/initiator-id-reserved",
+                   test_isp12160_initiator_id_reserved);
     qtest_add_func("/sgi-altix350/shub/big-window", test_shub_big_window);
     qtest_add_func("/sgi-altix350/pic/ate-dma", test_pic_ate_dma);
     qtest_add_func("/sgi-altix350/pic/ate-dma-swap", test_pic_ate_dma_swap);

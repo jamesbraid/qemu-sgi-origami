@@ -295,6 +295,7 @@ static void mm_assert_identity(QTestState *qts, unsigned node)
     g_assert_cmpint(mm_qom_int(qts, path, "rack"), ==, 1);
     g_assert_cmpint(mm_qom_int(qts, l1, "bay"), ==, node + 1);
     g_assert_cmpint(mm_qom_int(qts, l1, "rack"), ==, 1);
+    g_assert_cmpint(mm_qom_int(qts, l1, "brick-type"), ==, 'O');
 }
 
 /*
@@ -499,6 +500,8 @@ static void mm_check_layout(const char *machine, unsigned nodes,
             g_strdup_printf("/machine/r%u-router-l1", r);
 
         g_assert_cmpint(mm_qom_int(qts, l1, "bay"), ==, 17 + r);
+        /* Not an 'O' brick, which would add a board-info read. */
+        g_assert_cmpint(mm_qom_int(qts, l1, "brick-type"), ==, 'D');
         /* A router answers its chip word: part 0x239 and the arrival port. */
         port = mm_route(edges, MM_MODULES + r, &route);
         g_assert_true(mm_vec(qts, port, route, MM_CHIP_WORD, false, 0,
