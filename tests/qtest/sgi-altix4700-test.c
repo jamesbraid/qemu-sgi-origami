@@ -9,10 +9,12 @@
 #include "libqtest.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
+#include "hw/mips/sgi/initial-flash.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "qemu/units.h"
 #include "sgi-ia64-reset-walk.h"
+#include "sgi-shub-test-util.h"
 
 #define PROM_BASE 0xff400000ULL
 #define SHUB2_LOCAL 0x200000000ULL
@@ -37,6 +39,7 @@
 #define RTC_CTL 0x10060700ULL
 #define RTC 0x101c0000ULL
 #define SCRATCH8 0x101d0400ULL
+#define HARD_RESET 0x10060780ULL
 
 static char *tmp_dir;
 static char *stub_bios;
@@ -227,6 +230,18 @@ static void test_l1_word_link(void)
     qtest_quit(qts);
 }
 
+/* The serial number request: status 0 and one string, a model choice. */
+static void test_l1_serial_number(void)
+{
+    QTestState *qts = altix4700_start();
+    uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, 0x00, 0x08, 0 };
+    uint8_t reply[16] = { 0x25, 0, 0, 0, 0, 1, 1 };
+
+    memcpy(reply + 7, "N0004700", 9);
+    l1_exchange(qts, request, sizeof(request), reply, sizeof(reply));
+    qtest_quit(qts);
+}
+
 #define SCSI_DISK \
     "-blockdev driver=null-co,node-name=d0,size=1048576 " \
     "-device scsi-hd,drive=d0,bus=scsi.0,scsi-id=1"
@@ -407,6 +422,144 @@ static void expect_startup_error(const char *machine, const char *args,
     g_assert_nonnull(strstr(err->str, text));
 }
 
+/* A 4 MiB flash file holding what qemu-sgi-machine-init makes for it. */
+static char *make_flash_file(const char *name)
+{
+    g_autofree uint8_t *flash = g_malloc(SGI_SHUB2_VARIABLE_FLASH_SIZE);
+    char *path = g_build_filename(tmp_dir, name, NULL);
+
+    sgi_shub2_initial_flash(flash);
+    g_assert_true(g_file_set_contents(path, (char *)flash,
+                                      SGI_SHUB2_VARIABLE_FLASH_SIZE, NULL));
+    return path;
+}
+
+#define NODE0_FLASH "-blockdev driver=raw,node-name=node0-flash," \
+                    "file.driver=file,file.filename=%s"
+
+/* A bound node0-flash is the SHub 2's flash, and a program of it is kept. */
+static void test_node0_flash(void)
+{
+    const uint64_t flash = SHUB2_LOCAL + 0xff000000ULL;
+    g_autofree char *path = make_flash_file("flash.raw");
+    g_autofree char *after = NULL;
+    uint8_t seen[0x200];
+    gsize length;
+    QTestState *qts = qtest_initf("-machine " MACHINE ",node0-flash=node0-flash"
+                                  " -bios %s " NODE0_FLASH, stub_bios, path);
+
+    qtest_memread(qts, flash, seen, sizeof(seen));
+    g_assert_cmpmem(seen + 0x10, 12, "IOLP\x01\0\0\0\x01\0\0\0", 12);
+    g_assert_cmpstr((char *)seen + 0x101, ==, "NoACPIIO");
+    g_assert_cmpstr((char *)seen + 0x110, ==, "1");
+    qtest_writeb(qts, SHUB2_LOCAL + 0xf0040000ULL, 1);
+    qtest_writew(qts, flash + 0x1000, 0x1234);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &after, &length, NULL));
+    g_assert_cmpuint(length, ==, SGI_SHUB2_VARIABLE_FLASH_SIZE);
+    g_assert_cmphex(lduw_le_p(after + 0x1000), ==, 0x1234);
+    g_unlink(path);
+}
+
+/* node0-flash is the catalogue's size, and not also -drive if=pflash. */
+static void test_node0_flash_refusals(void)
+{
+    g_autofree char *path = make_flash_file("flash-bound.raw");
+    g_autofree char *drive = make_flash_file("flash-drive.raw");
+    g_autofree uint8_t *data = g_malloc0(MiB);
+    g_autofree char *args = g_strdup_printf(
+        "-bios %s -drive if=pflash,format=raw,file=%s " NODE0_FLASH,
+        stub_bios, drive, path);
+
+    expect_startup_error("altix4700,node0-flash=node0-flash", args,
+                         "node0-flash and -drive if=pflash both back");
+    g_unlink(path);
+    g_unlink(drive);
+
+    /* The catalogue says 4 MiB; a short file is refused with its size. */
+    g_assert_true(g_file_set_contents(path, (char *)data, MiB, NULL));
+    g_free(args);
+    args = g_strdup_printf("-bios %s " NODE0_FLASH, stub_bios, path);
+    expect_startup_error("altix4700,node0-flash=node0-flash", args,
+                         "node0-flash is 1048576 bytes");
+    g_unlink(path);
+}
+
+/* -drive if=pflash is the flash too, and a program of it is kept. */
+static void test_pflash_drive(void)
+{
+    const uint64_t flash = SHUB2_LOCAL + 0xff000000ULL;
+    g_autofree char *path = make_flash_file("flash-pflash.raw");
+    g_autofree char *after = NULL;
+    uint8_t seen[0x20];
+    gsize length;
+    QTestState *qts = qtest_initf("-machine " MACHINE " -bios %s "
+                                  "-drive if=pflash,format=raw,file=%s",
+                                  stub_bios, path);
+
+    qtest_memread(qts, flash, seen, sizeof(seen));
+    g_assert_cmpmem(seen + 0x10, 12, "IOLP\x01\0\0\0\x01\0\0\0", 12);
+    qtest_writeb(qts, SHUB2_LOCAL + 0xf0040000ULL, 1);
+    qtest_writew(qts, flash + 0x1000, 0x1234);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &after, &length, NULL));
+    g_assert_cmpuint(length, ==, SGI_SHUB2_VARIABLE_FLASH_SIZE);
+    g_assert_cmphex(lduw_le_p(after + 0x1000), ==, 0x1234);
+    g_unlink(path);
+}
+
+/* A hard reset is the machine's reset: the node clears its memory. */
+static void test_hard_reset_clears_node_memory(void)
+{
+    QTestState *qts = altix4700_start();
+
+    qtest_writeq(qts, NODE_RAM + 0x1000, 0x5aa5);
+    qtest_writeq(qts, SHUB2_LOCAL + HARD_RESET, 1);
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_cmphex(qtest_readq(qts, NODE_RAM + 0x1000), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The flash file must be the 4 MiB the PROM's variables fill. */
+static void test_pflash_drive_size(void)
+{
+    g_autofree char *path = g_build_filename(tmp_dir, "flash-short.raw", NULL);
+    g_autofree uint8_t *data = g_malloc0(MiB);
+    g_autofree char *args = NULL;
+
+    g_assert_true(g_file_set_contents(path, (char *)data, MiB, NULL));
+    args = g_strdup_printf("-bios %s -drive if=pflash,format=raw,file=%s",
+                           stub_bios, path);
+    expect_startup_error(MACHINE, args, "the flash file is 1048576 bytes");
+    g_unlink(path);
+}
+
+static int peripheral_scsi_id(QTestState *qts, const char *id)
+{
+    g_autofree char *path = g_strdup_printf("/machine/peripheral/%s", id);
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': %s, 'property': 'scsi-id'}}", path);
+    int scsi_id = qdict_haskey(reply, "return") ?
+                  qdict_get_int(reply, "return") : -1;
+
+    qobject_unref(reply);
+    return scsi_id;
+}
+
+/* The catalogue lists targets 0 to 7; both ends take a disk. */
+static void test_sas_targets(void)
+{
+    QTestState *qts = qtest_initf("-machine " MACHINE " -bios %s "
+        "-blockdev driver=null-co,node-name=n0,size=1048576 "
+        "-blockdev driver=null-co,node-name=n7,size=1048576 "
+        "-device scsi-hd,id=d0,drive=n0,bus=scsi.0,scsi-id=0 "
+        "-device scsi-hd,id=d7,drive=n7,bus=scsi.0,scsi-id=7", stub_bios);
+
+    g_assert_cmpint(peripheral_scsi_id(qts, "d0"), ==, 0);
+    g_assert_cmpint(peripheral_scsi_id(qts, "d7"), ==, 7);
+    qtest_quit(qts);
+}
+
 /* The launcher gives every launch emu-id= and --mac as mac=. */
 static void test_identity_inputs(void)
 {
@@ -539,6 +692,100 @@ static void altix450_set_nasids(QTestState *qts, unsigned nodes)
     for (unsigned i = 1; i < nodes; i++) {
         vector_write(qts, i + 1, NODE_WORD, 2ULL * i << 32);
     }
+}
+
+/*
+ * Pin 0 of the base I/O blade's first bridge (the TIO is NASID 1) stores
+ * @vector at the TIO's slot 0 trigger, which @target and @enable set up.
+ */
+static void route_interrupt(QTestState *qts, uint64_t target, unsigned vector,
+                            bool enable)
+{
+    const uint64_t widget = 1ULL << 40, regs = widget | 1ULL << 38;
+
+    qtest_writeq(qts, regs + 0x90001080ULL, target);
+    qtest_writeq(qts, regs + 0x90001800ULL, enable);
+    qtest_writeq(qts, widget + 0x130, (uint64_t)vector << 56 |
+                 (regs + 0x90001000ULL));
+    qtest_writeq(qts, widget + 0x180, 1);
+}
+
+/* The bridge's interrupt reaches the processor the slot's target names. */
+static void test_io_blade_interrupt_reaches_processor(void)
+{
+    QTestState *qts = altix450_start(2);
+
+    altix450_set_nasids(qts, 2);
+    /* NASID 0, processor id 0x80 (the second processor), type 0. */
+    route_interrupt(qts, 0x80ULL << 4, 0x3c, true);
+    wait_vector(qts, 1, 0x3c);
+    g_assert_false(irr_has(qts, 0, 0x3c));
+    qtest_quit(qts);
+}
+
+static void card_set(QTestState *qts, const char *prop, uint64_t value)
+{
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine/peripheral/card', "
+                             "'property': %s, 'value': %" PRIu64 "}}",
+                             prop, value);
+}
+
+/*
+ * A card's 8-byte DMA store at a SHub 2 slot trigger takes its vector from
+ * data bits 7:0. The card's pattern is seed + i for byte i: 0x3c in byte 0 and
+ * 0x43 in byte 7, where a trigger that read bits 63:56 would look.
+ */
+static void test_io_blade_dma_store_is_a_trigger(void)
+{
+    const uint64_t widget = 1ULL << 40, regs = widget | 1ULL << 38;
+    const uint64_t cfg = widget + 0x20000 + 0x1000 * 5;
+    QTestState *qts = qtest_initf("-machine altix450,nodes=2 -smp 4 -m 4G "
+                                  "-bios %s -device sgi-bridge-dma-test,"
+                                  "id=card,bus=tiocp0-pci,addr=5", stub_bios);
+
+    altix450_set_nasids(qts, 2);
+    qtest_writeq(qts, regs + 0x90001080ULL, 0x80ULL << 4);
+    qtest_writeq(qts, regs + 0x90001800ULL, 1);
+    qtest_writel(qts, cfg + 0x10, 0x200000);
+    qtest_writew(qts, cfg + 0x04, 7);
+    card_set(qts, "test-address", 1ULL << 60 | (regs + 0x90001000ULL));
+    card_set(qts, "test-length", 8);
+    card_set(qts, "test-seed", 0x3c);
+    card_set(qts, "test-command", 1);
+    wait_vector(qts, 1, 0x3c);
+    g_assert_false(irr_has(qts, 1, 0x43));
+    qtest_quit(qts);
+}
+
+/* Route one interrupt with the unimp log in a file; return that log. */
+static char *route_interrupt_log(const char *name, uint64_t target,
+                                 bool enable)
+{
+    g_autofree char *log = g_build_filename(tmp_dir, name, NULL);
+    QTestState *qts = qtest_initf("-machine altix450,nodes=2 -smp 4 -m 4G "
+                                  "-bios %s -d unimp -D %s", stub_bios, log);
+    char *text = NULL;
+
+    altix450_set_nasids(qts, 2);
+    route_interrupt(qts, target, 0x3c, enable);
+    g_assert_false(irr_has(qts, 1, 0x3c));
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_unlink(log);
+    return text;
+}
+
+/* A slot that is not enabled, or a target type other than 0, raises nothing. */
+static void test_io_blade_interrupt_refused(void)
+{
+    g_autofree char *disabled = route_interrupt_log("enable.log",
+                                                    0x80ULL << 4, false);
+    g_autofree char *typed = route_interrupt_log("type.log",
+                                                 0x80ULL << 4 | 1, true);
+
+    g_assert_nonnull(strstr(disabled, "the slot is not enabled"));
+    g_assert_nonnull(strstr(typed, "only type 0"));
 }
 
 /* Every compute blade's memory is cleared, not only the first's. */
@@ -780,6 +1027,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/two-processors", test_two_processors);
     qtest_add_func("/sgi-altix4700/iru-children", test_iru_children);
     qtest_add_func("/sgi-altix4700/l1/word-link", test_l1_word_link);
+    qtest_add_func("/sgi-altix4700/l1/serial-number", test_l1_serial_number);
     qtest_add_func("/sgi-altix4700/disk-attaches", test_disk_attaches);
     qtest_add_func("/sgi-altix4700/nic", test_nic);
     qtest_add_func("/sgi-altix4700/nic-address", test_nic_address);
@@ -787,12 +1035,26 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/block-transfer", test_block_transfer);
     qtest_add_func("/sgi-altix4700/l1/dimm-record", test_l1_dimm_record);
     qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
+    qtest_add_func("/sgi-altix4700/node0-flash", test_node0_flash);
+    qtest_add_func("/sgi-altix4700/node0-flash-refusals",
+                   test_node0_flash_refusals);
+    qtest_add_func("/sgi-altix4700/pflash-drive", test_pflash_drive);
+    qtest_add_func("/sgi-altix4700/pflash-drive-size", test_pflash_drive_size);
+    qtest_add_func("/sgi-altix4700/hard-reset-clears-node-memory",
+                   test_hard_reset_clears_node_memory);
+    qtest_add_func("/sgi-altix4700/sas-targets", test_sas_targets);
     qtest_add_func("/sgi-altix4700/refusals", test_refusals);
     qtest_add_func("/sgi-altix4700/reset-order", test_reset_order);
     qtest_add_func("/sgi-altix4700/reset-clears-node-memory",
                    test_reset_clears_node_memory);
     qtest_add_func("/sgi-altix4700/processors-read-different-msr1559-agents",
                    test_processors_read_different_msr1559_agents);
+    qtest_add_func("/sgi-altix450/io-blade/interrupt-reaches-processor",
+                   test_io_blade_interrupt_reaches_processor);
+    qtest_add_func("/sgi-altix450/io-blade/dma-store-is-a-trigger",
+                   test_io_blade_dma_store_is_a_trigger);
+    qtest_add_func("/sgi-altix450/io-blade/interrupt-refused",
+                   test_io_blade_interrupt_refused);
     qtest_add_func("/sgi-altix450/iru", test_altix450_iru);
     qtest_add_func("/sgi-altix450/reset-clears-node-memory",
                    test_altix450_reset_clears_node_memory);

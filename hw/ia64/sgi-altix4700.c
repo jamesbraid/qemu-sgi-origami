@@ -13,6 +13,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
 #include "system/address-spaces.h"
+#include "system/blockdev.h"
 #include "system/qtest.h"
 #include "system/reset.h"
 #include "system/system.h"
@@ -30,6 +31,7 @@
 #include "hw/mips/sgi/net-cable.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-selection.h"
+#include "hw/mips/sgi/sgi-storage.h"
 
 /* The two machines differ in their enclosure only: see Altix4700Enclosure. */
 #define TYPE_ALTIX4700_BASE_MACHINE MACHINE_TYPE_NAME("altix4700-base")
@@ -64,9 +66,11 @@ OBJECT_DECLARE_TYPE(Altix4700State, Altix4700Class, ALTIX4700_BASE_MACHINE)
 struct Altix4700State {
     MachineState parent_obj;
     SGISelection selection;
-    /* mac= and emu-id=: checked, then unused, as the machine has no NIC. */
+    /* mac= and emu-id=: the NIC's station address, which -nic must match. */
     char *mac;
     SGIBoardIdentityInputs identity;
+    /* Catalogue storage item name -> the block node it binds (node0-flash). */
+    GHashTable *storage;
     MemoryRegion node_ram[ALTIX4700_MAX_NODES];
 };
 
@@ -259,11 +263,13 @@ static void altix4700_check(Altix4700State *s)
 {
     MachineState *machine = MACHINE(s);
     const char *name = MACHINE_GET_CLASS(s)->name;
+    SGIMachineBuild *build;
     uint64_t ram;
 
     /* This also fills in the node count, which -smp may have chosen. */
-    sgi_machine_build_free(sgi_selection_build(&s->selection, machine,
-                                               &error_fatal));
+    build = sgi_selection_build(&s->selection, machine, &error_fatal);
+    sgi_storage_check(s->storage, name, build, &error_fatal);
+    sgi_machine_build_free(build);
     ram = s->selection.nodes * ALTIX4700_NODE_RAM;
     if (machine->ram_size != ram) {
         error_setg(&error_fatal, "%s: the machine requires exactly %" PRIu64
@@ -274,7 +280,12 @@ static void altix4700_check(Altix4700State *s)
         error_setg(&error_fatal, "%s: direct kernel loading is not supported",
                    name);
     }
-    /* There is no flash store to bind yet; only a qtest may run bare. */
+    if (sgi_storage_node(s->storage, "node0-flash") &&
+        drive_get(IF_PFLASH, 0, 0)) {
+        error_setg(&error_fatal, "%s: node0-flash and -drive if=pflash both "
+                   "back the flash", name);
+    }
+    /* The flash holds variables only; only a qtest may run without a PROM. */
     if (!machine->firmware && !qtest_enabled()) {
         error_setg(&error_fatal, "%s: no boot PROM: pass -bios", name);
     }
@@ -379,6 +390,7 @@ static void altix4700_init(MachineState *machine)
     gsize image_len = 0;
     DeviceState *node[ALTIX4700_MAX_NODES], *l1[ALTIX4700_MAX_NODES], *tio;
     DeviceState *router[ALTIX4700_MAX_ROUTERS];
+    const char *flash = sgi_storage_node(s->storage, "node0-flash");
     SGISN2Fabric *fabric;
 
     altix4700_check(s);
@@ -419,6 +431,9 @@ static void altix4700_init(MachineState *machine)
     fabric = sgi_sn2_fabric_new(get_system_memory());
     for (unsigned i = 0; i < s->selection.nodes; i++) {
         altix4700_setup_node(s, i, node[i], l1[i]);
+        if (!i && flash) {
+            qdev_prop_set_string(node[i], "flash-node", flash);
+        }
         if (image) {
             sgi_sn2_node_set_prom_image(SGI_SN2_NODE(node[i]), image,
                                         image_len);
@@ -490,6 +505,8 @@ static void altix4700_set_enclosure(ObjectClass *oc,
 
 static void altix4700_class_init(ObjectClass *oc, const void *data)
 {
+    sgi_storage_class_add_property(oc, offsetof(Altix4700State, storage),
+                                   "node0-flash");
     altix4700_set_enclosure(oc, &altix4700_iru);
 }
 
