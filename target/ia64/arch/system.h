@@ -65,6 +65,9 @@ void ia64_system_reset_dahr(CPUIA64State *env);
 #define IA64_MSR_CMD1552_START   (1ULL << 4)
 /* Family 0x20: bit 0 is the thread semaphore (erratum 192), see system.c. */
 #define IA64_MSR_THREAD_SEM      1166
+/* Family 0x20: the lock between the two threads of a core, taken by a read. */
+#define IA64_MSR_THREAD_LOCK     432
+#define IA64_MSR_THREAD_ID       763
 /* Family 0x20: free-running count PAL polls for settle delays (unit unknown). */
 #define IA64_MSR_FREE_RUN        1163
 /* Family 0x20: MSR 755 bit 16 makes PAL wait for the sibling thread. */

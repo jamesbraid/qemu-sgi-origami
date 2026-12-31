@@ -3182,6 +3182,62 @@ static void test_msr755_is_storage_on_madison(void)
     qtest_quit(s);
 }
 
+/*
+ * Family 0x20: MSR 432 is the lock between the two threads of a core. A read
+ * that finds it free returns 0 and takes it for the thread in MSR 763 bit 0;
+ * later reads return 1 | thread << 1 until a write of 0. Results at 0x1000
+ * (free read, held read twice, release, free read, held read), marker 0x1028.
+ */
+static QTestState *run_thread_lock(const char *cpu, unsigned thread)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint64_t at = 0x2000;
+
+    step(s, &at, adds(10, 0x1000, 0));
+    write_msr_const(s, &at, 763, thread);
+    for (int i = 0; i < 3; i++) {
+        read_msr_and_store(s, &at, 432);
+    }
+    write_msr_const(s, &at, 432, 0);
+    read_msr_and_store(s, &at, 432);
+    read_msr_and_store(s, &at, 432);
+    step(s, &at, adds(10, 0x1028, 0));
+    step(s, &at, adds(13, 0x42, 0));
+    step(s, &at, st8(10, 13));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    return s;
+}
+
+static void test_msr432_is_a_thread_lock_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+
+    for (int t = 0; t < 2; t++) {
+        for (int i = 0; i < ARRAY_SIZE(types); i++) {
+            QTestState *s = run_thread_lock(types[i], t);
+            uint64_t held = 1 | (uint64_t)t << 1;
+
+            run_to_marker_at(s, 0x1028);
+            g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0);
+            g_assert_cmphex(qtest_readq(s, 0x1008), ==, held);
+            g_assert_cmphex(qtest_readq(s, 0x1010), ==, held);
+            g_assert_cmphex(qtest_readq(s, 0x1018), ==, 0);
+            g_assert_cmphex(qtest_readq(s, 0x1020), ==, held);
+            qtest_quit(s);
+        }
+    }
+}
+
+static void test_msr432_is_storage_on_madison(void)
+{
+    QTestState *s = run_msr_write_read("madison-1600-3m", 432, 0x3);
+
+    run_to_marker_at(s, 0x1008);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x3);
+    qtest_quit(s);
+}
+
 static uint64_t mov_to_br(unsigned b1, unsigned r2);
 
 /*
@@ -7833,6 +7889,10 @@ int main(int argc, char **argv)
                    test_msr755_sibling_sync_reads_clear_on_montecito);
     qtest_add_func("ia64/msr755-is-storage-on-madison",
                    test_msr755_is_storage_on_madison);
+    qtest_add_func("ia64/msr432-is-a-thread-lock-on-montecito",
+                   test_msr432_is_a_thread_lock_on_montecito);
+    qtest_add_func("ia64/msr432-is-storage-on-madison",
+                   test_msr432_is_storage_on_madison);
     qtest_add_func("ia64/msr1163-counts-on-montecito",
                    test_msr1163_counts_on_montecito);
     qtest_add_func("ia64/msr1163-is-storage-on-madison",

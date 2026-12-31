@@ -871,6 +871,24 @@ static uint64_t ia64_sibling_sync_read(CPUIA64State *env, uint64_t value)
     return value & ~IA64_MSR_SIBLING_SYNC_BIT;
 }
 
+/*
+ * Approximation: a read that finds MSR 432 free returns 0 and takes it for
+ * the thread in MSR 763 bit 0; later reads return 1 | thread << 1 until a
+ * write of 0 (plain storage) releases it.
+ */
+static uint64_t ia64_thread_lock_read(CPUIA64State *env, uint64_t value)
+{
+    IA64CPU *cpu = env_archcpu(env);
+
+    warn_report_once("ia64: a read of MSR 432 takes the thread lock (an"
+                     " approximation: only the PAL's code shows this)");
+    if (!(value & 1)) {
+        cpu->msr[IA64_MSR_THREAD_LOCK] =
+            1 | (cpu->msr[IA64_MSR_THREAD_ID] & 1) << 1;
+    }
+    return value;
+}
+
 /* Approximation: the rate of MSR 1163 is unknown; PAL needs 100000 quickly. */
 #define IA64_FREE_RUN_NS_PER_COUNT 10
 
@@ -898,6 +916,9 @@ uint64_t ia64_system_read_msr(CPUIA64State *env, uint64_t index)
     }
     if (index == IA64_MSR_THREAD_SEM && ia64_env_family_0x20(env)) {
         value = ia64_thread_sem_read(env, value);
+    }
+    if (index == IA64_MSR_THREAD_LOCK && ia64_env_family_0x20(env)) {
+        value = ia64_thread_lock_read(env, value);
     }
     if (index == IA64_MSR_FREE_RUN && ia64_env_family_0x20(env)) {
         value = ia64_free_run_read();
