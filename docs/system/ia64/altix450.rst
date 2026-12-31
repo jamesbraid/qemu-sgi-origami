@@ -87,6 +87,19 @@ a real machine that is held shows that line; nothing was seen to depend on it.
 Linux
 -----
 
+A Debian 7 disk (its own 3.14 kernel, booted at the shell with ``fs0:``,
+``cd EFI\BOOT`` and ``BOOTIA64.EFI``) reached ``altix login:`` with one blade,
+2 CPUs on 2 nodes, in 2 of 2 starts on a debug build (199 and 247 s from PROM
+start) and in 1 of 1 on an optimised build of trunk (175 s), and with four
+blades, 8 CPUs, in 1 of 1 on the debug build (246 s) (in model runs; no Return
+needed, and the debug runs' consoles hold no panic, ``BUG``, call trace, soft
+lockup or machine check; ``ia64-altix450-check-2026-12-30``,
+``ia64-landed-trunk-sweep-2026-12-31``). A ``reboot`` at the login of the
+one-blade runs ran the PROM, the shell lines and the kernel again and came back
+to the login (243 and 192 s), and a file written before it read back. Not run:
+two or three blades, a reboot with four blades, typing at the login of the
+optimised build.
+
 T2/Linux with kernel 7.3.6 (``7.3.6-t2-epic1``) booted on four compute blades
 from a SAS disk to a login on ``ttySG0`` in 237 s, with the disk and the network
 card fitted as on the :ref:`altix4700` (in one model run). It brought up 8
