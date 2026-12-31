@@ -330,6 +330,21 @@ bin/qemu-img:
         self.assertFalse(pkg.is_host_library('windows',
                                              'libwinpthread-1.dll'))
 
+    def test_windows_opengl_stays_a_host_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir, system = root / 'bin', root / 'system32'
+            bin_dir.mkdir()
+            system.mkdir()
+            (bin_dir / 'qemu-system-mips64.exe').touch()
+            (system / 'OPENGL32.dll').write_bytes(b'Windows system DLL')
+            with (mock.patch.dict('os.environ', {'PATH': str(system)}),
+                  mock.patch.object(pkg, 'output',
+                                    return_value='\tDLL Name: OPENGL32.dll\n')):
+                origins = pkg.copy_windows_dlls(bin_dir, [])
+            self.assertEqual(origins, {})
+            self.assertFalse((bin_dir / 'OPENGL32.dll').exists())
+
     def check(self, name, wanted, present=()):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp)
