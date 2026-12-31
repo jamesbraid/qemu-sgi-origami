@@ -108,8 +108,8 @@ MACOS_HOST_PREFIXES = ('/usr/lib/', '/System/Library/')
 WINDOWS_HOST_DLLS = re.compile(
     r'^(advapi32|bcrypt|bcryptprimitives|cfgmgr32|combase|comctl32|comdlg32|'
     r'crypt32|d3d11|d3d9|dnsapi|dsound|dwmapi|dxgi|gdi32|imm32|iphlpapi|'
-    r'kernel32|msvcrt|ntdll|ole32|oleaut32|setupapi|shell32|shlwapi|user32|'
-    r'userenv|uxtheme|version|winmm|ws2_32|winhttp|secur32|rpcrt4|ucrtbase|'
+    r'kernel32|msvcrt|ntdll|ole32|oleaut32|opengl32|setupapi|shell32|shlwapi|'
+    r'user32|userenv|uxtheme|version|winmm|ws2_32|winhttp|secur32|rpcrt4|ucrtbase|'
     r'mswsock|hid|dinput8|usp10|wldap32|normaliz|ncrypt)\.dll$|'
     r'^(api|ext)-ms-win-')
 
