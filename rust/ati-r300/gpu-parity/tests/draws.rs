@@ -24,6 +24,14 @@ fn contexts() -> Vec<Arc<GpuContext>> {
     SHARED.get_or_init(ati_r300_gpu_parity::contexts).clone()
 }
 
+/// A device of a test's own, for counters other tests would move. Never closed:
+/// NVIDIA's driver can spin in vkDestroyDevice while other devices work.
+fn own_contexts() -> Vec<Arc<GpuContext>> {
+    let own = ati_r300_gpu_parity::contexts();
+    own.iter().for_each(|c| std::mem::forget(c.clone()));
+    own
+}
+
 const COLORS: u32 = VERTS + 0x1_0000;
 /// Source plus destination, so a pixel drawn twice shows.
 const ADD: u32 = 1 | 4 | 33 << 16 | 33 << 24;
@@ -885,7 +893,7 @@ fn far_flung_screen_triangles_and_a_long_strip_match_the_cpu_engine() {
 /// The batch cap counts an estimate, so a draw's real buffers must not pass it.
 #[test]
 fn the_largest_triangle_draw_allocates_no_more_than_the_batch_counts_for_it() {
-    for ctx in ati_r300_gpu_parity::contexts() {
+    for ctx in own_contexts() {
         let name = ctx.adapter();
         let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
         let mut b = Bench::new(Box::new(gpu));
@@ -1274,7 +1282,7 @@ fn a_refused_write_back_latches_the_refused_pixels_too() {
 #[test]
 fn a_longer_vertex_program_raises_the_batch_estimate() {
     let tri = window(&[(1.0, 1.0), (30.0, 2.0), (3.0, 30.0)]);
-    for ctx in ati_r300_gpu_parity::contexts() {
+    for ctx in own_contexts() {
         let gpu = WgpuBackend::resident(ctx.clone(), VRAM_BYTES as u64).unwrap();
         let mut b = Bench::new(Box::new(gpu));
         let [short, long] = [0, 60].map(|extra| {
