@@ -151,14 +151,18 @@ jobs:
             mingw-w64-x86_64-toolchain mingw-w64-x86_64-ninja
             mingw-w64-x86_64-pkgconf mingw-w64-x86_64-python
             mingw-w64-x86_64-cmake mingw-w64-x86_64-rust
-            mingw-w64-x86_64-rust-bindgen mingw-w64-x86_64-clang
+            mingw-w64-x86_64-clang
       # The packaging script accepts only the Rust version whose notices it
-      # ships, and MSYS2 moves to each new release.
-      - name: pin Rust
+      # ships, and MSYS2 moves to each new release. Bindgen is no longer in
+      # the current package database, so install its pinned package too.
+      # pacman verifies both packages' signatures as it installs them.
+      - name: pin Rust and bindgen
         shell: msys2 {0}
         run: |
           v=$(python -c "import json; print(json.load(open('packaging/rust-notices.json'))['version'])")
-          pacman -U --noconfirm "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-rust-$v-1-any.pkg.tar.zst"
+          pacman -U --noconfirm \
+            "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-rust-$v-1-any.pkg.tar.zst" \
+            "https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-rust-bindgen-0.73.2-1-any.pkg.tar.zst"
           rustc --version
       - name: cache vcpkg binaries
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
