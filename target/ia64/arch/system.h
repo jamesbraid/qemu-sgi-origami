@@ -113,6 +113,12 @@ void ia64_family20_array_command(CPUIA64State *env, uint64_t cmd);
 void ia64_cpu_drop_l3_ways(IA64CPU *cpu);
 void ia64_cache_array_msr1504(CPUIA64State *env, uint64_t old,
                               uint64_t value);
+/* Family 0x20: PAL 520 sets MSR 616 bit 41 while its private range is on. */
+#define IA64_MSR_PAL520_MODE      616
+#define IA64_MSR_PAL520_MODE_BIT  (1ULL << 41)
+void ia64_family20_pal520_range(CPUIA64State *env);
+void ia64_family20_pal520_mode(CPUIA64State *env, uint64_t old,
+                               uint64_t value);
 /* Estimated training registers, see ia64_msr1730_latch() in system.c. */
 #define IA64_MSR_TRAIN_CTL       1728
 #define IA64_MSR_TRAIN_STATUS    1730

@@ -1010,13 +1010,17 @@ void ia64_system_write_msr(CPUIA64State *env, uint64_t index, uint64_t value)
     if (index == IA64_MSR_ARRAY_CMD && ia64_env_family_0x20(env)) {
         env_archcpu(env)->msr522_armed = value & IA64_MSR_ARRAY_CMD_VALID;
     }
-    old = index == IA64_MSR_L3_ENABLE ? ia64_system_peek_msr(env, index) : 0;
+    old = index == IA64_MSR_L3_ENABLE || index == IA64_MSR_PAL520_MODE ?
+          ia64_system_peek_msr(env, index) : 0;
     ia64_system_store_msr(env, index, value);
     if (index == IA64_MSR_CMD1552 && (value & IA64_MSR_CMD1552_START)) {
         ia64_cache_array_restart(env);
     }
     if (index == IA64_MSR_L3_ENABLE) {
         ia64_cache_array_msr1504(env, old, value);
+    }
+    if (index == IA64_MSR_PAL520_MODE && ia64_env_family_0x20(env)) {
+        ia64_family20_pal520_mode(env, old, value);
     }
 }
 

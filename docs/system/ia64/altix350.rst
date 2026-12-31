@@ -656,6 +656,24 @@ page-table walker, ``fc.i`` and the physical-range invalidation, and the
 the CPU's loads do (*inferred*, and *unknown* for hardware; see
 :ref:`ia64-cpu-memory-view`).
 
+The Montecito-class types (family ``0x20``) use the same ways for the same
+call, with different registers. The PAL (PAL_B 9.68, ``0xff971670`` to
+``0xff9724e0``) sets bit 41 of MSR 616, installs one range tag write (command
+``0x8406`` in MSR 522, state 3 and the address shifted right by 20 in MSR 521
+bits 53:24, lines 0 to ``0x7ff`` in MSR 520 bits 12:0 and 30:20, the way in
+bits 16:13), and the last disable clears bit 41. The model maps the way at the
+tag's address, zero-filled and private to the CPU, while bit 41 is set, and
+drops it, with no write-back, when the PAL clears it. State 0 sweeps do not map
+anything, and a repeated install at the same address keeps what the way holds.
+The PAL also sets MSR 480 bits 17, 32 and 33, but a model boot shows it
+clearing bits 32 and 17 before the range ends, so only MSR 616 bit 41 marks it. This is an *approximation* of
+the cache-as-RAM that PAL 520 sets up: the model does not hold the lines in an
+L3 array, ignores the lines' parity bits and the data the PAL writes into
+them, and always gives a whole 256 KiB way. That the range is private on a
+real part is inferred from what the SAL's table builder needs (chips commit
+``53286ffc8a50``, ``devices/shub/shub2-to-shell.md`` section 4d and
+``devices/montecito/README.md``, "PAL 520: the private range at 0x1000000").
+
 The PAL's data tests store with ordinary stores and then read the arrays back
 (sub-test 3, ``0xfff015b0``). A line the port does not hold therefore reads as
 the RAM contents of the latest line stored to its set, for either way, with
@@ -1162,6 +1180,10 @@ rating, the evidence for and against and what would settle it.
      - ``arch/system.c``
      - Approximation. For: PAL_B 9.68 (``0xff9b481c`` to ``0xff9b4acc``) and 1.14 (``0xffa7ecec`` to ``0xffa7f0fc``) build ``r33`` bits 2:1 from bits 19 and 20 when bit 17 is set, and the SHub 2 SAL swaps them into ``cr.lid`` bits 24:23 when the processor-type word reads 0, so slices 0 and 1 read ``0x20000`` and ``0x120000`` and get ``cr.lid`` 0 and ``0x800000`` (established as code; chips ``devices/montecito/README.md``, section "The processor id in r33"). Against: what a part holds in bit 17 and in bits 20:19, and what the processor-type word reads beside one, is unknown. Madison types keep plain storage and take the slice from MSR 1559.
      - MSR 1176 and ``0x2_2011_0010`` read on a 9000-series part in an Altix 4700, or ``cr.lid`` of its second processor.
+   * - On a Montecito-class CPU type, while MSR 616 bit 41 is set, a range tag write (MSR 522 command ``0x8406``, MSR 521 state 3, MSR 520 lines 0 to ``0x7ff``) puts 256 KiB of zero-filled RAM at the tag's address for one CPU, and clearing MSR 616 bit 41 drops it with no write-back
+     - ``arch/cache-array.c``, ``arch/system.c``
+     - Approximation. For: the SAL's table builder at ``0x1000000`` swaps entries in place on every CPU, so with one shared table each CPU reads the other's swap and faults, and the PAL asks for private memory there with PAL call 520 (chips ``53286ffc8a50``, ``devices/shub/shub2-to-shell.md`` section 4d); the command, the registers and the order of the writes are what a model boot of PAL_B 9.68 wrote (observed in a trace; the model reads them from the PAL's own writes). Against: that the range is private on a part is inferred; the L3 arrays are not modelled, the tag's parity bits and the data the PAL writes are ignored, the way size is always 256 KiB, and MSR 480 bits 17, 32 and 33, which the PAL also sets, are plain storage. Madison types keep their own rule above and ignore MSR 616.
+     - A description of PAL procedure 520 for the Montecito PAL, or a read of the range on a part from two CPUs.
    * - MSR 1632 to 1635 writes are accepted and discarded
      - ``arch/system.c``
      - Approximation. For: the firmware writes them and nothing reads them. Against: their function is unknown.

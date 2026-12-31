@@ -7465,6 +7465,148 @@ static void test_l3_way_is_private_to_each_cpu(void)
 }
 
 /*
+ * PAL 520 as PAL_B 9.68 writes it (from a boot trace): MSR 616 bit 41 on, one
+ * range tag write (0x8406, state 3, lines 0 to 0x7ff), bit 41 off.
+ */
+#define P520_BASE      0x1000000ULL
+#define P520_MODE_ON   0x0100020001000800ULL
+#define P520_MODE_OFF  0x0100000001000000ULL
+#define P520_TAG_WORD  (((P520_BASE >> 20) << 24) | 0xab)
+#define P520_WHERE     0x7ff00000ULL
+#define P520_CMD       0x8406000000000000ULL
+
+static void p520_range_write(CaProgram *p, uint64_t word, uint64_t where,
+                             uint64_t cmd)
+{
+    ca_msr_set(p, 521, word);
+    ca_msr_set(p, 520, where);
+    ca_msr_set(p, 522, cmd);
+    ca_mword(p);
+}
+
+static void p520_install(CaProgram *p)
+{
+    p520_range_write(p, P520_TAG_WORD, P520_WHERE, P520_CMD);
+}
+
+/* The PAL's invalidate sweep: state 0 over every line of every way. */
+static void p520_sweep(CaProgram *p)
+{
+    p520_range_write(p, 0, 0x1ffffffffULL, 0x8406001030700000ULL);
+}
+
+/* Replays the PAL's order, with an install out of order and a repeat. */
+static void p520_single(const char *cpu, bool expect_private)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 64M -accel tcg -S "
+                                "-action panic=pause "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    CaProgram p = { .s = s, .at = 0x2000, .slot = 0 };
+    uint64_t out[9];
+
+    qtest_writeq(s, P520_BASE, 0x77);
+    qtest_writeq(s, P520_BASE + 0x40000, 0x88);
+    step(s, &p.at, adds(10, 4096, 0));
+    load_const(s, &p.at, 8, 0x1c10, P520_BASE);
+    l3_report(&p, 11);                  /* 0: RAM */
+    p520_install(&p);
+    l3_report(&p, 11);                  /* 1: bit 41 clear: RAM */
+    ca_msr_set(&p, 616, P520_MODE_ON);
+    p520_sweep(&p);
+    l3_report(&p, 11);                  /* 2: the sweep maps nothing */
+    p520_install(&p);
+    l3_report(&p, 11);                  /* 3: zero-filled */
+    step(s, &p.at, adds(9, 0x55, 0));
+    step(s, &p.at, st8(8, 9));
+    l3_report(&p, 11);                  /* 4 */
+    load_const(s, &p.at, 8, 0x1c20, P520_BASE + 0x3fff8);
+    step(s, &p.at, adds(9, 0x66, 0));
+    step(s, &p.at, st8(8, 9));
+    l3_report(&p, 11);                  /* 5: the last dword */
+    load_const(s, &p.at, 8, 0x1c30, P520_BASE + 0x40000);
+    l3_report(&p, 11);                  /* 6: just past the range: RAM */
+    p520_install(&p);                   /* a nested enable installs again */
+    load_const(s, &p.at, 8, 0x1c10, P520_BASE);
+    l3_report(&p, 11);                  /* 7: kept */
+    ca_msr_set(&p, 616, P520_MODE_OFF);
+    l3_report(&p, 11);                  /* 8: gone, nothing written back */
+    ca_finish(&p, 9, out);
+    g_assert_cmphex(out[0], ==, 0x77);
+    g_assert_cmphex(out[1], ==, 0x77);
+    g_assert_cmphex(out[2], ==, 0x77);
+    g_assert_cmphex(out[3], ==, expect_private ? 0 : 0x77);
+    g_assert_cmphex(out[4], ==, 0x55);
+    g_assert_cmphex(out[5], ==, 0x66);
+    g_assert_cmphex(out[6], ==, 0x88);
+    g_assert_cmphex(out[7], ==, 0x55);
+    g_assert_cmphex(out[8], ==, expect_private ? 0x77 : 0x55);
+}
+
+static void test_pal520_range_follows_the_enable_on_montecito(void)
+{
+    p520_single("montecito-9050", true);
+    p520_single("montvale-9140n", true);
+}
+
+/* Madison has its own enable (MSR 1504); MSR 616 and command 0x8406 do nothing. */
+static void test_pal520_range_is_absent_on_madison(void)
+{
+    p520_single("madison-1600-3m", false);
+}
+
+/* Store an own value 2000 times, sum the reads, end the range, report. */
+static void p520_private_program(QTestState *s, uint64_t at, uint64_t own,
+                                 uint64_t result)
+{
+    CaProgram p = { .s = s, .at = at, .slot = 0 };
+
+    step(s, &p.at, adds(10, 4096, 0));
+    load_const(s, &p.at, 8, 0x1c10, P520_BASE);
+    ca_msr_set(&p, 616, P520_MODE_ON);
+    p520_install(&p);
+    step(s, &p.at, adds(9, 1999, 0));
+    step(s, &p.at, adds(14, own, 0));
+    step(s, &p.at, adds(20, 0, 0));
+    bundle(s, p.at, 1, NOP, (UINT64_C(0x2a) << 27) | (UINT64_C(65) << 20) |
+           (UINT64_C(9) << 13), NOP);
+    p.at += 16;
+    bundle(s, p.at, 1, st8(8, 14), NOP, NOP);
+    p.at += 16;
+    bundle(s, p.at, 1, ld8(11, 8), NOP, NOP);
+    p.at += 16;
+    bundle(s, p.at, 0x11, NOP, add(20, 20, 11), branch(-32) | (5 << 6));
+    p.at += 16;
+    ca_msr_set(&p, 616, P520_MODE_OFF);
+    step(s, &p.at, adds(18, result, 0));
+    bundle(s, p.at, 1, st8(18, 20), adds(19, 0x42, 0), adds(21, result + 8, 0));
+    p.at += 16;
+    bundle(s, p.at, 1, st8(21, 19), NOP, NOP);
+    bundle(s, p.at + 16, 0x11, NOP, NOP, branch(0));
+}
+
+/* The SAL's table builder runs on every CPU; each must see its own range. */
+static void p520_two_cpus(const char *cpu)
+{
+    QTestState *s = qtest_initf("-machine x-shub1-test -smp 2 -cpu %s "
+                                "-accel tcg,thread=multi -S "
+                                "-device loader,addr=0x2000,cpu-num=0 "
+                                "-device loader,addr=0x4000,cpu-num=1", cpu);
+
+    p520_private_program(s, 0x2000, 0x11, 0x1000);
+    p520_private_program(s, 0x4000, 0x22, 0x1100);
+    smp_wait_markers(s, 0x1008, 0x1108);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 2000 * 0x11);
+    g_assert_cmphex(qtest_readq(s, 0x1100), ==, 2000 * 0x22);
+    qtest_quit(s);
+}
+
+static void test_pal520_range_is_private_to_each_cpu_on_montecito(void)
+{
+    p520_two_cpus("montecito-9050");
+    p520_two_cpus("montvale-9140n");
+}
+
+/*
  * The PAL's timer round: read the ITC, set it and cr.itm 100 ticks ahead, then
  * rewind the ITC and spin on it. The vector must arrive exactly once, before
  * the spin's exit is seen, and not again when the ITC has passed cr.itm.
@@ -8171,6 +8313,12 @@ int main(int argc, char **argv)
                    test_l3_way_does_not_survive_a_reset);
     qtest_add_func("ia64/l3-way-is-private-to-each-cpu",
                    test_l3_way_is_private_to_each_cpu);
+    qtest_add_func("ia64/pal520-range-follows-the-enable-on-montecito",
+                   test_pal520_range_follows_the_enable_on_montecito);
+    qtest_add_func("ia64/pal520-range-is-absent-on-madison",
+                   test_pal520_range_is_absent_on_madison);
+    qtest_add_func("ia64/pal520-range-is-private-to-each-cpu-on-montecito",
+                   test_pal520_range_is_private_to_each_cpu_on_montecito);
     qtest_add_func("ia64/interval-timer-round-delivers-exactly-once",
                    test_interval_timer_round_delivers_exactly_once);
     qtest_add_data_func("ia64/due-interval-timer-match-survives-itm-write",

@@ -146,6 +146,7 @@ static const struct {
 
 #define L3W_CMD_DATA_WRITE 0x8304   /* command bits 63:48 */
 #define L3W_CMD_TAG_WRITE  0x8306
+#define L3P_CMD_RANGE_TAG  0x8406   /* the PAL 520 range install, below */
 #define L3W_LINE_BYTES     128
 #define L3W_TAG_SHIFT      20       /* the tag is address bits 49:20 */
 #define L3W_DATA_MSR       576      /* quadword j: 576 + 8 * (j / 4) + j % 4 */
@@ -195,6 +196,10 @@ void ia64_family20_array_command(CPUIA64State *env, uint64_t cmd)
     uint64_t *line;
 
     if (!cpu->l3_window_lines) {
+        return;
+    }
+    if ((cmd >> 48) == L3P_CMD_RANGE_TAG) {
+        ia64_family20_pal520_range(env);
         return;
     }
     if ((cmd >> 48) == L3W_CMD_TAG_WRITE) {
@@ -635,21 +640,12 @@ void ia64_cache_array_msr1504(CPUIA64State *env, uint64_t old, uint64_t value)
     }
 }
 
-static void l3_way_range(CPUIA64State *env, uint64_t cmd)
+static void l3_way_map(CPUIA64State *env, unsigned way, uint64_t base,
+                       unsigned state)
 {
     IA64CPU *cpu = env_archcpu(env);
-    uint64_t first = ia64_system_peek_msr(env, IA64_MSR_CA_ADDR) & 0xffff;
-    uint64_t word = ia64_system_peek_msr(env, L3_MSR_TAG);
-    unsigned way = first >> 11;
-    unsigned state = word & 7;
-    uint64_t base = (word >> 22) << L3_TAG_SHIFT;
     bool locked = bql_locked();
 
-    /* Only a whole way is modelled. */
-    if (way >= IA64_L3_WAYS || (first & 0x7ff) ||
-        (cmd & 0xffff) != (first | 0x7ff) || state != 3) {
-        return;
-    }
     if (!locked) {
         bql_lock();
     }
@@ -665,6 +661,57 @@ static void l3_way_range(CPUIA64State *env, uint64_t cmd)
     trace_ia64_l3_way(CPU(cpu)->cpu_index, way, base, state);
     if (!locked) {
         bql_unlock();
+    }
+}
+
+static void l3_way_range(CPUIA64State *env, uint64_t cmd)
+{
+    uint64_t first = ia64_system_peek_msr(env, IA64_MSR_CA_ADDR) & 0xffff;
+    uint64_t word = ia64_system_peek_msr(env, L3_MSR_TAG);
+    unsigned way = first >> 11;
+    unsigned state = word & 7;
+    uint64_t base = (word >> 22) << L3_TAG_SHIFT;
+
+    /* Only a whole way is modelled. */
+    if (way >= IA64_L3_WAYS || (first & 0x7ff) ||
+        (cmd & 0xffff) != (first | 0x7ff) || state != 3) {
+        return;
+    }
+    l3_way_map(env, way, base, state);
+}
+
+/* Approximation (family 0x20): PAL 520's way is zero-filled CPU memory. */
+#define L3P_LINES_SHIFT   20
+
+void ia64_family20_pal520_range(CPUIA64State *env)
+{
+    IA64CPU *cpu = env_archcpu(env);
+    uint64_t word = ia64_system_peek_msr(env, IA64_MSR_ARRAY_DATA);
+    uint64_t where = ia64_system_peek_msr(env, 520);
+    unsigned way = extract64(where, 13, 4);
+    uint64_t base = extract64(word, 24, 30) << L3W_TAG_SHIFT;
+
+    /* The state 0 sweeps and a partial range are not the PAL 520 install. */
+    if (!(ia64_system_peek_msr(env, IA64_MSR_PAL520_MODE) &
+          IA64_MSR_PAL520_MODE_BIT) ||
+        (word & 7) != 3 || extract64(where, 0, 13) ||
+        extract64(where, L3P_LINES_SHIFT, 11) != 0x7ff) {
+        return;
+    }
+    /* A nested enable repeats the install: keep what the first one holds. */
+    if (cpu->l3_way[way].enabled && cpu->l3_way[way].addr == base) {
+        return;
+    }
+    l3_way_map(env, way, base, 3);
+}
+
+/* The last PAL 520 disable clears MSR 616 bit 41; the way goes with it. */
+void ia64_family20_pal520_mode(CPUIA64State *env, uint64_t old,
+                               uint64_t value)
+{
+    if ((old & IA64_MSR_PAL520_MODE_BIT) &&
+        !(value & IA64_MSR_PAL520_MODE_BIT)) {
+        ia64_cpu_drop_l3_ways(env_archcpu(env));
     }
 }
 
