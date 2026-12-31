@@ -68,6 +68,10 @@ void ia64_system_reset_dahr(CPUIA64State *env);
 /* Family 0x20: the lock between the two threads of a core, taken by a read. */
 #define IA64_MSR_THREAD_LOCK     432
 #define IA64_MSR_THREAD_ID       763
+/* Family 0x20: bits 11:8 are the position PAL steps to 10 (meaning unknown). */
+#define IA64_MSR_POSITION        684
+#define IA64_MSR_POSITION_MASK   0xf00ULL
+#define IA64_MSR_POSITION_TEN    0xa00ULL
 /* Family 0x20: free-running count PAL polls for settle delays (unit unknown). */
 #define IA64_MSR_FREE_RUN        1163
 /* Family 0x20: MSR 755 bit 16 makes PAL wait for the sibling thread. */

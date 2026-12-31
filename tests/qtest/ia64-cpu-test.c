@@ -3238,6 +3238,34 @@ static void test_msr432_is_storage_on_madison(void)
     qtest_quit(s);
 }
 
+/*
+ * Family 0x20: MSR 684 bits 11:8 read 10 (the position PAL steps to); the
+ * other bits read back what was written.
+ */
+static void test_msr684_position_reads_ten_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = run_msr_write_read(types[i], 684,
+                                           (1ULL << 48) | (1ULL << 42) | 0x5ff);
+
+        run_to_marker_at(s, 0x1008);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==,
+                        (1ULL << 48) | (1ULL << 42) | 0xaff);
+        qtest_quit(s);
+    }
+}
+
+static void test_msr684_is_storage_on_madison(void)
+{
+    QTestState *s = run_msr_write_read("madison-1600-3m", 684, 0x5ff);
+
+    run_to_marker_at(s, 0x1008);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x5ff);
+    qtest_quit(s);
+}
+
 static uint64_t mov_to_br(unsigned b1, unsigned r2);
 
 /*
@@ -7893,6 +7921,10 @@ int main(int argc, char **argv)
                    test_msr432_is_a_thread_lock_on_montecito);
     qtest_add_func("ia64/msr432-is-storage-on-madison",
                    test_msr432_is_storage_on_madison);
+    qtest_add_func("ia64/msr684-position-reads-ten-on-montecito",
+                   test_msr684_position_reads_ten_on_montecito);
+    qtest_add_func("ia64/msr684-is-storage-on-madison",
+                   test_msr684_is_storage_on_madison);
     qtest_add_func("ia64/msr1163-counts-on-montecito",
                    test_msr1163_counts_on_montecito);
     qtest_add_func("ia64/msr1163-is-storage-on-madison",

@@ -1142,6 +1142,10 @@ rating, the evidence for and against and what would settle it.
      - ``arch/system.c``
      - Approximation. For: PAL's wait loop (PAL_B 9.68 ``0xff9b0a70`` to ``0xff9b0b1c``, 1.14 near ``0xffa7a950``) reads MSR 432 and spins for ever when bit 0 is set and bit 1 names its own thread; its check (``0xff9b4760``) spins unless a later read returns ``1 | thread << 1``; every constant-index write stores 0 (established as code); that a read takes the lock is inferred, because nothing else explains a check that passes after only reads (chips ``devices/montecito/README.md``, section "MSR 432"). The lock is per CPU, which fits a model of one thread per core. Against: it rests on this code alone, a write other than 0 is plain storage, and the reset value and the scope beyond the two threads are unknown. A constant 1 here sent both PAL_B spins at ``0xff9b0af0`` and ``0xffa7a9d0``. Madison types keep plain storage.
      - Two reads of MSR 432 on a 9000-series part, the second from the other thread.
+   * - On a Montecito-class CPU type MSR 684 bits 11:8 read 10; the other bits read back as written
+     - ``arch/system.c``
+     - Approximation. For: PAL_B 9.68 ``0xff9b25d0`` to ``0xff9b269c`` (1.14 ``0xffa7c850`` to ``0xffa7c91c``) loops until the field reads 10, pulsing bit 48 with bit 49 set when the field is below 10 and clear when above, and no write of MSR 684 changes the field (established as code); that hardware moves it one step per pulse is inferred (chips ``devices/montecito/README.md``, section "MSR 684"). Against: the register's meaning and reset value are unknown, so the model does not step it and reads the target at once, and whether it is per thread or per core is unknown. Madison types keep plain storage.
+     - An Intel document naming the register, or a read of it on a 9000-series part.
    * - MSR 1632 to 1635 writes are accepted and discarded
      - ``arch/system.c``
      - Approximation. For: the firmware writes them and nothing reads them. Against: their function is unknown.

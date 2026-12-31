@@ -889,6 +889,14 @@ static uint64_t ia64_thread_lock_read(CPUIA64State *env, uint64_t value)
     return value;
 }
 
+/* Approximation: MSR 684 bits 11:8 read 10, where PAL's loop ends. */
+static uint64_t ia64_position_read(uint64_t value)
+{
+    warn_report_once("ia64: MSR 684 bits 11:8 read 10 (an approximation: the"
+                     " register is unknown)");
+    return (value & ~IA64_MSR_POSITION_MASK) | IA64_MSR_POSITION_TEN;
+}
+
 /* Approximation: the rate of MSR 1163 is unknown; PAL needs 100000 quickly. */
 #define IA64_FREE_RUN_NS_PER_COUNT 10
 
@@ -919,6 +927,9 @@ uint64_t ia64_system_read_msr(CPUIA64State *env, uint64_t index)
     }
     if (index == IA64_MSR_THREAD_LOCK && ia64_env_family_0x20(env)) {
         value = ia64_thread_lock_read(env, value);
+    }
+    if (index == IA64_MSR_POSITION && ia64_env_family_0x20(env)) {
+        value = ia64_position_read(value);
     }
     if (index == IA64_MSR_FREE_RUN && ia64_env_family_0x20(env)) {
         value = ia64_free_run_read();
