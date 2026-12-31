@@ -870,6 +870,19 @@ make; the board answers the four words above and nothing else.
   (:re:`chips devices/tvo/guest-software.md#request-80-bus-sequence
   @4e34e48d22dc; software expectation; software`; that the late ``0x40``
   refuses a 129th byte is *inferred*).
+- The option's channel is the one after the display channels, named by chip
+  id ``0x5e``, and exists from start-up: the firmware makes it from the
+  option type alone and does not ask whether the chip answers. It answers
+  requests 19 (channel configuration read) and 21 (resize read) for that id
+  before any format is loaded, and the X server sends both while it starts
+  and waits for the replies. Bit 10 of the configuration's first word marks
+  a TVO's channel (:re:`kona devices/dg/tvo-option.md#8-the-channel-and-the-requests-about-it
+  @aa9658b39ff8; software expectation; software`). Of the replies before a
+  format load, the resize offset and size (0, 0, 1280, 1024) are in that
+  reading and most of the other zero words are *inferred* there.
+  Limitation: the firmware keeps records for ``0x5f`` and ``0x60`` as well;
+  the model has the one channel, and a request that names either is logged
+  and changes nothing.
 - The identity word is the GVO's ``0xf9311002`` with option type 3 in bits
   21-19, ``0xf9191002``, and the option mask is ``0x40`` (*software
   expectation*, above). The high byte ``0xf9`` is the rack capture's, an
