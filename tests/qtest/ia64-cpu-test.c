@@ -986,17 +986,18 @@ static void test_reserved_words_run_in_ram(void)
 
 /*
  * The reserved B word returns from interruption: IP from cr.iip, PSR from
- * cr.ipsr, and cr.ifs is ignored.
+ * cr.ipsr, and Madison ignores cr.ifs.
  */
-static bool run_reserved_b(uint64_t at, bool *frame_kept)
+static bool run_reserved_b(const char *cpu, uint64_t at, uint64_t ifs,
+                           bool *frame_kept)
 {
-    QTestState *s = noop_vm("madison-1600-3m", at - 0x60);
+    QTestState *s = noop_vm(cpu, at - 0x60);
     /* A loaded host can take seconds to start the guest. */
     int64_t deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
     bool ran = false;
 
-    /* cr.ifs with v set and a frame of 5, which a plain rfi would install. */
-    qtest_writeq(s, 0x1100, (UINT64_C(1) << 63) | 5);
+    /* With v set a plain rfi installs cr.ifs's frame in place of sof 96. */
+    qtest_writeq(s, 0x1100, ifs);
     bundle(s, at - 0x60, 1, adds(8, 0x18, 0), adds(9, 0x1800, 0),
            adds(10, 0x1000, 0));
     bundle(s, at - 0x50, 1, to_cr(16, 8), adds(13, 0x42, 0),
@@ -1027,7 +1028,7 @@ static bool run_reserved_b(uint64_t at, bool *frame_kept)
     if (ran) {
         g_autofree char *registers = qtest_hmp(s, "info registers");
 
-        *frame_kept = strstr(registers, "CFM: sof=5 ") == NULL;
+        *frame_kept = strstr(registers, "CFM: sof=96 ") != NULL;
         g_assert_nonnull(strstr(registers, "PSR: 0x0000000000000018"));
     }
     qtest_quit(s);
@@ -1038,8 +1039,26 @@ static void test_reserved_b_word_returns_from_interruption(void)
 {
     bool frame_kept = false;
 
-    g_assert_true(run_reserved_b(0xffed51c0, &frame_kept));
+    g_assert_true(run_reserved_b("madison-1600-3m", 0xffed51c0,
+                                 (UINT64_C(1) << 63) | 5, &frame_kept));
     g_assert_true(frame_kept);
+}
+
+/* Family 0x20 off cr.iip 0xff000000 is rfi: the frame moves only if ifs.v. */
+static void test_reserved_b_word_is_rfi_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9140n" };
+    bool frame_kept;
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        frame_kept = true;
+        g_assert_true(run_reserved_b(types[i], 0xffed51c0, UINT64_C(1) << 63,
+                                     &frame_kept));
+        g_assert_false(frame_kept);
+        frame_kept = false;
+        g_assert_true(run_reserved_b(types[i], 0xffed51c0, 5, &frame_kept));
+        g_assert_true(frame_kept);
+    }
 }
 
 /* The cache-line word of the PAL flush loops (opcode 1, x6 0x36, r3 = r28). */
@@ -3339,18 +3358,6 @@ static QTestState *b_word_program(const char *cpu, uint64_t iip,
     return b_word_program_with(cpu, iip, r5val, "");
 }
 
-static bool b_word_faulted(QTestState *s)
-{
-    int64_t deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
-
-    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
-    while (qtest_readq(s, 0x1100) != 0x77 &&
-           g_get_monotonic_time() < deadline) {
-        g_usleep(1000);
-    }
-    return qtest_readq(s, 0x1100) == 0x77;
-}
-
 /*
  * Family 0x20, cr.iip 0xff000000 and r5 2: the word is PAL_A's PAL_B check;
  * r8 becomes 0, PSR is not loaded from cr.ipsr, and execution goes to b0.
@@ -3391,17 +3398,6 @@ static void test_b_word_accepts_patch_calls_on_montecito(void)
     }
 }
 
-/* Any other cr.iip is not the service: Illegal Operation as before. */
-static void test_b_word_elsewhere_faults_on_montecito(void)
-{
-    QTestState *s = b_word_program("montecito-9050", 0x1900, 2);
-
-    g_assert_true(b_word_faulted(s));
-    g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
-    g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0);
-    qtest_quit(s);
-}
-
 /* cr.iip 0xff000000 alone picks the service; r5 outside 2, 4, 6 is logged. */
 static void test_b_word_service_ignores_r5_on_montecito(void)
 {
@@ -3428,6 +3424,25 @@ static void test_b_word_service_ignores_r5_on_montecito(void)
         g_assert_true(g_file_get_contents(log_file, &log, NULL, NULL));
         g_assert_nonnull(strstr(log, "service call with r5"));
         unlink(log_file);
+    }
+}
+
+/* Off cr.iip 0xff000000 the word is rfi: PSR from cr.ipsr, no fault, no r8. */
+static void test_b_word_returns_to_iip_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9140n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = b_word_program(types[i], 0x1900, 0x1003);
+        g_autofree char *registers = NULL;
+
+        run_to_marker_at(s, 0x1010);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x55);
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
+        g_assert_cmphex(qtest_readq(s, 0x1100), ==, 0);
+        registers = qtest_hmp(s, "info registers");
+        g_assert_nonnull(strstr(registers, "PSR: 0x0000000000000018"));
+        qtest_quit(s);
     }
 }
 
@@ -7989,10 +8004,10 @@ int main(int argc, char **argv)
                    test_b_word_accepts_pal_b_on_montecito);
     qtest_add_func("ia64/b-word-accepts-patch-calls-on-montecito",
                    test_b_word_accepts_patch_calls_on_montecito);
-    qtest_add_func("ia64/b-word-elsewhere-faults-on-montecito",
-                   test_b_word_elsewhere_faults_on_montecito);
     qtest_add_func("ia64/b-word-service-ignores-r5-on-montecito",
                    test_b_word_service_ignores_r5_on_montecito);
+    qtest_add_func("ia64/b-word-returns-to-iip-on-montecito",
+                   test_b_word_returns_to_iip_on_montecito);
     qtest_add_func("ia64/b-word-returns-to-iip-on-madison",
                    test_b_word_returns_to_iip_on_madison);
     qtest_add_func("ia64/sapic-id-is-the-platform-assignment",
@@ -8090,6 +8105,8 @@ int main(int argc, char **argv)
     qtest_add_func("ia64/rfi-enters-ipsr-at-iip", test_rfi_enters_ipsr_at_iip);
     qtest_add_func("ia64/reserved-b-word-returns-from-interruption",
                    test_reserved_b_word_returns_from_interruption);
+    qtest_add_func("ia64/reserved-b-word-is-rfi-on-montecito",
+                   test_reserved_b_word_is_rfi_on_montecito);
     qtest_add_func("ia64/bad-access-stops-at-the-load",
                    test_bad_access_stops_at_the_load);
     qtest_add_func("ia64/bria-service-continues", test_bria_service_continues);

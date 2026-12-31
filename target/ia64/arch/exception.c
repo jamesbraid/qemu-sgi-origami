@@ -239,6 +239,7 @@ void ia64_reserved_noop(CPUIA64State *env, uint64_t ip, uint32_t slot,
 /*
  * Approximation (family 0x20): with cr.iip 0xff000000 the word is a call into
  * the processor; it checks and loads nothing: r8 = 0, PSR kept, go to b0.
+ * Any other cr.iip runs it as rfi; any extra effect of the word is left out.
  */
 #define IA64_PAL_B_SERVICE_IIP 0xff000000ULL
 
@@ -249,12 +250,11 @@ static bool ia64_pal_b_service_r5(uint64_t r5)
 
 void ia64_family20_b_word(CPUIA64State *env, uint64_t ip, uint32_t slot)
 {
-    if (env->cr_iip != IA64_PAL_B_SERVICE_IIP) {
-        env->ip = ip;
-        ia64_raise_exception(env, IA64_EXCP_ILLEGAL, ip, IA64_PAL_RESERVED_B,
-                             slot);
-    }
     ia64_reserved_noop(env, ip, slot, IA64_PAL_RESERVED_B);
+    if (env->cr_iip != IA64_PAL_B_SERVICE_IIP) {
+        ia64_rfi(env, ip, slot);
+        return;
+    }
     if (!ia64_pal_b_service_r5(env->gr[5])) {
         qemu_log_mask(LOG_UNIMP, "ia64: B word service call with r5=0x%"
                       PRIx64 " at ip=0x%" PRIx64 ", not 2, 4 or 6\n",
