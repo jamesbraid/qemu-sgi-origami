@@ -148,6 +148,8 @@ void ia64_cpu_dump_state(CPUState *cs, FILE *f, int flags)
         " TPR: 0x%016" PRIx64 " EOI: 0x%016" PRIx64 "\n",
         cpu->env.cr_dcr, cpu->env.cr_itm, cpu->env.cr[IA64_CR_ITV],
         cpu->env.cr[IA64_CR_SAPIC_TPR], cpu->env.cr[IA64_CR_SAPIC_EOI]);
+    qemu_fprintf(f, "CR.LID: 0x%016" PRIx64 " cpu_index: %d\n",
+                 cpu->env.cr[IA64_CR_SAPIC_LID], cs->cpu_index);
     qemu_fprintf(f, "ITM armed: %d\n", cpu->env.interrupt.itm_armed);
     qemu_fprintf(f, "SAPIC XTP: %02x\n", ia64_sapic_get_xtp(CPU(cpu)));
     qemu_fprintf(
