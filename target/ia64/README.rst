@@ -140,9 +140,9 @@ expectation*; chips ``devices/shub/shub2.md`` and ``devices/shub/prom-reset.md``
 at ``f3955d44fb60``, read at that revision on the forge). No processor may
 report that value; ``tests/qtest/ia64-cpu-test.c`` pins it.
 
-No firmware bytes, synthetic PAL reply or SAL entry shortcut is part of this
-target. The Madison model does, however, know what the stock firmware looks
-for, as a modelling approximation and not as hardware behaviour:
+No firmware bytes are part of this target. The Madison model does, however,
+know what the stock firmware looks for, as a modelling approximation and not
+as hardware behaviour:
 
 * ``ia64_madison_msr_read`` (``arch/system.c``) returns values that the PAL
   checks for, such as a completion bit in MSR 1212 and the L3 way mask in MSR
