@@ -897,6 +897,17 @@ static uint64_t ia64_position_read(uint64_t value)
     return (value & ~IA64_MSR_POSITION_MASK) | IA64_MSR_POSITION_TEN;
 }
 
+/*
+ * Approximation: one core per CPU. Bit 4 of MSR 1182 reads 1 whatever PAL
+ * wrote, so PAL skips the two-core meeting and reports one core.
+ */
+static uint64_t ia64_core_disable_read(uint64_t value)
+{
+    warn_report_once("ia64: MSR 1182 bit 4 reads 1 (an approximation: one core"
+                     " per CPU is modelled)");
+    return value | IA64_MSR_CORE1_DISABLE;
+}
+
 /* Approximation: the rate of MSR 1163 is unknown; PAL needs 100000 quickly. */
 #define IA64_FREE_RUN_NS_PER_COUNT 10
 
@@ -930,6 +941,9 @@ uint64_t ia64_system_read_msr(CPUIA64State *env, uint64_t index)
     }
     if (index == IA64_MSR_POSITION && ia64_env_family_0x20(env)) {
         value = ia64_position_read(value);
+    }
+    if (index == IA64_MSR_CORE_DISABLE && ia64_env_family_0x20(env)) {
+        value = ia64_core_disable_read(value);
     }
     if (index == IA64_MSR_FREE_RUN && ia64_env_family_0x20(env)) {
         value = ia64_free_run_read();

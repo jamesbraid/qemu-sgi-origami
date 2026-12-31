@@ -72,6 +72,9 @@ void ia64_system_reset_dahr(CPUIA64State *env);
 #define IA64_MSR_POSITION        684
 #define IA64_MSR_POSITION_MASK   0xf00ULL
 #define IA64_MSR_POSITION_TEN    0xa00ULL
+/* Family 0x20: bits 4:3 disable cores 1 and 0; PAL reports the cores left. */
+#define IA64_MSR_CORE_DISABLE    1182
+#define IA64_MSR_CORE1_DISABLE   (1ULL << 4)
 /* Family 0x20: free-running count PAL polls for settle delays (unit unknown). */
 #define IA64_MSR_FREE_RUN        1163
 /* Family 0x20: MSR 755 bit 16 makes PAL wait for the sibling thread. */

@@ -3266,6 +3266,32 @@ static void test_msr684_is_storage_on_madison(void)
     qtest_quit(s);
 }
 
+/*
+ * Family 0x20: MSR 1182 bit 4 (core 1 disabled) reads 1 after PAL writes 0,
+ * so PAL meets no second core and reports one; other bits read back.
+ */
+static void test_msr1182_core1_reads_disabled_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = run_msr_write_read(types[i], 1182, 0x2a2);
+
+        run_to_marker_at(s, 0x1008);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x2b2);
+        qtest_quit(s);
+    }
+}
+
+static void test_msr1182_is_storage_on_madison(void)
+{
+    QTestState *s = run_msr_write_read("madison-1600-3m", 1182, 0x2a2);
+
+    run_to_marker_at(s, 0x1008);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x2a2);
+    qtest_quit(s);
+}
+
 static uint64_t mov_to_br(unsigned b1, unsigned r2);
 
 /*
@@ -7925,6 +7951,10 @@ int main(int argc, char **argv)
                    test_msr684_position_reads_ten_on_montecito);
     qtest_add_func("ia64/msr684-is-storage-on-madison",
                    test_msr684_is_storage_on_madison);
+    qtest_add_func("ia64/msr1182-core1-reads-disabled-on-montecito",
+                   test_msr1182_core1_reads_disabled_on_montecito);
+    qtest_add_func("ia64/msr1182-is-storage-on-madison",
+                   test_msr1182_is_storage_on_madison);
     qtest_add_func("ia64/msr1163-counts-on-montecito",
                    test_msr1163_counts_on_montecito);
     qtest_add_func("ia64/msr1163-is-storage-on-madison",

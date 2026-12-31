@@ -1146,6 +1146,10 @@ rating, the evidence for and against and what would settle it.
      - ``arch/system.c``
      - Approximation. For: PAL_B 9.68 ``0xff9b25d0`` to ``0xff9b269c`` (1.14 ``0xffa7c850`` to ``0xffa7c91c``) loops until the field reads 10, pulsing bit 48 with bit 49 set when the field is below 10 and clear when above, and no write of MSR 684 changes the field (established as code); that hardware moves it one step per pulse is inferred (chips ``devices/montecito/README.md``, section "MSR 684"). Against: the register's meaning and reset value are unknown, so the model does not step it and reads the target at once, and whether it is per thread or per core is unknown. Madison types keep plain storage.
      - An Intel document naming the register, or a read of it on a 9000-series part.
+   * - On a Montecito-class CPU type MSR 1182 bit 4 reads 1 whatever PAL wrote, so each CPU is one core
+     - ``arch/system.c``
+     - Approximation. For: PAL_B 1.14 ``0xffa7b73c`` to ``0xffa7b74c`` (9.68 ``0xff9b165c``) skips the meeting of the two cores of a socket on MSR 1180 bit 21 when MSR 1182 bit 3 or 4 is set, and LOGICAL_TO_PHYSICAL reports two cores only when both stay 0 after PAL writes them (established as code); that bit 4 means core 1 is disabled is inferred (chips ``devices/montecito/README.md``, section "MSR 1180 and MSR 1182"). The model has no second core to run the meeting, and a CPU that is not paired would wait for ever. Against: the other bits are plain storage, and a real part reports two cores. The alternative is two cores sharing MSR 1180 and MSR 1166 with bit 15 of the MSR 1167 self-read set on core 1. Madison types keep plain storage.
+     - A trace of both cores of a socket through the meeting, or MSR 1182 read on a part.
    * - MSR 1632 to 1635 writes are accepted and discarded
      - ``arch/system.c``
      - Approximation. For: the firmware writes them and nothing reads them. Against: their function is unknown.
