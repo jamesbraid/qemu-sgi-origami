@@ -299,6 +299,13 @@ disk on ``scsi.0`` with a ``wwn``, then ``fs0:``, ``cd EFI\BOOT`` and
 ``BOOTIA64.EFI`` at the shell (in one model run; ``uname`` printed the 3.14
 kernel and the command ran).
 
+The two Montecito-class types, ``montecito-9050`` and ``montvale-9140n`` (the
+:ref:`Altix 350 page <altix350>` rates what the model supplies for them),
+booted the same disk the same way: the PROM counted 2 CPUs on 2 nodes and the
+kernel brought up 2 CPUs and printed ``altix login:``, in 3 of 3 starts of each
+(in model runs; nothing typed at the prompt; ``ia64-montecito-land-2026-12-31``).
+``/proc/cpuinfo`` was not read.
+
 T2/Linux with kernel 7.3.6 (``7.3.6-t2-epic1``) booted from a SAS disk to a
 login on ``ttySG0`` in 168 s, both processors online, after ``fs0:`` and
 ``EFI\BOOT\BOOTIA64.EFI`` (in one model run). ``mptsas`` attached the disk as
