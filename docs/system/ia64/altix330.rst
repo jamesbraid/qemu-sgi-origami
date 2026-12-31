@@ -294,6 +294,18 @@ traced, so their cause is unknown; the Altix 350 page's Guest time section
 explains part of one 350 boot's lines). The disk was installed once by a hand-typed launch (725
 packages, 3 h 15 min).
 
+With two processors the Debian 7 guest can stop at the end of the login
+prompt, until a Return or other console output: the guest's console driver
+reads the UART status before it takes its lock, and the PROM drops a chunk
+another processor hands it in that window. The race is the guest's and the
+PROM's, and the model loses nothing (:ref:`altix350`, the console chunk row;
+:ref:`altix3000`, "Open"). With nothing sent to the console, 8 of 15 starts
+stopped before the model speedups and 0 of 16 after them (an earlier set had
+11 of 74 on three configurations); 16 starts do not exclude a rate of several
+percent, and the shorter window makes the race rarer, not absent. With one
+processor it did not stop in 10 starts. The launcher's ``--wake-after`` sends
+one Return (evidence ``ia64-speed-2026-12-31``).
+
 Linux login in 6 of 6 earlier model runs on the 330 with a hand-rebuilt boot image,
 not installed from media (the first with an in-guest initrd rebuild, five with
 the initrd copied into the boot partition of the same disk), one processor,
