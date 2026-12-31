@@ -908,6 +908,23 @@ static uint64_t ia64_core_disable_read(uint64_t value)
     return value | IA64_MSR_CORE1_DISABLE;
 }
 
+/*
+ * Approximation: bit 17 reads 1 (r33 bits 2:1 are b20, b19) and bits 20:19
+ * hold the slice for SAL_A, which swaps them back; what a part reads is
+ * unknown.
+ */
+static uint64_t ia64_proc_id_read(IA64CPU *cpu, uint64_t value)
+{
+    uint64_t slice = (uint64_t)cpu->sapic_id >> 7 & 3;
+
+    warn_report_once("ia64: MSR 1176 bits 20:17 carry the slice (an"
+                     " approximation: what a part reads is unknown)");
+    value &= ~(IA64_MSR_PROC_ID_B19 | IA64_MSR_PROC_ID_B20);
+    return value | IA64_MSR_PROC_ID_LAYOUT |
+           (slice & 1) * IA64_MSR_PROC_ID_B20 |
+           (slice >> 1) * IA64_MSR_PROC_ID_B19;
+}
+
 /* Approximation: the rate of MSR 1163 is unknown; PAL needs 100000 quickly. */
 #define IA64_FREE_RUN_NS_PER_COUNT 10
 
@@ -950,6 +967,9 @@ uint64_t ia64_system_read_msr(CPUIA64State *env, uint64_t index)
     }
     if (index == IA64_MSR_SIBLING_SYNC && ia64_env_family_0x20(env)) {
         value = ia64_sibling_sync_read(env, value);
+    }
+    if (index == IA64_MSR_PROC_ID && ia64_env_family_0x20(env)) {
+        value = ia64_proc_id_read(cpu, value);
     }
     ia64_log_unimplemented_msr(env, index, value, false);
     return value;

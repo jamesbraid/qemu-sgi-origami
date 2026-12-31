@@ -349,6 +349,46 @@ static void test_msr1559_slice_follows_the_sapic_id(void)
     }
 }
 
+/*
+ * PAL_B builds r33 bits 3:0 from MSR 1176 bits 20:17 and SAL_A takes the slice
+ * from them (cr.lid = slice << 23), so the two CPUs must read different bits.
+ */
+static void test_msr1176_slice_follows_the_sapic_id(void)
+{
+    static const struct {
+        const char *type;
+        const char *id;
+        uint64_t bits;
+    } cases[] = {
+        { "montecito-9050", "0x0000", 0x20000 },
+        { "montecito-9050", "0x0080", 0x120000 },
+        { "montvale-9140n", "0x0000", 0x20000 },
+        { "montvale-9140n", "0x0080", 0x120000 },
+        { "madison-1600-3m", "0x0000", 0 },
+        { "madison-1600-3m", "0x0080", 0 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autofree char *args = g_strdup_printf(
+            "-machine none -cpu %s,sapic-id=%s -m 16M "
+            "-accel tcg -S -device loader,addr=0x2000,cpu-num=0",
+            cases[i].type, cases[i].id);
+        QTestState *s = qtest_init(args);
+        uint64_t at = 0x2000;
+
+        step(s, &at, adds(9, 1176, 0));
+        step(s, &at, adds(10, 4096, 0));
+        read_and_store(s, &at);
+        bundle(s, at, 1, adds(13, 0x42, 0), adds(10, 4352, 0), NOP);
+        at += 16;
+        bundle(s, at, 1, st8(10, 13), NOP, NOP);
+        bundle(s, at + 16, 0x11, NOP, NOP, branch(0));
+        run_to_marker_at(s, 0x1100);
+        g_assert_cmphex(qtest_readq(s, 0x1000) & 0x1a0000, ==, cases[i].bits);
+        qtest_quit(s);
+    }
+}
+
 /* The PAL's CPU test needs MSR 1559 bits 26:22 >= 8; the model says 16. */
 static void test_msr1559_clock_ratio(void)
 {
@@ -7998,6 +8038,8 @@ int main(int argc, char **argv)
                    test_reserved_word_in_virtual_mode);
     qtest_add_func("ia64/msr1559-slice-follows-the-sapic-id",
                    test_msr1559_slice_follows_the_sapic_id);
+    qtest_add_func("ia64/msr1176-slice-follows-the-sapic-id",
+                   test_msr1176_slice_follows_the_sapic_id);
     qtest_add_func("ia64/msr1559-clock-ratio", test_msr1559_clock_ratio);
     qtest_add_func("ia64/madison-cache-array-log",
                    test_madison_cache_array_log);

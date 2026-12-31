@@ -715,8 +715,8 @@ silicon is *unknown*. SHub 1 only has slices 0 and 2, which read 0 and 1 as
 before. The test that pinned the old halving used ids ``0x0200`` and
 ``0x0380``, slices 4 and 7, which no machine creates (the node builders make
 ids up to ``0x0100`` only; with the new mask ``0x0200`` wraps to 0). Family
-``0x20`` PALs take part of ``r33`` from MSR 1176 instead (*inferred*); that is
-not modelled, and the Madison models are the only ones these machines accept.
+``0x20`` PALs take part of ``r33`` from MSR 1176 instead; the Montecito-class
+types model that (see the approximation table).
 
 Before the change, a run of the stock SHub 2 PROM on the Altix 4700 was
 seen to return bits 21:19 = 0 for both processors, and CPU 1's ``cr.lid``
@@ -1158,6 +1158,10 @@ rating, the evidence for and against and what would settle it.
      - ``arch/system.c``
      - Approximation. For: PAL_B 1.14 ``0xffa7b73c`` to ``0xffa7b74c`` (9.68 ``0xff9b165c``) skips the meeting of the two cores of a socket on MSR 1180 bit 21 when MSR 1182 bit 3 or 4 is set, and LOGICAL_TO_PHYSICAL reports two cores only when both stay 0 after PAL writes them (established as code); that bit 4 means core 1 is disabled is inferred (chips ``devices/montecito/README.md``, section "MSR 1180 and MSR 1182"). The model has no second core to run the meeting, and a CPU that is not paired would wait for ever. Against: the other bits are plain storage, and a real part reports two cores. The alternative is two cores sharing MSR 1180 and MSR 1166 with bit 15 of the MSR 1167 self-read set on core 1. Madison types keep plain storage.
      - A trace of both cores of a socket through the meeting, or MSR 1182 read on a part.
+   * - On a Montecito-class CPU type MSR 1176 bit 17 reads 1 and bits 20:19 hold the slice from ``sapic-id`` bits 8:7: bit 20 is slice bit 0 and bit 19 is slice bit 1
+     - ``arch/system.c``
+     - Approximation. For: PAL_B 9.68 (``0xff9b481c`` to ``0xff9b4acc``) and 1.14 (``0xffa7ecec`` to ``0xffa7f0fc``) build ``r33`` bits 2:1 from bits 19 and 20 when bit 17 is set, and the SHub 2 SAL swaps them into ``cr.lid`` bits 24:23 when the processor-type word reads 0, so slices 0 and 1 read ``0x20000`` and ``0x120000`` and get ``cr.lid`` 0 and ``0x800000`` (established as code; chips ``devices/montecito/README.md``, section "The processor id in r33"). Against: what a part holds in bit 17 and in bits 20:19, and what the processor-type word reads beside one, is unknown. Madison types keep plain storage and take the slice from MSR 1559.
+     - MSR 1176 and ``0x2_2011_0010`` read on a 9000-series part in an Altix 4700, or ``cr.lid`` of its second processor.
    * - MSR 1632 to 1635 writes are accepted and discarded
      - ``arch/system.c``
      - Approximation. For: the firmware writes them and nothing reads them. Against: their function is unknown.
