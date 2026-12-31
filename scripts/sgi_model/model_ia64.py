@@ -199,6 +199,24 @@ def _pci_cards(model: dict, components: dict) -> list[dict]:
     return cards
 
 
+# The CPU type of each part the model offers beyond the Madison, by the
+# clock and cache its variant names.
+_CPU_TYPES = {("montecito", 1600, 12): "montecito-9050",
+              ("montvale", 1600, 9): "montvale-9140n"}
+
+
+def _processor(part: str, variant: dict) -> dict:
+    """The assembly of @variant of @part, as `-cpu` names it."""
+    clock, cache = variant["clock_mhz"], variant["cache_mib"]
+    cpu_type = (f"madison-{clock}-{cache}m" if part == "madison" else
+                _CPU_TYPES.get((part, clock, cache)))
+    if cpu_type is None:
+        raise CompileError(f"no CPU type for {part} at {clock} MHz with "
+                           f"{cache} MiB of cache")
+    return {"id": cpu_type, "kind": part.upper(),
+            "clock_hz": clock * 1000000, "cache_mib": cache}
+
+
 def compile_ia64(model: dict) -> dict:
     product = model["composition"]["product"]
     if product not in _PRODUCTS:
@@ -228,10 +246,8 @@ def compile_ia64(model: dict) -> dict:
                            "on a 330) and exactly 2048 MiB per node")
     variant = next(v for part in model["processors"]
                    if part["part"] == "madison" for v in part["variants"])
-    clock, cache = variant["clock_mhz"], variant["cache_mib"]
     payload = emulation["firmware_payload"]
-    processor = {"id": f"madison-{clock}-{cache}m", "kind": "MADISON",
-                 "clock_hz": clock * 1000000, "cache_mib": cache}
+    processor = _processor("madison", variant)
     result = {
         "name": product, "generation": "IA64",
         "description": emulation["display_description"],
@@ -252,6 +268,22 @@ def compile_ia64(model: dict) -> dict:
                       if c["kind"] == "storage-hba"],
         "supported_cpu_populations": supported,
     }
+    options = model["machine"].get("processor_options")
+    if options:
+        known = {(part["part"], v["clock_mhz"], v["cache_mib"])
+                 for part in model["processors"] for v in part["variants"]}
+        result["processor_options"] = []
+        for option in options:
+            key = (option["part"], option["clock_mhz"], option["cache_mib"])
+            assert key in known  # the resolver has checked it
+            result["processor_options"].append({
+                "assembly": _processor(option["part"], {
+                    "clock_mhz": key[1], "cache_mib": key[2]}),
+                "accepted_memory_mib": [2048],
+                "cpus_per_node": list(option["processors_per_node"])})
+        if result["processor_options"][0]["assembly"] != processor:
+            raise CompileError("the first offered processor is not the "
+                               "default")
     if product == "altix330":
         result["node_populations"] = _populations(
             model, [], [], 1, supported)

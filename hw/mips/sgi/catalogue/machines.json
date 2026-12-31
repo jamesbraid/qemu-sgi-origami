@@ -1019,6 +1019,16 @@
     "id": "madison-1600-3m", "default": true, "cpu-type": "madison-1600-3m", "clock-hz": 1600000000, "cache-mib": 3,
     "cpus-per-node": [2],
     "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   },
+   {
+    "id": "montecito-9050", "default": false, "cpu-type": "montecito-9050", "clock-hz": 1600000000, "cache-mib": 12,
+    "cpus-per-node": [2],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
+   },
+   {
+    "id": "montvale-9140n", "default": false, "cpu-type": "montvale-9140n", "clock-hz": 1600000000, "cache-mib": 9,
+    "cpus-per-node": [2],
+    "memory": {"accepted-mib": [2048], "default-mib": 2048}
    }
   ],
   "usb-input": false, "hostid-source": "address",

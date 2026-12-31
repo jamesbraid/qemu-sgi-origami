@@ -56,6 +56,23 @@
     "supported-cpu-populations": [{"cpus-per-node": [2]}],
     "grade": "inferred"
    }
+  ],
+  "processor-options": [
+   {
+    "assembly": {"id": "madison-1600-3m", "kind": "MADISON", "clock-hz": 1600000000, "cache-mib": 3},
+    "accepted-memory-mib": [2048],
+    "cpus-per-node": [2]
+   },
+   {
+    "assembly": {"id": "montecito-9050", "kind": "MONTECITO", "clock-hz": 1600000000, "cache-mib": 12},
+    "accepted-memory-mib": [2048],
+    "cpus-per-node": [2]
+   },
+   {
+    "assembly": {"id": "montvale-9140n", "kind": "MONTVALE", "clock-hz": 1600000000, "cache-mib": 9},
+    "accepted-memory-mib": [2048],
+    "cpus-per-node": [2]
+   }
   ]
  },
  "parts": {

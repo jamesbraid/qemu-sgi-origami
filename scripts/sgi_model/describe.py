@@ -15,6 +15,10 @@ from .model_compile import CompileError
 from .registry import AUDIO, HOSTID_SOURCES, USB_INPUT, clock_record
 
 
+# The processors named by their CPU type, not by a family and a clock.
+ITANIUM = ("MADISON", "MONTECITO", "MONTVALE")
+
+
 def processor_id(assembly: dict) -> str:
     """The assembly's own id, or one made from its part, clock and cache
     where the model file names only the socket it sits in."""
@@ -50,7 +54,7 @@ def processors(topologies: list[dict], cpus: list[int] | None = None
             allowed = choice.get("cpus_per_node") or counts
             entry = result.setdefault(processor_id(assembly), {
                 "id": processor_id(assembly), "default": not result,
-                "cpu-type": (assembly["id"] if assembly["kind"] == "MADISON"
+                "cpu-type": (assembly["id"] if assembly["kind"] in ITANIUM
                              else assembly["kind"]),
                 "clock-hz": assembly["clock_hz"],
                 "cache-mib": assembly["cache_mib"],

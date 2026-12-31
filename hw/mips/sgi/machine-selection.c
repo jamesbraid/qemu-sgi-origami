@@ -14,8 +14,10 @@
 /* An Itanium's id is its CPU model; a MIPS processor's is its part. */
 static const char *sgi_selection_model(const SGIModelProcessor *processor)
 {
-    return g_str_equal(processor->kind, "MADISON") ? processor->id :
-                                                     processor->kind;
+    return g_str_equal(processor->kind, "MADISON") ||
+           g_str_equal(processor->kind, "MONTECITO") ||
+           g_str_equal(processor->kind, "MONTVALE") ? processor->id :
+                                                      processor->kind;
 }
 
 bool sgi_selection_check_cpu(const SGIMachineBuild *build,

@@ -33,14 +33,26 @@ else:
   most 12 MiB, mapped at ``0xff400000``; a shorter one reads as erased past its
   end. It is not in ``node0-flash`` (:ref:`altix4700-flash`).
 
-The processor is ``madison-1600-3m``, an *approximation*: the one real 4700
-whose ``/proc/cpuinfo`` is held (hwloc's ``256ia64-64n2s2c`` test data) has
-family 32, model 1 parts at 1669 MHz. It was checked against the PROM's first
+The default processor is ``madison-1600-3m``, an *approximation*: the one real
+4700 whose ``/proc/cpuinfo`` is held (hwloc's ``256ia64-64n2s2c`` test data)
+has family 32, model 1 parts at 1669 MHz. It was checked against the PROM's first
 stage. The stage keys its table on CPUID register 3, and the model's
 ``0x1f010504`` is one of the family ``0x1f`` rows it lists (*software
 expectation*, chips ``software/firmware/snprom/images.md``). The stage takes a
 different path when CPUID register 2 holds its simulator marker, and the model
 reads 0 there, found by reading ``target/ia64/arch/system.c``.
+
+.. _altix4700-montecito:
+
+The catalogue also offers ``montecito-9050`` and ``montvale-9140n``, on the
+4700 only, as ``-cpu`` or ``processor=``. Both run at 1.6 GHz, the CPU model's
+processor ratio of 16 on a 100 MHz base. Each processor is one core, so the
+two of the blade are two cores, not two sockets of two
+(the MSR 1182 row of :ref:`altix350`). The
+``montvale-9140n`` has a 9 MiB L3, the figure its entry in
+``target/ia64/cpu.c`` names. The ``montecito-9050`` has 12 MiB of L3 per
+core (24 MiB per chip), the figure Intel publishes for the part. The CPU
+model itself names no L3 size for it.
 
 ``emu-id=`` and ``mac=`` set the address of the first Ethernet port, as on the
 Altix 350. The PROM's EFI NIC driver reads the station address from the

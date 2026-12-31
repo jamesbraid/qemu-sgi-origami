@@ -6,7 +6,7 @@ import pathlib
 import sys
 import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-from sgi_model.describe import fixed_parts
+from sgi_model.describe import fixed_parts, processors
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_emit import render_build
 from sgi_model.model_qemu import catalogue_sources
@@ -61,6 +61,29 @@ class IA64CatalogueTests(unittest.TestCase):
                                 if n.startswith("altix")),
                          ["altix330", "altix3300", "altix350-single-plane",
                           "altix3700bx2", "altix450-iru", "altix4700-iru"])
+
+    def test_altix4700_offers_the_montecito_types(self):
+        topology = _build("altix4700-iru")
+        self.assertEqual(
+            [(o["assembly"]["id"], o["assembly"]["kind"],
+              o["assembly"]["clock-hz"], o["assembly"]["cache-mib"],
+              o["cpus-per-node"]) for o in topology["processor-options"]],
+            [("madison-1600-3m", "MADISON", 1600000000, 3, [2]),
+             ("montecito-9050", "MONTECITO", 1600000000, 12, [2]),
+             ("montvale-9140n", "MONTVALE", 1600000000, 9, [2])])
+        model = load_checked_system_model(MODELS / "altix4700-iru.yaml",
+                                          model_schema=schema(MODELS))
+        self.assertEqual(
+            [(p["id"], p["default"], p["cpu-type"])
+             for p in processors([compile_model(model)])],
+            [("madison-1600-3m", True, "madison-1600-3m"),
+             ("montecito-9050", False, "montecito-9050"),
+             ("montvale-9140n", False, "montvale-9140n")])
+
+    def test_the_other_altix_products_offer_only_the_madison(self):
+        for name in ("altix450-iru", "altix350-single-plane", "altix3300"):
+            with self.subTest(product=name):
+                self.assertNotIn("processor-options", _build(name))
 
     def test_altix450_iru(self):
         topology = _build("altix450-iru")

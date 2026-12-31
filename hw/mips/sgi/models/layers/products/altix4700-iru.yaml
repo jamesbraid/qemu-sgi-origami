@@ -33,6 +33,10 @@ layer:
   cpu_selection:
     default: {clock_mhz: 1600, cache_mib: 3}
     slots: [cpu0, cpu1]
+    offered:
+    - {part: madison, clock_mhz: 1600, cache_mib: 3, processors_per_node: [2]}
+    - {part: montecito, clock_mhz: 1600, cache_mib: 12, processors_per_node: [2]}
+    - {part: montvale, clock_mhz: 1600, cache_mib: 9, processors_per_node: [2]}
   memory_kits_per_node: [selected-2g]
   data:
     components:

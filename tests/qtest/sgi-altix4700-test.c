@@ -919,6 +919,8 @@ static void test_altix450_refusals(void)
                          "altix450 takes no population '1:1'");
     expect_startup_error("altix450,processor=madison-1500-4m", args,
                          "altix450 takes no processor 'madison-1500-4m'");
+    expect_startup_error("altix450,processor=montecito-9050", args,
+                         "altix450 takes no processor 'montecito-9050'");
     g_free(args);
     args = g_strdup_printf("-bios %s -smp 8", stub_bios);
     expect_startup_error("altix450,nodes=2", args,
@@ -927,6 +929,45 @@ static void test_altix450_refusals(void)
     args = g_strdup_printf("-bios %s -smp 4", stub_bios);
     expect_startup_error("altix450,nodes=2", args,
                          "altix450: the machine requires exactly 4 GiB RAM");
+}
+
+/* The 4700 lists the Montecito types, and -cpu selects one. */
+static void test_montecito_processors(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9140n" };
+    g_autoptr(GString) ids = g_string_new(NULL);
+    QTestState *qts = altix4700_start();
+    QDict *reply = qtest_qmp(qts, "{'execute': 'query-sgi-machines'}");
+    QList *machines = qdict_get_qlist(qdict_get_qdict(reply, "return"),
+                                      "machines");
+
+    for (const QListEntry *m = qlist_first(machines); m; m = qlist_next(m)) {
+        QDict *machine = qobject_to(QDict, qlist_entry_obj(m));
+
+        if (g_str_equal(qdict_get_str(machine, "name"), "altix4700")) {
+            for (const QListEntry *p = qlist_first(
+                     qdict_get_qlist(machine, "processors"));
+                 p; p = qlist_next(p)) {
+                g_string_append_printf(ids, "%s ", qdict_get_str(
+                    qobject_to(QDict, qlist_entry_obj(p)), "id"));
+            }
+        }
+    }
+    g_assert_cmpstr(ids->str, ==,
+                    "madison-1600-3m montecito-9050 montvale-9140n ");
+    qobject_unref(reply);
+    qtest_quit(qts);
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(types); i++) {
+        g_autofree char *cpu = g_strdup_printf("(%s-ia64-cpu)", types[i]);
+        g_autofree char *tree = NULL;
+
+        qts = qtest_initf("-machine " MACHINE " -cpu %s -bios %s", types[i],
+                          stub_bios);
+        tree = qtest_hmp(qts, "info qom-tree");
+        g_assert_cmpuint(count(tree, cpu), ==, 2);
+        qtest_quit(qts);
+    }
 }
 
 static void put_bundle(uint8_t *at, unsigned template, uint64_t a, uint64_t b,
@@ -1047,6 +1088,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/reset-order", test_reset_order);
     qtest_add_func("/sgi-altix4700/reset-clears-node-memory",
                    test_reset_clears_node_memory);
+    qtest_add_func("/sgi-altix4700/montecito-processors",
+                   test_montecito_processors);
     qtest_add_func("/sgi-altix4700/processors-read-different-msr1559-agents",
                    test_processors_read_different_msr1559_agents);
     qtest_add_func("/sgi-altix450/io-blade/interrupt-reaches-processor",
