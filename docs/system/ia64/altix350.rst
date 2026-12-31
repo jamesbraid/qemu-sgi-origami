@@ -829,6 +829,20 @@ atomic operations) but not what a given part sets. That Madison sets only
 long branch is *inferred*: a 2006 linux-ia64 thread presents the 16-byte
 atomic operations feature as new with Montecito. So ``ld16``, ``st16`` and ``cmp8xchg16`` raise Illegal Operation here.
 
+The Montecito-class types (family ``0x20``), ``montecito-9050`` and
+``montvale-9140n``, run the stock SHub 2 PROM on the :ref:`Altix 4700
+<altix4700>` machine from reset to ``altix login:`` with the Debian 7 disk, the
+PROM counting "2 CPUs on 2 nodes" and the kernel "Brought up 2 CPUs", in 3 of 3
+starts of each type on the merged code (optimised build, 115 to 136 s from the
+first trace byte, nothing typed at the prompt) and 3 of 3 of each before the
+branch was replayed onto trunk. A Madison control booted the same way. The runs
+took the types from a hand-edited catalogue that was not committed (evidence
+``ia64-montecito-land-2026-12-31``, ``ia64-montecito-r7-2026-12-31``). The
+approximation table below lists every behaviour the model supplies for these
+types, each rated, with what it rests on and what would settle it. Not checked:
+a login typed at the prompt, ``/proc/cpuinfo``, the 450, 350 and 330 guests, a
+debug build and real hardware.
+
 Guest time
 ----------
 
@@ -1178,11 +1192,11 @@ rating, the evidence for and against and what would settle it.
      - A trace of both cores of a socket through the meeting, or MSR 1182 read on a part.
    * - On a Montecito-class CPU type MSR 1176 bit 17 reads 1 and bits 20:19 hold the slice from ``sapic-id`` bits 8:7: bit 20 is slice bit 0 and bit 19 is slice bit 1
      - ``arch/system.c``
-     - Approximation. For: PAL_B 9.68 (``0xff9b481c`` to ``0xff9b4acc``) and 1.14 (``0xffa7ecec`` to ``0xffa7f0fc``) build ``r33`` bits 2:1 from bits 19 and 20 when bit 17 is set, and the SHub 2 SAL swaps them into ``cr.lid`` bits 24:23 when the processor-type word reads 0, so slices 0 and 1 read ``0x20000`` and ``0x120000`` and get ``cr.lid`` 0 and ``0x800000`` (established as code; chips ``devices/montecito/README.md``, section "The processor id in r33"). Against: what a part holds in bit 17 and in bits 20:19, and what the processor-type word reads beside one, is unknown. Madison types keep plain storage and take the slice from MSR 1559.
+     - Approximation. For: PAL_B 9.68 (``0xff9b481c`` to ``0xff9b4acc``) and 1.14 (``0xffa7ecec`` to ``0xffa7f0fc``) build ``r33`` bits 2:1 from bits 19 and 20 when bit 17 is set, and the SHub 2 SAL swaps them into ``cr.lid`` bits 24:23 when the processor-type word reads 0, so slices 0 and 1 read ``0x20000`` and ``0x120000`` and get ``cr.lid`` 0 and ``0x800000`` (established as code; chips ``devices/montecito/README.md``, section "The processor id in r33"); in the model's Debian 7 logins of both types the two processors' ``cr.lid`` read 0 and ``0x800000`` (``ia64-montecito-land-2026-12-31``). Against: what a part holds in bit 17 and in bits 20:19, and what the processor-type word reads beside one, is unknown. Madison types keep plain storage and take the slice from MSR 1559.
      - MSR 1176 and ``0x2_2011_0010`` read on a 9000-series part in an Altix 4700, or ``cr.lid`` of its second processor.
    * - On a Montecito-class CPU type, while MSR 616 bit 41 is set, a range tag write (MSR 522 command ``0x8406``, MSR 521 state 3, MSR 520 lines 0 to ``0x7ff``) puts 256 KiB of zero-filled RAM at the tag's address for one CPU, and clearing MSR 616 bit 41 drops it with no write-back
      - ``arch/cache-array.c``, ``arch/system.c``
-     - Approximation. For: the SAL's table builder at ``0x1000000`` swaps entries in place on every CPU, so with one shared table each CPU reads the other's swap and faults, and the PAL asks for private memory there with PAL call 520 (chips ``53286ffc8a50``, ``devices/shub/shub2-to-shell.md`` section 4d); the command, the registers and the order of the writes are what a model boot of PAL_B 9.68 wrote (observed in a trace; the model reads them from the PAL's own writes). Against: that the range is private on a part is inferred; the L3 arrays are not modelled, the tag's parity bits and the data the PAL writes are ignored, the way size is always 256 KiB, and MSR 480 bits 17, 32 and 33, which the PAL also sets, are plain storage. Madison types keep their own rule above and ignore MSR 616.
+     - Approximation. For: the SAL's table builder at ``0x1000000`` swaps entries in place on every CPU, so with one shared table each CPU reads the other's swap and faults, and the PAL asks for private memory there with PAL call 520 (chips ``53286ffc8a50``, ``devices/shub/shub2-to-shell.md`` section 4d); the command, the registers and the order of the writes are what a model boot of PAL_B 9.68 wrote (observed in a trace; the model reads them from the PAL's own writes). Against: that the range is private on a part is inferred; the L3 arrays are not modelled, the tag's parity bits and the data the PAL writes are ignored, the way size is always 256 KiB, and MSR 480 bits 17, 32 and 33, which the PAL also sets, are plain storage. The writes were read from model boots by instruction pointer: PAL_B 9.68 sets bit 41 at ``0xff971b40``, writes the range at ``0xff971f00`` and clears at ``0xff9724e0``, and 1.14 at ``0xffa3cab0``, ``0xffa3ce70`` and ``0xffa3d3a0``; PAL_A 7.46's copy of the call was not seen, the 1.14 register values were checked only for bit 41 and the ``0x8406`` command, and whether a second, nested enable occurs in these boots was not checked (``ia64-montecito-r7-2026-12-31``). Madison types keep their own rule above and ignore MSR 616.
      - A description of PAL procedure 520 for the Montecito PAL, or a read of the range on a part from two CPUs.
    * - MSR 1632 to 1635 writes are accepted and discarded
      - ``arch/system.c``
