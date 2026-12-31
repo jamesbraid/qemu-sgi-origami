@@ -123,8 +123,9 @@ is an explicitly inferred diagnostic choice; initial register/PSR state remains
 unqualified. ``0xfffffff0`` is the IA-32 reset code location (Intel
 245318-002 section 11.1.6). MSR indices 0 to 2047 are stored; an unknown
 write is logged and stored, an unknown read is logged and returns the last
-value written, or zero. An index of 2048 or more takes Reserved Register/Field
-(inferred: the SDM lists no ``msr`` register file). These diagnostic
+value written, or zero. An index of 2048 or more reads zero and drops the
+write, because the stock PAL uses one and goes on (inferred: the SDM lists no
+``msr`` register file). These diagnostic
 assumptions are not hardware support. ``ia64_unimplemented_msr`` traces every
 access. A bus error or any access the CPU cannot complete checkstops the CPU
 and reports a guest panic; ``-action panic=pause|shutdown|none`` chooses what
