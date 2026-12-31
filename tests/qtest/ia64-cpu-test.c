@@ -5872,6 +5872,47 @@ static void test_reset_unparks_the_cpu(void)
     g_assert_true(cpu_dump_has(s, 1, "PARKED: 0"));
 }
 
+/* The checkstop line names the processor that stopped, with its own cr.lid. */
+static void test_checkstop_log_names_its_processor(void)
+{
+    g_autofree char *log_file = NULL;
+    g_autofree char *extra = NULL;
+    g_autofree char *log = NULL;
+    g_autofree char *line = NULL;
+    uint64_t at = 0x4000;
+    int fd = g_file_open_tmp("ia64-stop-XXXXXX", &log_file, NULL);
+    QTestState *s;
+    uint64_t lid;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-action panic=none -d unimp -D %s", log_file);
+    s = smp_start_with(extra);
+
+    /* cpu 0 spins; cpu 1 saves its cr.lid, then runs br.ia, which stops it. */
+    bundle(s, 0x2000, 0x11, NOP, NOP, branch(0));
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, from_cr(10, 64));
+    step(s, &at, st8(14, 10));
+    bundle(s, at, 0x11, NOP, NOP, br_ia(0));
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    qtest_qmp_eventwait(s, "GUEST_PANICKED");
+    lid = qtest_readq(s, 0x1000);
+    g_assert_true(cpu_dump_has(s, 1, "HALTED: 1"));
+    g_assert_true(cpu_dump_has(s, 0, "HALTED: 0"));
+    qtest_quit(s);
+
+    g_assert_true(g_file_get_contents(log_file, &log, NULL, NULL));
+    line = g_strdup_printf("IA-32 execution (br.ia) is not implemented "
+                           "ip=0x%016" PRIx64 " psr=", at);
+    g_assert_nonnull(strstr(log, line));
+    g_free(line);
+    line = g_strdup_printf(" cpu=1 lid=0x%016" PRIx64 " ", lid);
+    g_assert_nonnull(strstr(log, line));
+    g_assert_null(strstr(log, " cpu=0 "));
+    unlink(log_file);
+}
+
 /* cpu 0 writes data and releases a flag; cpu 1 acquires it, sees the data. */
 static void test_smp_release_acquire_message_passing(void)
 {
@@ -7107,6 +7148,8 @@ int main(int argc, char **argv)
     qtest_add_func("ia64/parked-cpu-ignores-interrupts",
                    test_parked_cpu_ignores_interrupts);
     qtest_add_func("ia64/reset-unparks-the-cpu", test_reset_unparks_the_cpu);
+    qtest_add_func("ia64/checkstop-log-names-its-processor",
+                   test_checkstop_log_names_its_processor);
     qtest_add_func("ia64/smp-lock-gives-mutual-exclusion",
                    test_smp_lock_gives_mutual_exclusion);
     qtest_add_func("ia64/smp-xchg-lock-gives-mutual-exclusion",
