@@ -845,7 +845,7 @@ printed 78 ``Oops`` lines and a 16-module boot, 32 vCPUs on 16 host CPUs at a
 host load average of 165 to 290, printed 78652. The arm and fire arithmetic
 matched the written ``cr.itm`` exactly in every event checked; 33 of the 78
 lines of that one-module boot did not match an arm event, which may be a
-``cr.itm`` written with the ITC already past it (that traces nothing); the
+``cr.itm`` written with the ITC already past it (that traces no arm event); the
 cause is *unknown*. The model does not hide this, and the ``sn_console.c:975``
 ``WARNING`` the 2.6.18-398.el5 kernel prints is called from ``timer_interrupt``
 through ``printk`` inside that ``Oops`` print; which test in that kernel raises it
@@ -859,7 +859,9 @@ read in the stock image). Silicon covers the first writes in a few cycles;
 the model, on a wall-clock-driven clock, can take thousands of ticks between
 those instructions (in a model run under host load). So a write of the ITC arms the
 match from the value written, not from the clock after the write; a write of
-``cr.itm`` that the ITC has already passed arms nothing, as the SDM says; and a
+``cr.itm`` that the ITC has already passed arms nothing, except one
+the ITC passed by 100 ms or less, which raises the interrupt once (see the
+``cr.itm`` row of the :ref:`Altix 3000 page <altix3000>`); and a
 read of ``ar.itc`` that returns a value at or past an armed match raises the
 interrupt before it returns, ends its translation block so the interrupt is
 taken before the next bundle, and disarms the match until the next write of
@@ -1081,9 +1083,9 @@ rating, the evidence for and against and what would settle it.
      - ``arch/alat.c``
      - Approximation. For: the manual gives the priority (same register, first invalid, then an approximately FIFO pointer) and the PAL's tests never need the third step. Against: the manual names two advancing pointers, one for each of ports M0 and M1; the model has one because it has no ports; the advance rule is unknown.
      - The pointer rule from a test on a part.
-   * - The ITC is the virtual clock at 1.6 GHz; a write of the ITC arms the interval timer from the value written, a read at or past an armed match raises the interrupt before it returns, and a ``cr.itm`` write the ITC has passed arms nothing
+   * - The ITC is the virtual clock at 1.6 GHz; a write of the ITC arms the interval timer from the value written, a read at or past an armed match raises the interrupt before it returns, and a ``cr.itm`` write the ITC has passed by more than 100 ms arms nothing, while one passed by 100 ms or less raises the interrupt once (Altix 3000 page, ``cr.itm`` row)
      - ``arch/interrupt.c``, ``translate/gen-system.c``
-     - Approximation. For: the PAL programs the ITC and ``cr.itm`` 100 ticks ahead, rewinds the ITC and requires exactly one delivery (PAL_B 5.73 at ``0xffeebde0``), which silicon covers in a few cycles and a wall-clock-driven clock does not; measured from the clock after the write, the rewind armed nothing under host load and the PAL stalled in its halt at ``0xffe7f100``. A guest that delivers the interrupt on a read is indistinguishable from one that takes it a few instructions later. Against: the SDM delivers nothing for a past value and an OS that deliberately writes one gets no interrupt; the hardware rule for a match the ITC has passed is unknown; without ``-icount`` the guest executes far slower than the clock, so a 2.6.5 kernel logs ``Oops: timer tick before it's due``.
+     - Approximation. For: the PAL programs the ITC and ``cr.itm`` 100 ticks ahead, rewinds the ITC and requires exactly one delivery (PAL_B 5.73 at ``0xffeebde0``), which silicon covers in a few cycles and a wall-clock-driven clock does not; measured from the clock after the write, the rewind armed nothing under host load and the PAL stalled in its halt at ``0xffe7f100``. A guest that delivers the interrupt on a read is indistinguishable from one that takes it a few instructions later. Against: the hardware rule for a match the ITC has passed is unknown, so an OS that deliberately writes a value less than 100 ms behind may get an interrupt silicon would not give; without ``-icount`` the guest executes far slower than the clock, so a 2.6.5 kernel logs ``Oops: timer tick before it's due``.
      - A measured gap between the ITC read and the ``cr.itm`` write on a part, or a description of the PAL test.
    * - A range tag write with state 3 puts 256 KiB of zero-filled RAM at the tag's address for one CPU, and clearing the MSR 1504 enable bits drops it with no write-back
      - ``arch/cache-array.c``
@@ -2268,7 +2270,9 @@ does.
    * - Hardware rule for a ``cr.itm`` match the ITC has already passed
      - *unknown*
      - No source. Reached: the self-test writes a past match (row above). The
-       model arms nothing; chips
+       model raises one interrupt for a match up to 100 ms behind the ITC
+       and arms nothing for an older one (:ref:`Altix 3000 page <altix3000>`);
+       chips
        ``software/firmware/snprom/smp-and-timers.md`` names an
        interrupt that fires while the ITC is past ``cr.itm`` as the
        defect to avoid.
