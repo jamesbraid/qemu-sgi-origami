@@ -889,6 +889,10 @@ static void ia64_cpu_realize(DeviceState *dev, Error **errp)
                                             &cpu->l3_way[way], 1);
     }
 
+    if (((icc->cpuid_version >> 24) & 0xff) == 0x20) {
+        ia64_cpu_add_l3_windows(cpu);
+    }
+
     cpu->alat_seen_sequence = g_new0(uint64_t, cpu->max_cpus);
     cpu->itm_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ia64_itm_timer_cb, cpu);
 
@@ -927,6 +931,7 @@ static void ia64_cpu_finalize(Object *obj)
     g_clear_pointer(&cpu->alat_seen_sequence, g_free);
     g_clear_pointer(&cpu->ca_lines, g_hash_table_destroy);
     g_clear_pointer(&cpu->ca_l3, g_hash_table_destroy);
+    g_clear_pointer(&cpu->l3_window_lines, g_hash_table_destroy);
     g_clear_pointer(&cpu->ca_mirror, g_free);
 }
 
@@ -935,6 +940,7 @@ static void ia64_cpu_unrealize(DeviceState *dev)
     IA64CPU *cpu = IA64_CPU(dev);
     IA64CPUClass *icc = IA64_CPU_GET_CLASS(dev);
 
+    ia64_cpu_del_l3_windows(cpu);
     ia64_cpu_del_l3_ways(cpu, IA64_L3_WAYS);
     memory_region_del_subregion(&cpu->l3_root, &cpu->l3_system);
     icc->parent_unrealize(dev);

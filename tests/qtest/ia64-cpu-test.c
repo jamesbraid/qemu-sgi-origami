@@ -2938,6 +2938,146 @@ static void test_m_word_does_not_halt_without_msr690_bit45(void)
     }
 }
 
+/* One value per slot (adds reaches 8191): write_msr_const() reuses 64. */
+static void set_msr(QTestState *s, uint64_t *at, unsigned *slot,
+                    unsigned index, uint64_t value)
+{
+    load_const(s, at, 9, 0x1200 + 8 * (*slot)++, value);
+    step(s, at, adds(7, index, 0));
+    step(s, at, to_msr(7, 9));
+}
+
+#define L3_DATA_WRITE 0x8304602000800000ULL
+#define L3_TAG_WRITE  0x8306001030700000ULL
+
+/* Run an L3 array command on the line (way, index) with MSR 521 = word. */
+static void l3_tag_command(QTestState *s, uint64_t *at, unsigned *slot,
+                           unsigned way, unsigned index, uint64_t word)
+{
+    set_msr(s, at, slot, 521, word);
+    set_msr(s, at, slot, 520, (way << 13) | index);
+    set_msr(s, at, slot, 522, L3_TAG_WRITE);
+    m_word_step(s, at);
+}
+
+/* Write 16 quadwords first, first + 1, ... to the line (way, index). */
+static void l3_data_command(QTestState *s, uint64_t *at, unsigned *slot,
+                            unsigned way, unsigned index, unsigned first)
+{
+    for (unsigned j = 0; j < 16; j++) {
+        set_msr(s, at, slot, 576 + 8 * (j / 4) + j % 4, first + j);
+    }
+    set_msr(s, at, slot, 520, (way << 13) | index);
+    set_msr(s, at, slot, 522, L3_DATA_WRITE);
+    m_word_step(s, at);
+}
+
+static void load_physical(QTestState *s, uint64_t *at, unsigned *slot,
+                          uint64_t pa)
+{
+    load_const(s, at, 14, 0x1200 + 8 * (*slot)++, pa);
+    step(s, at, adds(12, -1, 0));
+    step(s, at, ld8(12, 14));
+    store_result(s, at);
+}
+
+/*
+ * PAL_B 1.14's two routines: lines with tag 0xf000 (state 2, as PAL_B
+ * installs them) and 0xf100 get data, then PAL loads from where the tags
+ * put them. Results from 0x1000, marker at 0x1100.
+ */
+static QTestState *run_l3_windows(const char *cpu)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-action panic=pause "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint64_t at = 0x2000;
+    unsigned slot = 0;
+
+    step(s, &at, adds(10, 0x1000, 0));
+    l3_tag_command(s, &at, &slot, 3, 1, 0xf000000082ULL);
+    l3_data_command(s, &at, &slot, 3, 1, 0x100);
+    l3_tag_command(s, &at, &slot, 3, 4, 0xf000000082ULL);
+    l3_data_command(s, &at, &slot, 3, 4, 0x500);
+    l3_tag_command(s, &at, &slot, 5, 7, 0xf100000002ULL);
+    l3_data_command(s, &at, &slot, 5, 7, 0x200);
+    /* A removed line takes no more data. */
+    l3_tag_command(s, &at, &slot, 5, 6, 0xf100000002ULL);
+    l3_data_command(s, &at, &slot, 5, 6, 0x300);
+    l3_tag_command(s, &at, &slot, 5, 6, 0xf100000000ULL);
+    l3_data_command(s, &at, &slot, 5, 6, 0x400);
+    load_physical(s, &at, &slot, 0xf00000080ULL);   /* set 1, quadword 0 */
+    load_physical(s, &at, &slot, 0xf000000f8ULL);   /* set 1, quadword 15 */
+    load_physical(s, &at, &slot, 0xf00000000ULL);   /* set 0, never written */
+    load_physical(s, &at, &slot, 0xf00000200ULL);   /* set 4, quadword 0 */
+    load_physical(s, &at, &slot, 0xf00000240ULL);   /* set 4, quadword 8: the last */
+    load_physical(s, &at, &slot, 0xf10000380ULL);   /* set 7, quadword 0 */
+    load_physical(s, &at, &slot, 0xf10000300ULL);   /* set 6, removed */
+    step(s, &at, adds(10, 0x1100, 0));
+    step(s, &at, adds(13, 0x42, 0));
+    step(s, &at, st8(10, 13));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    return s;
+}
+
+/*
+ * Family 0x20: the data commands of a line whose tag lies in the two ranges
+ * PAL_B loads are readable there, and the rest of the range reads zero.
+ */
+static void test_l3_lines_read_back_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = run_l3_windows(types[i]);
+
+        run_to_marker_at(s, 0x1100);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x100);
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0x10f);
+        g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0);
+        g_assert_cmphex(qtest_readq(s, 0x1018), ==, 0x500);
+        g_assert_cmphex(qtest_readq(s, 0x1020), ==, 0x508);
+        g_assert_cmphex(qtest_readq(s, 0x1028), ==, 0x200);
+        g_assert_cmphex(qtest_readq(s, 0x1030), ==, 0x300);
+        qtest_quit(s);
+    }
+}
+
+/* Nothing but those two ranges is memory: Madison and the bytes just past. */
+static void l3_load_is_a_bus_error(const char *cpu, uint64_t pa)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-action panic=pause "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint64_t at = 0x2000;
+    unsigned slot = 0;
+    g_autofree char *registers = NULL;
+
+    step(s, &at, adds(10, 0x1000, 0));
+    load_physical(s, &at, &slot, pa);
+    step(s, &at, adds(10, 0x1100, 0));
+    step(s, &at, adds(13, 0x42, 0));
+    step(s, &at, st8(10, 13));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    qtest_qmp_eventwait(s, "GUEST_PANICKED");
+    g_assert_cmphex(qtest_readq(s, 0x1100), ==, 0);
+    qtest_quit(s);
+}
+
+static void test_l3_windows_end_where_pal_b_stops_on_montecito(void)
+{
+    l3_load_is_a_bus_error("montecito-9050", 0xf00000248ULL);
+    l3_load_is_a_bus_error("montecito-9050", 0xefffffff8ULL);
+    l3_load_is_a_bus_error("montvale-9150n", 0xf10000388ULL);
+}
+
+static void test_l3_windows_are_absent_on_madison(void)
+{
+    l3_load_is_a_bus_error("madison-1600-3m", 0xf00000080ULL);
+    l3_load_is_a_bus_error("madison-1600-3m", 0xf10000380ULL);
+}
+
 /* Write value to MSR index and read it back: result at 0x1000, marker 0x1008. */
 static QTestState *run_msr_write_read(const char *cpu, unsigned index,
                                       uint64_t value)
@@ -7683,6 +7823,12 @@ int main(int argc, char **argv)
                    test_m_word_halts_on_montecito_until_an_interrupt);
     qtest_add_func("ia64/m-word-does-not-halt-without-msr690-bit45",
                    test_m_word_does_not_halt_without_msr690_bit45);
+    qtest_add_func("ia64/l3-lines-read-back-on-montecito",
+                   test_l3_lines_read_back_on_montecito);
+    qtest_add_func("ia64/l3-windows-end-where-pal-b-stops-on-montecito",
+                   test_l3_windows_end_where_pal_b_stops_on_montecito);
+    qtest_add_func("ia64/l3-windows-are-absent-on-madison",
+                   test_l3_windows_are_absent_on_madison);
     qtest_add_func("ia64/msr755-sibling-sync-reads-clear-on-montecito",
                    test_msr755_sibling_sync_reads_clear_on_montecito);
     qtest_add_func("ia64/msr755-is-storage-on-madison",

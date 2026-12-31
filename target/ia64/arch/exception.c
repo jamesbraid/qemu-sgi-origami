@@ -206,6 +206,7 @@ static void ia64_family20_m_word(CPUIA64State *env)
         ia64_cpu_halt(env);
     } else if (cpu->msr522_armed) {
         cpu->msr522_armed = false;
+        ia64_family20_array_command(env, cmd);
         if ((cmd >> 56) == IA64_MSR_ARRAY_CMD_READ) {
             ia64_system_store_msr(env, IA64_MSR_ARRAY_DATA, 0);
         }

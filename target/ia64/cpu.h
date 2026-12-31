@@ -1417,6 +1417,9 @@ struct ArchCPU {
     MemoryRegion l3_root;
     MemoryRegion l3_system;
     MemoryRegion l3_way[IA64_L3_WAYS];
+    /* Family 0x20 (cache-array.c): L3 lines PAL_B loads, and where tags put them. */
+    MemoryRegion l3_window[2];
+    GHashTable *l3_window_lines;
     /* The latest line (address | 1) stored to each of 2048 sets; see the port. */
     uint64_t *ca_mirror;
     /* Physical address of the br.ia image-check key; 0 rejects every image. */

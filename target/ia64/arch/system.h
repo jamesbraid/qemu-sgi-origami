@@ -91,6 +91,10 @@ uint64_t ia64_cache_array_load(CPUIA64State *env, uint64_t pa, uint64_t value,
 void ia64_cache_array_store(CPUIA64State *env, uint64_t pa);
 void ia64_cache_array_flush(CPUIA64State *env, uint64_t pa);
 void ia64_cache_array_reset(IA64CPU *cpu);
+/* Family 0x20: the L3 lines PAL_B installs and loads before memory. */
+void ia64_cpu_add_l3_windows(IA64CPU *cpu);
+void ia64_cpu_del_l3_windows(IA64CPU *cpu);
+void ia64_family20_array_command(CPUIA64State *env, uint64_t cmd);
 void ia64_cpu_drop_l3_ways(IA64CPU *cpu);
 void ia64_cache_array_msr1504(CPUIA64State *env, uint64_t old,
                               uint64_t value);

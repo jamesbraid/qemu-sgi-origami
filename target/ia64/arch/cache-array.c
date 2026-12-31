@@ -130,8 +130,116 @@ static unsigned set_of(uint64_t pa)
     return ((pa >> 7) & 0xff) | (((pa >> 15) & 7) << 8);
 }
 
+/*
+ * Approximation (family 0x20): PAL_B installs L3 lines with array commands and
+ * loads them before any memory exists, and never uses what it loads. Two RAM
+ * ranges per CPU, always present, return what data commands wrote to a line
+ * whose tag put it there (zero otherwise); the tag array itself is not kept.
+ */
+static const struct {
+    hwaddr base;
+    hwaddr size;
+} l3_windows[] = {
+    { 0xf00000000ULL, 0x248 },
+    { 0xf10000000ULL, 0x388 },
+};
+
+#define L3W_CMD_DATA_WRITE 0x8304   /* command bits 63:48 */
+#define L3W_CMD_TAG_WRITE  0x8306
+#define L3W_LINE_BYTES     128
+#define L3W_TAG_SHIFT      20       /* the tag is address bits 49:20 */
+#define L3W_DATA_MSR       576      /* quadword j: 576 + 8 * (j / 4) + j % 4 */
+
+void ia64_cpu_add_l3_windows(IA64CPU *cpu)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(l3_windows); i++) {
+        g_autofree char *name = g_strdup_printf("ia64-l3-cpu%d-window%u",
+                                                CPU(cpu)->cpu_index, i);
+
+        memory_region_init_ram(&cpu->l3_window[i], OBJECT(cpu), name,
+                               l3_windows[i].size, &error_abort);
+        memory_region_add_subregion_overlap(&cpu->l3_root, l3_windows[i].base,
+                                            &cpu->l3_window[i], 1);
+    }
+    cpu->l3_window_lines = g_hash_table_new_full(g_int64_hash, g_int64_equal,
+                                                 g_free, g_free);
+}
+
+void ia64_cpu_del_l3_windows(IA64CPU *cpu)
+{
+    if (!cpu->l3_window_lines) {
+        return;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(l3_windows); i++) {
+        memory_region_del_subregion(&cpu->l3_root, &cpu->l3_window[i]);
+    }
+}
+
+static int l3_window_of(uint64_t pa)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(l3_windows); i++) {
+        if (pa >= l3_windows[i].base &&
+            pa < l3_windows[i].base + l3_windows[i].size) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* MSR 520 names the line: index in bits 12:0, way in bits 16:13. */
+void ia64_family20_array_command(CPUIA64State *env, uint64_t cmd)
+{
+    IA64CPU *cpu = env_archcpu(env);
+    uint64_t where = ia64_system_peek_msr(env, 520);
+    uint64_t key = where & 0x1ffff;
+    uint64_t *line;
+
+    if (!cpu->l3_window_lines) {
+        return;
+    }
+    if ((cmd >> 48) == L3W_CMD_TAG_WRITE) {
+        uint64_t word = ia64_system_peek_msr(env, IA64_MSR_ARRAY_DATA);
+        uint64_t pa = (extract64(word, 24, 30) << L3W_TAG_SHIFT) |
+                      ((where & 0x1fff) * L3W_LINE_BYTES);
+
+        if ((word & 7) && l3_window_of(pa) >= 0) {
+            warn_report_once("ia64: an L3 tag at 0x%" PRIx64 " put a line into"
+                             " CPU memory (an approximation: the L3 array is"
+                             " not modelled)", pa);
+            uint64_t *k = g_new(uint64_t, 1);
+            uint64_t *v = g_new(uint64_t, 1);
+
+            *k = key;
+            *v = pa;
+            g_hash_table_insert(cpu->l3_window_lines, k, v);
+        } else {
+            g_hash_table_remove(cpu->l3_window_lines, &key);
+        }
+    } else if ((cmd >> 48) == L3W_CMD_DATA_WRITE &&
+               (line = g_hash_table_lookup(cpu->l3_window_lines, &key))) {
+        int w = l3_window_of(*line);
+
+        for (unsigned j = 0; j < L3W_LINE_BYTES / 8; j++) {
+            uint64_t off = *line + 8 * j - l3_windows[w].base;
+
+            if (off + 8 <= l3_windows[w].size) {
+                stq_le_p(memory_region_get_ram_ptr(&cpu->l3_window[w]) + off,
+                         ia64_system_peek_msr(env, L3W_DATA_MSR +
+                                                   8 * (j >> 2) + (j & 3)));
+            }
+        }
+    }
+}
+
 void ia64_cache_array_reset(IA64CPU *cpu)
 {
+    if (cpu->l3_window_lines) {
+        g_hash_table_remove_all(cpu->l3_window_lines);
+        for (unsigned i = 0; i < ARRAY_SIZE(l3_windows); i++) {
+            memset(memory_region_get_ram_ptr(&cpu->l3_window[i]), 0,
+                   l3_windows[i].size);
+        }
+    }
     if (cpu->ca_lines) {
         g_hash_table_remove_all(cpu->ca_lines);
     }
