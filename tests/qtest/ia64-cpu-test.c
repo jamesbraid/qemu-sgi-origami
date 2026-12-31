@@ -3300,12 +3300,13 @@ static uint64_t mov_to_br(unsigned b1, unsigned r2);
  * return to cr.iip at 0x1900 stores r8 and 0x42 at 0x1010; Illegal Operation
  * (IVA 0) stores 0x77 at 0x1100.
  */
-static QTestState *b_word_program(const char *cpu, uint64_t iip,
-                                  unsigned r5val)
+static QTestState *b_word_program_with(const char *cpu, uint64_t iip,
+                                       unsigned r5val, const char *extra)
 {
     QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
                                 "-action panic=pause "
-                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+                                "-device loader,addr=0x2000,cpu-num=0 %s",
+                                cpu, extra);
     uint64_t at = 0x2000;
 
     bundle(s, 0x5400, 1, adds(11, 0x77, 0), adds(12, 0x1100, 0), NOP);
@@ -3330,6 +3331,12 @@ static QTestState *b_word_program(const char *cpu, uint64_t iip,
     at += 16;
     bundle(s, at, 0x11, NOP, NOP, 0x48000000ULL);
     return s;
+}
+
+static QTestState *b_word_program(const char *cpu, uint64_t iip,
+                                  unsigned r5val)
+{
+    return b_word_program_with(cpu, iip, r5val, "");
 }
 
 static bool b_word_faulted(QTestState *s)
@@ -3384,7 +3391,7 @@ static void test_b_word_accepts_patch_calls_on_montecito(void)
     }
 }
 
-/* Any other cr.iip or r5 is not the service: Illegal Operation as before. */
+/* Any other cr.iip is not the service: Illegal Operation as before. */
 static void test_b_word_elsewhere_faults_on_montecito(void)
 {
     QTestState *s = b_word_program("montecito-9050", 0x1900, 2);
@@ -3393,15 +3400,34 @@ static void test_b_word_elsewhere_faults_on_montecito(void)
     g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0);
     qtest_quit(s);
+}
 
-    for (unsigned r5 = 1; r5 < 9; r5++) {
-        if (r5 == 2 || r5 == 4 || r5 == 6) {
-            continue;
-        }
-        s = b_word_program("montecito-9050", 0xff000000, r5);
-        g_assert_true(b_word_faulted(s));
-        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
+/* cr.iip 0xff000000 alone picks the service; r5 outside 2, 4, 6 is logged. */
+static void test_b_word_service_ignores_r5_on_montecito(void)
+{
+    static const unsigned r5s[] = { 0, 1, 3, 5, 7, 0x1003 };
+
+    for (int i = 0; i < ARRAY_SIZE(r5s); i++) {
+        g_autofree char *log_file = NULL;
+        g_autofree char *quoted = NULL;
+        g_autofree char *extra = NULL;
+        g_autofree char *log = NULL;
+        QTestState *s;
+        int fd = g_file_open_tmp("ia64-bword-XXXXXX", &log_file, NULL);
+
+        g_assert_cmpint(fd, >=, 0);
+        close(fd);
+        quoted = g_shell_quote(log_file);
+        extra = g_strdup_printf("-d unimp -D %s", quoted);
+        s = b_word_program_with("montecito-9050", 0xff000000, r5s[i], extra);
+
+        run_to_marker_at(s, 0x1008);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0);
+        g_assert_cmphex(qtest_readq(s, 0x1100), ==, 0);
         qtest_quit(s);
+        g_assert_true(g_file_get_contents(log_file, &log, NULL, NULL));
+        g_assert_nonnull(strstr(log, "service call with r5"));
+        unlink(log_file);
     }
 }
 
@@ -7965,6 +7991,8 @@ int main(int argc, char **argv)
                    test_b_word_accepts_patch_calls_on_montecito);
     qtest_add_func("ia64/b-word-elsewhere-faults-on-montecito",
                    test_b_word_elsewhere_faults_on_montecito);
+    qtest_add_func("ia64/b-word-service-ignores-r5-on-montecito",
+                   test_b_word_service_ignores_r5_on_montecito);
     qtest_add_func("ia64/b-word-returns-to-iip-on-madison",
                    test_b_word_returns_to_iip_on_madison);
     qtest_add_func("ia64/sapic-id-is-the-platform-assignment",
