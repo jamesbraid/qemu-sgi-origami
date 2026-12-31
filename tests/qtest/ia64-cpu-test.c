@@ -2973,6 +2973,65 @@ static void test_msr755_sibling_sync_reads_clear_on_montecito(void)
     }
 }
 
+/*
+ * Family 0x20: MSR 1163 is a free-running count PAL waits on for 100000 and
+ * 30000 after changing MSR 1171. First read at 0x1000, marker 0x1008, then
+ * the guest keeps reading it into 0x1010.
+ */
+static QTestState *run_free_run_reads(const char *cpu)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint64_t at = 0x2000;
+
+    step(s, &at, adds(10, 0x1000, 0));
+    step(s, &at, adds(7, 1163, 0));
+    step(s, &at, from_msr(12, 7));
+    step(s, &at, st8(10, 12));
+    step(s, &at, adds(10, 0x1008, 0));
+    step(s, &at, adds(13, 0x42, 0));
+    step(s, &at, st8(10, 13));
+    step(s, &at, adds(10, 0x1010, 0));
+    step(s, &at, from_msr(12, 7));
+    bundle(s, at, 0x11, st8(10, 12), NOP, branch(-16));
+    return s;
+}
+
+static void test_msr1163_counts_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = run_free_run_reads(types[i]);
+        int64_t deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
+        uint64_t first, last, previous = 0;
+
+        qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+        while (qtest_readq(s, 0x1008) != 0x42 &&
+               g_get_monotonic_time() < deadline) {
+            g_usleep(1000);
+        }
+        first = qtest_readq(s, 0x1000);
+        do {
+            last = qtest_readq(s, 0x1010);
+            g_assert_cmpuint(last, >=, previous);
+            previous = last;
+            g_usleep(1000);
+        } while (last - first < 100000 && g_get_monotonic_time() < deadline);
+        g_assert_cmpuint(last - first, >=, 100000);
+        qtest_quit(s);
+    }
+}
+
+static void test_msr1163_is_storage_on_madison(void)
+{
+    QTestState *s = run_msr_write_read("madison-1600-3m", 1163, 0x1234);
+
+    run_to_marker_at(s, 0x1008);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x1234);
+    qtest_quit(s);
+}
+
 static void test_msr755_is_storage_on_madison(void)
 {
     QTestState *s = run_msr_write_read("madison-1600-3m", 755,
@@ -7628,6 +7687,10 @@ int main(int argc, char **argv)
                    test_msr755_sibling_sync_reads_clear_on_montecito);
     qtest_add_func("ia64/msr755-is-storage-on-madison",
                    test_msr755_is_storage_on_madison);
+    qtest_add_func("ia64/msr1163-counts-on-montecito",
+                   test_msr1163_counts_on_montecito);
+    qtest_add_func("ia64/msr1163-is-storage-on-madison",
+                   test_msr1163_is_storage_on_madison);
     qtest_add_func("ia64/b-word-accepts-pal-b-on-montecito",
                    test_b_word_accepts_pal_b_on_montecito);
     qtest_add_func("ia64/b-word-accepts-patch-calls-on-montecito",
