@@ -2938,6 +2938,51 @@ static void test_m_word_does_not_halt_without_msr690_bit45(void)
     }
 }
 
+/* Write value to MSR index and read it back: result at 0x1000, marker 0x1008. */
+static QTestState *run_msr_write_read(const char *cpu, unsigned index,
+                                      uint64_t value)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint64_t at = 0x2000;
+
+    step(s, &at, adds(10, 0x1000, 0));
+    write_msr_const(s, &at, index, value);
+    read_msr_and_store(s, &at, index);
+    step(s, &at, adds(10, 0x1008, 0));
+    step(s, &at, adds(13, 0x42, 0));
+    step(s, &at, st8(10, 13));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    return s;
+}
+
+/*
+ * Family 0x20: MSR 755 bit 16, which makes PAL wait for the sibling thread
+ * through MSR 616 bit 31, reads 0 whatever PAL set; other bits read back.
+ */
+static void test_msr755_sibling_sync_reads_clear_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = run_msr_write_read(types[i], 755, 0x8000800010000ULL);
+
+        run_to_marker_at(s, 0x1008);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x8000800000000ULL);
+        qtest_quit(s);
+    }
+}
+
+static void test_msr755_is_storage_on_madison(void)
+{
+    QTestState *s = run_msr_write_read("madison-1600-3m", 755,
+                                       0x8000800010000ULL);
+
+    run_to_marker_at(s, 0x1008);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x8000800010000ULL);
+    qtest_quit(s);
+}
+
 static uint64_t mov_to_br(unsigned b1, unsigned r2);
 
 /*
@@ -7579,6 +7624,10 @@ int main(int argc, char **argv)
                    test_m_word_halts_on_montecito_until_an_interrupt);
     qtest_add_func("ia64/m-word-does-not-halt-without-msr690-bit45",
                    test_m_word_does_not_halt_without_msr690_bit45);
+    qtest_add_func("ia64/msr755-sibling-sync-reads-clear-on-montecito",
+                   test_msr755_sibling_sync_reads_clear_on_montecito);
+    qtest_add_func("ia64/msr755-is-storage-on-madison",
+                   test_msr755_is_storage_on_madison);
     qtest_add_func("ia64/b-word-accepts-pal-b-on-montecito",
                    test_b_word_accepts_pal_b_on_montecito);
     qtest_add_func("ia64/b-word-accepts-patch-calls-on-montecito",

@@ -857,6 +857,19 @@ static uint64_t ia64_thread_sem_read(CPUIA64State *env, uint64_t value)
     return value | 1;
 }
 
+/*
+ * Approximation: no sibling threads are modelled, so MSR 755 bit 16, which
+ * makes PAL meet the other thread through MSR 616 bit 31, reads 0.
+ */
+static uint64_t ia64_sibling_sync_read(CPUIA64State *env, uint64_t value)
+{
+    if (value & IA64_MSR_SIBLING_SYNC_BIT) {
+        warn_report_once("ia64: MSR 755 bit 16 reads 0 (an approximation: the"
+                         " sibling thread handshake is not modelled)");
+    }
+    return value & ~IA64_MSR_SIBLING_SYNC_BIT;
+}
+
 uint64_t ia64_system_read_msr(CPUIA64State *env, uint64_t index)
 {
     IA64CPU *cpu = env_archcpu(env);
@@ -873,6 +886,9 @@ uint64_t ia64_system_read_msr(CPUIA64State *env, uint64_t index)
     }
     if (index == IA64_MSR_THREAD_SEM && ia64_env_family_0x20(env)) {
         value = ia64_thread_sem_read(env, value);
+    }
+    if (index == IA64_MSR_SIBLING_SYNC && ia64_env_family_0x20(env)) {
+        value = ia64_sibling_sync_read(env, value);
     }
     ia64_log_unimplemented_msr(env, index, value, false);
     return value;
