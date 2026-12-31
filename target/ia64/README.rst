@@ -141,5 +141,18 @@ at ``f3955d44fb60``, read at that revision on the forge). No processor may
 report that value; ``tests/qtest/ia64-cpu-test.c`` pins it.
 
 No firmware bytes, synthetic PAL reply or SAL entry shortcut is part of this
-target. Further debug/TLB/order/RSE/FP qualification remains
+target. The Madison model does, however, know what the stock firmware looks
+for, as a modelling approximation and not as hardware behaviour:
+
+* ``ia64_madison_msr_read`` (``arch/system.c``) returns values that the PAL
+  checks for, such as a completion bit in MSR 1212 and the L3 way mask in MSR
+  1536. Hardware contents of these registers are *unknown*.
+* MSR 1559 bits 21:19 (the processor's slice) are built to match what the
+  SHub 2 SAL undoes when it writes ``cr.lid``.
+* With MSR 1225 set to 4, ``br.ia`` (``arch/rse.c``) acts as a firmware
+  service call. With ``r5`` 0 it reports a table load as done (``r1`` 0)
+  without applying the table.
+
+The Altix 350 page (``docs/system/ia64/altix350.rst``) gives the evidence and
+rating for each. Further debug/TLB/order/RSE/FP qualification remains
 necessary.
