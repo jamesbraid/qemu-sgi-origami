@@ -27,6 +27,9 @@
 #define SCRATCH2 0x1101d0100ULL
 #define SHUB_ID 0x110060580ULL
 #define FW_WORD_1540 0x150031540ULL
+#define CPU_HIST 0x150031500ULL
+#define CRB_MSG 0x120000000ULL
+#define CRB_QUIESCE 0x1000100000000ULL
 #define EVENT_ALIAS 0x110010008ULL
 #define II_INT0 0x110000000ULL
 #define II_INT1 0x110000100ULL
@@ -988,6 +991,37 @@ static void test_lock_word_is_plain_storage(void)
     qtest_writeq(qts, GLOBAL + FW_WORD_1540, 0x1234);
     g_assert_cmphex(qtest_readq(qts, LOCAL + FW_WORD_1540), ==, 0x1234);
     g_assert_cmphex(qtest_readq(qts, GLOBAL + FW_WORD_1540), ==, 0x1234);
+    qtest_quit(qts);
+}
+
+/* The quiesce store logs the die routine's history words, in both windows. */
+static void test_quiesce_store_logs_the_die_history(void)
+{
+    QTestState *qts = start();
+
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeq(qts, LOCAL + CPU_HIST + i * 16, 0xd1e0 + i);
+    }
+
+    /* The global window only logs: nothing is refused, the VM runs on. */
+    qtest_writeq(qts, GLOBAL + CRB_MSG, CRB_QUIESCE);
+    for (unsigned i = 0; i < 4; i++) {
+        g_autofree char *line = g_strdup_printf(
+            "quiesce store: history[%u]=0x%016x", i, 0xd1e0 + i);
+
+        g_assert_cmpuint(unimp_count_of(line), ==, 1);
+    }
+    g_assert_cmpuint(unimp_count(), ==, 0);
+
+    /* The local window is the fatal exit: it logs them again, and refuses. */
+    qtest_writeq(qts, LOCAL + CRB_MSG, CRB_QUIESCE);
+    assert_unmodelled(qts);
+    for (unsigned i = 0; i < 4; i++) {
+        g_autofree char *line = g_strdup_printf(
+            "quiesce store: history[%u]=0x%016x", i, 0xd1e0 + i);
+
+        g_assert_cmpuint(unimp_count_of(line), ==, 2);
+    }
     qtest_quit(qts);
 }
 
@@ -1991,6 +2025,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-shub/slice-links/pick-by-slice",
                    test_slice_links_pick_by_slice);
     qtest_add_func("/sgi-shub/nasid-notifier", test_nasid_notifier);
+    qtest_add_func("/sgi-shub/crb/quiesce-logs-the-die-history",
+                   test_quiesce_store_logs_the_die_history);
     qtest_add_func("/sgi-shub/dma/bte-reaches-another-nodes-memory",
                    test_bte_reaches_another_nodes_memory);
     qtest_add_func("/sgi-shub/dma/inbound-names-its-node",
