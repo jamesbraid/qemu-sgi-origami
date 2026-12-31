@@ -855,6 +855,15 @@ unless a commit is named; its ``software/firmware/snprom/numalink-neighbours.md`
      - *unknown*
      - The table shows what the PROM accepts. Every boot lists them.
      - the IX-brick's own L1 board record
+   * - A console chunk the PROM accepts between the interrupt handler's transmit-ready
+       report and its transmit-off call stays unsent, so a login prompt can stop
+       (see "Open"; the Altix 350 page has the PROM's code)
+     - *established* for the PROM's code, *inferred* for a real node
+     - 22 stalls, 9 traced to the sequence; the Bx2 window is 0.29 ms and its lock wait
+       30% of that (see "Open"). 3 of 16 Bx2 starts and 0 of 16 330 starts stalled after
+       the speedup.
+     - a trace of a real node's UART around the transmit-off call; for the width, a list of
+       the SHub registers whose read has effects, which lock-free reads need
    * - C-brick cabling, node links and XIO connectors of several C-bricks
      - *unknown*
      - chips ``platforms/sn2/altix-3000.md@2992fba75``, "Multi-C-brick cabling": not printed.
@@ -1015,9 +1024,56 @@ enable put out ``login:`` at once, so the bytes were in the PROM's buffer. Boots
 that reach the login lose the same race one to eleven times, and the next
 console output hides it. That a real node has this window is *inferred* and its
 width is *unknown*; the model's slow PROM calls may widen it. This is a guest
-and firmware race and not a lost model interrupt, so the model is not changed
-for it. The launcher's ``--wake-after`` step sends one Return and counts the
-run as assisted.
+and firmware race and not a lost model interrupt: at 22 stalls on the 330, the
+3300 and the Bx2 the UART's interrupt enable was 1, its transmitter empty and
+no console interrupt pending, one store of the transmit enable made the PROM
+send the missing text in 9 of 9 traced stalls, and one Return released all 11
+it was tried on (evidence ``ia64-console-stall-2026-12-31``). The model loses
+nothing, so it is not changed for the race. How wide the window is does belong
+to the model. The window runs from processor 0's read of the UART status to its
+transmit-off write. On the 330 with two processors, in trace builds with nothing
+typed, its median over boots went from 0.52 ms to 0.19 ms with the commit that
+stops ``mov psr.l`` from flushing the TLB when only mode bits change
+(``ae25b7ac0ee1``, evidence ``ia64-speed-2026-12-31``). Starts that stalled, a stall being 120 s of console
+silence after the banner with no login, with nothing sent to the console:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Machine
+     - Before the speedup
+     - After
+   * - Altix 330, 2 processors
+     - 8 of 15
+     - 0 of 16
+   * - Altix 3700 Bx2
+     - 3 of 10
+     - 3 of 16 (p = 0.64: no change shown)
+   * - Altix 3300
+     - 2 of 6
+     - not repeated (2 starts, 2 logins)
+
+Sixteen starts do not exclude a rate of several percent, the series ran under
+different host loads (load average 100 to 190 after), and a shorter window makes
+the race rarer, not absent. On the Bx2 the window is 0.29 ms (median of 8 boots'
+medians, range 0.24 to 0.54), against 0.19 ms (0.11 to 0.23) on the 330. It is
+not longer in guest work: the median window runs the same path on both, 485
+translation-block dispatches and 126 SHub register accesses. It is longer in
+host time, because the eight vCPUs queue on QEMU's big lock for every SHub
+register access: the wait was 30% of the window's host cycles on the Bx2 and 3%
+on the 330, and the longest tenth of the Bx2's windows took a median of 1.5 ms.
+Of the 160 microseconds the Bx2's median window is longer in an instrumented
+build (359 against 197), about 50 are the lock wait and 30 slower register
+accesses; the rest is guest code running about twice as slowly in host time, for
+a cause not found (evidence ``ia64-bx2-window-2026-12-31``). The link between
+the longer window and the Bx2's stalls is *inferred*. Reading SHub registers
+without the lock would need to know which SHub registers a read changes state
+in on hardware (not looked into) and a locking design, since one memory region
+cannot be lockless for reads only and the handlers share slot state and raise
+interrupts; it is not done. The SHub 2 machines have no 16550 and none of
+this measures them. The launcher's ``--wake-after`` step sends one Return and
+counts the run as assisted.
 
 A later build, with the SHub and router values read from a real Altix 350
 (:ref:`sgi-shub`, :ref:`sgi-nl4-router`) and the topology set implemented, booted
