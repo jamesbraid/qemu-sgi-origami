@@ -931,7 +931,7 @@ static void test_altix450_refusals(void)
                          "altix450: the machine requires exactly 4 GiB RAM");
 }
 
-/* The 4700 lists the Montecito types, and -cpu selects one. */
+/* The 4700 lists the Montecito types, and -cpu or processor= selects one. */
 static void test_montecito_processors(void)
 {
     static const char *const types[] = { "montecito-9050", "montvale-9140n" };
@@ -960,13 +960,18 @@ static void test_montecito_processors(void)
 
     for (unsigned i = 0; i < G_N_ELEMENTS(types); i++) {
         g_autofree char *cpu = g_strdup_printf("(%s-ia64-cpu)", types[i]);
-        g_autofree char *tree = NULL;
 
-        qts = qtest_initf("-machine " MACHINE " -cpu %s -bios %s", types[i],
-                          stub_bios);
-        tree = qtest_hmp(qts, "info qom-tree");
-        g_assert_cmpuint(count(tree, cpu), ==, 2);
-        qtest_quit(qts);
+        for (unsigned by = 0; by < 2; by++) {
+            g_autofree char *tree = NULL;
+
+            qts = by ? qtest_initf("-machine " MACHINE ",processor=%s -bios %s",
+                                   types[i], stub_bios) :
+                       qtest_initf("-machine " MACHINE " -cpu %s -bios %s",
+                                   types[i], stub_bios);
+            tree = qtest_hmp(qts, "info qom-tree");
+            g_assert_cmpuint(count(tree, cpu), ==, 2);
+            qtest_quit(qts);
+        }
     }
 }
 

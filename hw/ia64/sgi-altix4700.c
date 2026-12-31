@@ -491,6 +491,14 @@ static void altix4700_base_class_init(ObjectClass *oc, const void *data)
         offsetof(Altix4700State, identity), NULL);
 }
 
+/* processor= picks the CPU type when -cpu is absent. */
+static const char *altix4700_default_cpu_type(const MachineState *machine)
+{
+    return sgi_selection_cpu_type(
+        &ALTIX4700_BASE_MACHINE(machine)->selection,
+        MACHINE_GET_CLASS(machine));
+}
+
 static void altix4700_set_enclosure(ObjectClass *oc,
                                     const Altix4700Enclosure *e)
 {
@@ -499,6 +507,7 @@ static void altix4700_set_enclosure(ObjectClass *oc,
     ALTIX4700_BASE_MACHINE_CLASS(oc)->enclosure = e;
     sgi_selection_class_init(oc, offsetof(Altix4700State, selection),
                              "-ia64-cpu");
+    mc->get_default_cpu_type = altix4700_default_cpu_type;
     mc->min_cpus = ALTIX4700_NODE_CPUS;
     mc->default_ram_size = e->max_nodes * ALTIX4700_NODE_RAM;
 }
