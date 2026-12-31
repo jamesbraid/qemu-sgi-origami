@@ -356,6 +356,28 @@ fn bitblt_multi_copies_the_rectangles_of_its_list() {
     assert!(b.notes().iter().all(|n| !n.contains("refused")));
 }
 
+/// A source rectangle ending past the source scissor refuses the whole packet, on either axis.
+#[test]
+fn bitblt_multi_refuses_a_source_rectangle_past_its_scissor() {
+    let st = State::new();
+    let edge = 8 << 16 | 8;
+    let body = |rects: &[[u32; 3]]| {
+        let mut b = vec![COPY | 0xf0 | 4 | 8, Card::po(0x8000), Card::po(0x1_0000)];
+        b.extend([edge, 0, edge]);
+        b.extend(rects.concat());
+        b
+    };
+    let fits = [5 << 16, 0, 3 << 16 | 1];
+    let too_wide = [6 << 16, 0, 3 << 16 | 1];
+    let too_tall = [5 << 16 | 7, 0, 3 << 16 | 2];
+    assert_eq!(packet(&st, &body(&[fits])).unwrap().len(), 1);
+    for bad in [too_wide, too_tall] {
+        let r = packet(&st, &body(&[bad]));
+        assert!(r.is_err_and(|e| e.contains("scissor")), "{bad:x?}");
+    }
+    assert!(packet(&st, &body(&[fits, too_wide])).is_err());
+}
+
 /// IRIX reads the screen back this way: both tile bits on the source, a linear destination.
 #[test]
 fn bitblt_multi_reads_a_macro_and_micro_tiled_source_back_linear() {
