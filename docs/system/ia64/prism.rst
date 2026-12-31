@@ -392,6 +392,43 @@ interrupts were stale and the guest printed the line 27 times. With
 guest carries on and keeps its jiffies. Prism needs at least 4 CPUs, so
 ``-smp 1`` cannot be used to avoid it.
 
+T2/Linux and the debug build
+----------------------------
+
+The T2/Linux live ISO (``t2-sn2-prism-oct26.iso``, kernel 7.3.6, systemd 262)
+reaches ``Madison login:`` on an optimised build, and on a build with
+``debug_tcg`` it can stop before the login with systemd's ``Failed to fork off
+sandboxing environment for executing generators: Protocol error`` and then
+``Freezing execution`` (in model runs; ``tools/origami build qemu`` builds with
+``debug_tcg`` unless given ``--no-debug``). It is a speed limit and not a model
+fault. Both builds run the same model code. systemd gives its generators 30 s
+(an ``alarm(30)``, read from systemd's source on GitHub, not from the 262
+tarball), and the emulated generators took 32 to 39 s from the machine-id line on
+the debug build and 24 to 33 s on the optimised one. Twelve starts of one trunk
+commit, host load 154 to 385: the debug build stopped in 5 of 6, the optimised
+build in 0 of 6 (p = 0.015); an earlier set had 17 of 23 and 0 of 17 (evidence
+``ia64-prism-t2-freeze-2026-12-30``). On trunk ``afd68798088a``, an optimised
+build reached ``Madison login:`` in 6 of 6 starts, nothing typed, 1952 to 2098 s
+after launch on a first boot of the ISO (host load 110 to 238), with the
+generators done 20 to 24 s after the machine-id line and no ``Freezing
+execution`` (evidence ``ia64-prism-t2-login-2026-12-30``). Each of those runs
+printed ``FAILED`` for the journal, udev, hwdb-update and polkit units, whose
+timeouts systemd recovered from; they were not examined.
+
+That the alarm killed the generators is *inferred*: it follows from the guest's
+printk times (32.9 and 33.5 s from the machine-id line to the failure, 30 s plus
+about 3 s), the silent kernel and the source, and no trace or systemd debug log
+shows it. Which generator is slow, and whether it is the emulated CPU or the
+cold reads from the emulated CD, is *unknown*. The optimised build is not shown
+to win always: its slowest start was 33 s against the 30 s alarm, and 0 of 6 and
+0 of 17 bound its rate below about 13 per cent, not to zero. One of two starts in a
+later sweep of the acceptance files froze the same way on an optimised build (host
+load 140 to 270, trunk ``dca0136e336f``, evidence ``ia64-final-sweep-2026-12-31``);
+the other reached ``Madison login:``. The Debian 7 Prism file passed there. Nothing was typed at
+the login prompt, and the optimised runs did not check the guest after it. A
+debug build that must pass needs a longer generator timeout inside the ISO's
+systemd, which is not a QEMU change.
+
 .. _prism-functional:
 
 Functional test
