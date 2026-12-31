@@ -1390,10 +1390,17 @@ void ia64_system_rsm(CPUIA64State *env, uint64_t imm)
 
 /* ---- mov to PSR helper ---- */
 
+/*
+ * Bits the MMU index or TB flags already select on; rfi changes them
+ * without a flush.
+ */
+#define IA64_PSR_NO_FLUSH_MASK \
+    (IA64_PSR_IC | IA64_PSR_I | IA64_PSR_DT | IA64_PSR_RT | IA64_PSR_IT)
+
 void ia64_system_mov_psr_write(CPUIA64State *env, uint64_t value,
                                uint32_t unused)
 {
-    uint64_t new_psr;
+    uint64_t new_psr, changed;
 
     if (unused) {
         new_psr = (env->psr & ~0xffffffffULL) | (value & 0xffffffffULL);
@@ -1403,10 +1410,13 @@ void ia64_system_mov_psr_write(CPUIA64State *env, uint64_t value,
     if (env->psr == new_psr) {
         return;
     }
+    changed = env->psr ^ new_psr;
     ia64_set_psr(env, new_psr);
     ia64_tlb_bump_generation(env, false);
     ia64_tlb_bump_generation(env, true);
-    tlb_flush(env_cpu(env));
+    if (changed & ~IA64_PSR_NO_FLUSH_MASK) {
+        tlb_flush(env_cpu(env));
+    }
 }
 
 /* ---- mov from Region Register helper ---- */
