@@ -3012,6 +3012,24 @@ static void test_b_word_accepts_pal_b_on_montecito(void)
     }
 }
 
+/* PAL_B's per-stepping patch calls (r5 4 and 6) end the same way as r5 2. */
+static void test_b_word_accepts_patch_calls_on_montecito(void)
+{
+    static const unsigned r5s[] = { 4, 6 };
+    static const char *const types[] = { "montecito-9050", "montvale-9150n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        for (int j = 0; j < ARRAY_SIZE(r5s); j++) {
+            QTestState *s = b_word_program(types[i], 0xff000000, r5s[j]);
+
+            run_to_marker_at(s, 0x1008);
+            g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0);
+            g_assert_cmphex(qtest_readq(s, 0x1100), ==, 0);
+            qtest_quit(s);
+        }
+    }
+}
+
 /* Any other cr.iip or r5 is not the service: Illegal Operation as before. */
 static void test_b_word_elsewhere_faults_on_montecito(void)
 {
@@ -3022,24 +3040,33 @@ static void test_b_word_elsewhere_faults_on_montecito(void)
     g_assert_cmphex(qtest_readq(s, 0x1010), ==, 0);
     qtest_quit(s);
 
-    s = b_word_program("montecito-9050", 0xff000000, 1);
-    g_assert_true(b_word_faulted(s));
-    g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
-    qtest_quit(s);
+    for (unsigned r5 = 1; r5 < 9; r5++) {
+        if (r5 == 2 || r5 == 4 || r5 == 6) {
+            continue;
+        }
+        s = b_word_program("montecito-9050", 0xff000000, r5);
+        g_assert_true(b_word_faulted(s));
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
+        qtest_quit(s);
+    }
 }
 
 /* Madison still returns from interruption to cr.iip, PSR from cr.ipsr. */
 static void test_b_word_returns_to_iip_on_madison(void)
 {
-    QTestState *s = b_word_program("madison-1600-3m", 0x1900, 2);
-    g_autofree char *registers = NULL;
+    static const unsigned r5s[] = { 2, 4, 6 };
 
-    run_to_marker_at(s, 0x1010);
-    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x55);
-    g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
-    registers = qtest_hmp(s, "info registers");
-    g_assert_nonnull(strstr(registers, "PSR: 0x0000000000000018"));
-    qtest_quit(s);
+    for (int i = 0; i < ARRAY_SIZE(r5s); i++) {
+        QTestState *s = b_word_program("madison-1600-3m", 0x1900, r5s[i]);
+        g_autofree char *registers = NULL;
+
+        run_to_marker_at(s, 0x1010);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x55);
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
+        registers = qtest_hmp(s, "info registers");
+        g_assert_nonnull(strstr(registers, "PSR: 0x0000000000000018"));
+        qtest_quit(s);
+    }
 }
 
 /*
@@ -7554,6 +7581,8 @@ int main(int argc, char **argv)
                    test_m_word_does_not_halt_without_msr690_bit45);
     qtest_add_func("ia64/b-word-accepts-pal-b-on-montecito",
                    test_b_word_accepts_pal_b_on_montecito);
+    qtest_add_func("ia64/b-word-accepts-patch-calls-on-montecito",
+                   test_b_word_accepts_patch_calls_on_montecito);
     qtest_add_func("ia64/b-word-elsewhere-faults-on-montecito",
                    test_b_word_elsewhere_faults_on_montecito);
     qtest_add_func("ia64/b-word-returns-to-iip-on-madison",

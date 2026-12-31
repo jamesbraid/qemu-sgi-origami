@@ -236,16 +236,20 @@ void ia64_reserved_noop(CPUIA64State *env, uint64_t ip, uint32_t slot,
 }
 
 /*
- * Approximation (family 0x20): with cr.iip 0xff000000 and r5 2 the word is
- * PAL_A's PAL_B check: r8 = 0, PSR kept, continue at b0. Other uses fault.
+ * Approximation (family 0x20): with cr.iip 0xff000000 and r5 2, 4 or 6 the
+ * word is a PAL image check or patch: r8 = 0, PSR kept, continue at b0.
  */
 #define IA64_PAL_B_SERVICE_IIP 0xff000000ULL
-#define IA64_PAL_B_SERVICE_R5  2
+
+static bool ia64_pal_b_service_r5(uint64_t r5)
+{
+    return r5 == 2 || r5 == 4 || r5 == 6;
+}
 
 void ia64_family20_b_word(CPUIA64State *env, uint64_t ip, uint32_t slot)
 {
     if (env->cr_iip != IA64_PAL_B_SERVICE_IIP ||
-        env->gr[5] != IA64_PAL_B_SERVICE_R5) {
+        !ia64_pal_b_service_r5(env->gr[5])) {
         env->ip = ip;
         ia64_raise_exception(env, IA64_EXCP_ILLEGAL, ip, IA64_PAL_RESERVED_B,
                              slot);
