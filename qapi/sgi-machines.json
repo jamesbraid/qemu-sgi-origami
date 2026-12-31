@@ -986,8 +986,8 @@
 #
 # @kind: adapter kind: ioc3-ethernet (an IOC3's Fast Ethernet),
 #     bcm5701-ethernet (an IO9's Broadcom BCM5701, or the BCM5704 of
-#     an Altix 4700 or 450) or dp83932-ethernet (the Magnum's National
-#     DP83932 SONIC)
+#     an Altix 330, 4700 or 450) or dp83932-ethernet (the Magnum's
+#     National DP83932 SONIC)
 #
 # @nic-model: the ``model=`` value that binds a ``-net nic`` to this
 #     adapter

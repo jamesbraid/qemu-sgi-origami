@@ -15,8 +15,9 @@ board's Ethernet pair is a dual-function BCM57xx whose part is *unknown* (the
 BCM5704C is the best fit, *inferred*; see the table near the end), fitted only
 when a ``-nic`` names a ``bcm570x``; the USB
 controllers are not modelled. The catalogue offers one default network, the
-first port, so a launcher supplies that ``-nic``; a second port needs a second
-``-nic user,model=bcm570x`` of your own. A ``-drive if=ide,media=cdrom`` is
+first port, of kind ``bcm5701-ethernet``, the label every ``bcm570x`` adapter
+carries though this one is a BCM5704, so a launcher supplies that ``-nic``; a
+second port needs a second ``-nic user,model=bcm570x`` of your own. A ``-drive if=ide,media=cdrom`` is
 the PROM's DVD; a SLES 9 installer kernel read it by PIO (in one model run,
 :ref:`altix330-linux`). The catalogue lists the SAS controller as a disk
 adapter and the SiI680's primary channel as an ``ide`` adapter
