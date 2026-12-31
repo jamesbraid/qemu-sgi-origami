@@ -1080,7 +1080,10 @@ Model limits
 - **PIO write status.** PIO writes complete synchronously in QEMU, so the
   pending count always reads idle. This is an *approximation*, sound for a
   model without posted writes and wrong for one that adds them. A purge
-  store counts as complete too (see Purge).
+  store reads as complete too, though the target processor drops the
+  translation only when it next runs queued work, so a kernel that waits on
+  the status can go on while a processor still uses the old mapping (see
+  Purge; a stale access was not produced).
 - **Real-time clock.** The counter's value at reset is *unknown*, and the
   model starts it at 0. The PROM zeroes it before reading, so the start value
   is not observable by the firmware.
