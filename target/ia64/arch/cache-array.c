@@ -658,7 +658,14 @@ uint64_t ia64_cache_array_load(CPUIA64State *env, uint64_t pa, uint64_t value,
     IA64CPU *cpu = env_archcpu(env);
     uint64_t index = set_of(pa);
     unsigned column;
-    IA64CacheLine *hit = tag_hit(cpu, pa, &column);
+    IA64CacheLine *hit;
+
+    /* Almost every load is to a set with no modelled line or bad tag. */
+    if (!cpu->ca_held[pa >> 7 & 0xff] && !cpu->ca_bad[pa >> 7 & 0xff] &&
+        !cpu->ca_l3_held[pa >> 7 & 0x7ff]) {
+        return value;
+    }
+    hit = tag_hit(cpu, pa, &column);
     IA64CacheLine *line = hit ? hit : cpu->ca_held[index & 0xff] ?
                           g_hash_table_lookup(cpu->ca_lines, &index) : NULL;
     unsigned j = (pa >> 3) & 15;
