@@ -1651,12 +1651,10 @@ static bool ia64_alignment_fault(CPUIA64State *env, uint64_t va,
         }
         break;
     case IA64_ALIGNMENT_FP:
-        if (icc->model == IA64_CPU_MODEL_MADISON &&
+        /* PAL_TEST_PROC needs an 8-byte load at byte 1 of a block to pass. */
+        if ((icc->model == IA64_CPU_MODEL_MADISON ||
+             icc->model == IA64_CPU_MODEL_MONTECITO) &&
             ia64_crosses_alignment_window(va, size, 16U)) {
-            return true;
-        }
-        if (icc->model == IA64_CPU_MODEL_MONTECITO &&
-            ia64_crosses_alignment_window(va, size, is_write ? 16U : 8U)) {
             return true;
         }
         break;

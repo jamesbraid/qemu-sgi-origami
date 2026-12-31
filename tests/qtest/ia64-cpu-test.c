@@ -5451,6 +5451,80 @@ static uint64_t setf(unsigned x6, unsigned f1, unsigned r2)
 
 enum { X_SIG = 0x1c, X_EXP, X_S, X_D };     /* M18 and M19 x6 */
 
+/* M6 ldfd f1 = [r3]: opcode 6, x6 3. */
+static uint64_t ldfd(unsigned f1, unsigned r3)
+{
+    return (UINT64_C(6) << 37) | (UINT64_C(3) << 30) |
+           ((uint64_t)r3 << 20) | ((uint64_t)f1 << 6);
+}
+
+/*
+ * ldfd f7 = [0x1800 + offset] on bytes 0 to 31 holding their own index, psr.ac
+ * clear: the loaded bits are stored at 0x1000 and 0x42 at 0x1008, or the
+ * Unaligned Data Reference handler at IVA 0 + 0x5a00 stores 0x77 there.
+ */
+static uint64_t run_ldfd_at_offset(const char *cpu, unsigned offset)
+{
+    QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
+                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+    uint8_t data[32];
+    uint64_t at = 0x2000;
+    int64_t deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+    uint64_t marker;
+
+    for (unsigned i = 0; i < sizeof(data); i++) {
+        data[i] = i;
+    }
+    qtest_memwrite(s, 0x1800, data, sizeof(data));
+    bundle(s, 0x5a00, 1, adds(11, 0x77, 0), adds(12, 4104, 0), NOP);
+    bundle(s, 0x5a10, 1, st8(12, 11), NOP, NOP);
+    bundle(s, 0x5a20, 0x11, NOP, NOP, branch(0));
+    step(s, &at, adds(10, 4096, 0));
+    step(s, &at, adds(9, 0x1800 + offset, 0));
+    step(s, &at, ldfd(7, 9));
+    step(s, &at, getf(X_D, 12, 7));
+    step(s, &at, st8(10, 12));
+    step(s, &at, adds(10, 4104, 0));
+    step(s, &at, adds(13, 0x42, 0));
+    step(s, &at, st8(10, 13));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    qtest_qmp_assert_success(s, "{ 'execute': 'cont' }");
+    do {
+        marker = qtest_readq(s, 0x1008);
+        if (marker == 0x42 || marker == 0x77) {
+            break;
+        }
+        g_usleep(2000);
+    } while (g_get_monotonic_time() < deadline);
+    qtest_qmp_assert_success(s, "{ 'execute': 'stop' }");
+    g_assert_true(marker == 0x42 || marker == 0x77);
+    if (marker == 0x42) {
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==,
+                        0x0706050403020100ULL +
+                        0x0101010101010101ULL * offset);
+    }
+    qtest_quit(s);
+    return marker;
+}
+
+/*
+ * An FP load inside one 16-byte block takes no Unaligned Data Reference
+ * fault with psr.ac clear; PAL_B 1.14 loads at offset 1 in PAL_TEST_PROC
+ * and requires none. One that crosses the block takes it.
+ */
+static void test_fp_load_in_a_16_byte_block_does_not_fault(void)
+{
+    static const char *const types[] = {
+        "madison-1600-3m", "montecito-9050", "montvale-9140n"
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        g_assert_cmphex(run_ldfd_at_offset(types[i], 1), ==, 0x42);
+        g_assert_cmphex(run_ldfd_at_offset(types[i], 8), ==, 0x42);
+        g_assert_cmphex(run_ldfd_at_offset(types[i], 9), ==, 0x77);
+    }
+}
+
 typedef uint64_t (*FEnc)(unsigned f1, unsigned a, unsigned b, unsigned c);
 
 static uint64_t e_fpma(unsigned d, unsigned a, unsigned b, unsigned c)
@@ -8010,6 +8084,8 @@ int main(int argc, char **argv)
                    test_b_word_returns_to_iip_on_montecito);
     qtest_add_func("ia64/b-word-returns-to-iip-on-madison",
                    test_b_word_returns_to_iip_on_madison);
+    qtest_add_func("ia64/fp-load-in-a-16-byte-block-does-not-fault",
+                   test_fp_load_in_a_16_byte_block_does_not_fault);
     qtest_add_func("ia64/sapic-id-is-the-platform-assignment",
                    test_sapic_id_is_the_platform_assignment);
     qtest_add_func("ia64/smp-fetchadd-loses-no-increment",
