@@ -6654,6 +6654,92 @@ static void test_mov_psr_pk_applies_to_a_cached_page(void)
     g_assert_cmpuint(prog_check(p), ==, 0);
 }
 
+/* 0x20003000 has protection key 5, which pkr[1] read-disables. */
+static void read_disabled_page(Prog *p)
+{
+    movi(p, 3, 0);
+    movi(p, 2, 1);
+    emit(p, 'M', m42(3, 3, 2));
+    movi(p, 3, 1);
+    movi(p, 2, (5 << 8) | 5);
+    emit(p, 'M', m42(3, 3, 2));
+    insert_data(p, 0x20003000, PTE_BASE(0x503000, 2, 0), 12 | (5 << 6), 2);
+}
+
+/* A store that cached the page must not let a load through a read-disable. */
+static void test_key_read_disable_applies_to_a_cached_page(void)
+{
+    Prog *p = prog_new();
+
+    install_handler(p, 0x5100);
+    data_translation_on(p, read_disabled_page);
+    movi(p, 12, 0x20003000);
+    movi(p, 14, 0x22);
+    movi(p, 11, 0x99);
+    flipped_psr(p, 20, PSR_PK);
+    mov_to_psr_l(p, 20);
+    emit(p, 'M', st8(12, 14));
+    emit(p, 'M', ld8(11, 12));
+    expect_fault(p, 0);
+    g_assert_cmpuint(prog_check(p), ==, 0);
+}
+
+/* ssm sets psr.pk after a store cached the page: the next store must fault. */
+static void test_ssm_psr_pk_applies_to_a_cached_page(void)
+{
+    Prog *p = prog_new();
+
+    install_handler(p, 0x5100);
+    data_translation_on(p, keyed_page);
+    movi(p, 12, 0x20003000);
+    movi(p, 13, 0x11);
+    movi(p, 14, 0x22);
+    emit(p, 'M', st8(12, 13));
+    emit(p, 'M', um_mask_op(6, PSR_PK));
+    emit(p, 'M', SRLZ_D);
+    emit(p, 'M', st8(12, 14));
+    expect_fault(p, 0);
+    emit(p, 'M', ld8(11, 12));
+    store_gr(p, 11, 0x11, "the write-disabled store changes nothing");
+    g_assert_cmpuint(prog_check(p), ==, 0);
+}
+
+/* 0x20003000 has protection key 5, which pkr[1] leaves fully enabled. */
+static void open_keyed_page(Prog *p)
+{
+    movi(p, 3, 0);
+    movi(p, 2, 1);
+    emit(p, 'M', m42(3, 3, 2));
+    movi(p, 3, 1);
+    movi(p, 2, (5 << 8) | 1);
+    emit(p, 'M', m42(3, 3, 2));
+    insert_data(p, 0x20003000, PTE_BASE(0x503000, 2, 0), 12 | (5 << 6), 2);
+}
+
+/* Write-disabling the key after a store cached the page stops the next one. */
+static void test_pkr_write_applies_to_a_cached_page(void)
+{
+    Prog *p = prog_new();
+
+    install_handler(p, 0x5100);
+    data_translation_on(p, open_keyed_page);
+    movi(p, 12, 0x20003000);
+    movi(p, 13, 0x11);
+    movi(p, 14, 0x22);
+    flipped_psr(p, 20, PSR_PK);
+    mov_to_psr_l(p, 20);
+    emit(p, 'M', st8(12, 13));
+    movi(p, 3, 1);
+    movi(p, 2, (5 << 8) | 3);
+    emit(p, 'M', m42(3, 3, 2));                 /* pkr[1]: write-disable */
+    emit(p, 'M', SRLZ_D);
+    emit(p, 'M', st8(12, 14));
+    expect_fault(p, 0);
+    emit(p, 'M', ld8(11, 12));
+    store_gr(p, 11, 0x11, "the write-disabled store changes nothing");
+    g_assert_cmpuint(prog_check(p), ==, 0);
+}
+
 /* ptc.g, ptc.ga (Vol. 3 p. 3:226): as ptc.l here; reuses its sequence. */
 static void run_ptc_global(unsigned x6, uint64_t purge_va, uint64_t *mapped,
                            uint64_t *missed)
@@ -8450,6 +8536,15 @@ static void test_itv_unmasked_behind_an_itc_the_guest_read_does_not_fire(void)
     g_assert_cmpuint(elapsed, >, 30 * 1600000);
 }
 
+/* Unmasking cr.itv before the match arms the timer, the PROM's usual order. */
+static void test_itv_unmasked_before_the_match_fires(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_itv_after_a_stall(INT64_C(16000), 0x100ff, 1, 1,
+                                           0xff, 0, &elapsed), ==, 1);
+}
+
 /* A match the host timer fired and the guest took is not raised again. */
 static void test_itv_mask_unmask_after_a_taken_match_fires_once(void)
 {
@@ -8785,6 +8880,8 @@ int main(int argc, char **argv)
                    test_itv_unmasked_behind_an_itc_the_guest_read_does_not_fire);
     qtest_add_func("ia64/itc-equal-to-itm-then-late-unmask-does-not-fire",
                    test_itc_equal_to_itm_then_late_unmask_does_not_fire);
+    qtest_add_func("ia64/itv-unmasked-before-the-match-fires",
+                   test_itv_unmasked_before_the_match_fires);
     qtest_add_func("ia64/itv-mask-unmask-after-a-taken-match-fires-once",
                    test_itv_mask_unmask_after_a_taken_match_fires_once);
     qtest_add_func("ia64/itv-unmasked-after-an-itc-rewind-fires-again",
@@ -8919,6 +9016,12 @@ int main(int argc, char **argv)
                    test_key_write_disable_survives_mov_psr_i);
     qtest_add_func("ia64/mov-psr-pk-applies-to-a-cached-page",
                    test_mov_psr_pk_applies_to_a_cached_page);
+    qtest_add_func("ia64/ssm-psr-pk-applies-to-a-cached-page",
+                   test_ssm_psr_pk_applies_to_a_cached_page);
+    qtest_add_func("ia64/key-read-disable-applies-to-a-cached-page",
+                   test_key_read_disable_applies_to_a_cached_page);
+    qtest_add_func("ia64/pkr-write-applies-to-a-cached-page",
+                   test_pkr_write_applies_to_a_cached_page);
     qtest_add_func("ia64/single-step-trap-reports-the-completed-slot",
                    test_single_step_trap_reports_the_completed_slot);
     qtest_add_func("ia64/ptc-g-and-ptc-ga-purge",
