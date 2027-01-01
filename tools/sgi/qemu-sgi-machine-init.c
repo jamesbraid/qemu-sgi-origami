@@ -21,7 +21,7 @@
 #include "qemu/cutils.h"
 #include "qemu/help-texts.h"
 #include "qemu/keyval.h"
-#include "qemu/version.h"
+#include "qemu-version.h"
 #include "qobject/qdict.h"
 #include "hw/mips/sgi/initial-flash.h"
 #include "hw/mips/sgi/prom-image.h"
