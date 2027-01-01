@@ -880,19 +880,25 @@ from those captures and the PROM's fallback; no 9050 capture was read.
 The model runs the ITC of the Montecito and Montvale types at a quarter of the
 core clock (400 MHz for ``montecito-9050`` and ``montvale-9140n``); the Tukwila
 types run at 400 MHz whatever their core clock. For the 9050 and the 9140N, and
-the types the MSR 1176 row below adds, it also supplies what PAL reads, so that PAL and the model agree:
-``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 are 0 (a 200 MHz bus, the
-only bus clock the model offers); MSR 1165 bits 4:3 are 0 (D = 4); MSR 1176
-bits 31:28 are 2 on the 9050 (PAL_B 9.68, model 0) and 7 on the 9140N (1.14,
-model 1), which the two PALs map to the same multiplier of 8, and bits 26:22
-are 0; MSR 1164 bits 11:0 and bit 35 are 0 and MSR 1171 bits 5:4 are 0 at reset.
+the types the MSR 1176 row below adds, it also supplies what PAL reads, so that
+PAL and the model agree: ``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 are 0 (a 200 MHz
+bus, the only bus clock the model offers); MSR 1165 bits 4:3 are 0 (D = 4); MSR
+1176 bits 31:28 are 2 on the 9050 (PAL_B 9.68, model 0) and 7 on the 9140N
+(1.14, model 1), which the two PALs map to the same multiplier of 8, and bits
+26:22 are 0; MSR 1164 bits 11:0 and bit 35 are 0 and MSR 1171 bits 5:4 are 0 at
+reset.
 By the chips tables PAL then returns a processor ratio of 1600/200, a bus ratio
 of 1/1 and an ITC ratio of 8/4. That is an *approximation* of the register
 contents (the hardware source of these bits, the reset straps or fuses, is
-*unknown*): no run read the ratios back. The types that row leaves out read 0
-in MSR 1176 bits 31:28: they need another bus or no source gives their code. MSR 1171 is plain storage that the PAL writes itself
-soon after reset, and PROM runs show it holding the PAL's own values (with bits
-5:4 at 2) when read later; only its reset value is the model's.
+*unknown*). Two runs read the processor and ITC ratios back through Linux
+3.14 on the :ref:`Altix 4700 <altix4700>`, which printed ``base freq=200.000MHz,
+ITC ratio=8/4`` and ``cpu MHz : 1600.000`` on ``montecito-9050`` and
+``montvale-9140n`` (evidence ``ia64-freq-ratios-2027-01-01``). No run read the
+bus ratio back: the kernel does not print it. The types that row leaves out read
+0 in MSR 1176 bits 31:28: they need another bus or no source gives their code.
+MSR 1171 is plain storage that the PAL writes itself soon after reset, and PROM
+runs show it holding the PAL's own values (with bits 5:4 at 2) when read later;
+only its reset value is the model's.
 
 Some runs of the RHEL 5.11 kernel
 print ``Oops: timer tick before it's due`` and the kernel goes on; two
@@ -1266,7 +1272,7 @@ rating, the evidence for and against and what would settle it.
      - MSR 1176 and ``0x2_2011_0010`` read on a 9000-series part in an Altix 4700, or ``cr.lid`` of its second processor.
    * - On the 400 MT/s Montecito-class types MSR 1176 bits 31:28 read the multiplier code PAL forms the ITC ratio from, and bits 26:22 read 0: 2 on ``montecito-9010``, ``-9030``, ``-9040`` and ``-9050``, 1 on ``montecito-9015`` and 7 on ``montvale-9110n``, ``-9140n`` and ``-9150n``. The ITC of all but the 9015 runs at 400 MHz, and the 9015's at 350 MHz
      - ``arch/system.c``, ``cpu.c``
-     - Approximation. For: PAL_B 9.68 maps code 2 to 8 and code 1 to 7, and 1.14 maps code 7 to 8 (*established* as code), and 200 MHz times the multiplier over D = 4 is each of these types' modelled ITC; D = 4 is *inferred* from cpuinfo captures of 9140N machines (not known to be SGI's) and weaker for the Montecito; the bus clock of 200 MHz (400 MT/s) is what ``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 = 0 decode to (*established* as code; chips ``devices/montecito/README.md``, section "Frequency ratios", ``e3ed10626a57``). The codes themselves are *inferred* from the PAL decode and Intel's published clocks, and none was read from a part; they depend on the bus as well as the part (chips ``cb8d48c075e5``, section "MSR 1176 bits 31:28 by part"). Against: where the bits come from on a part (reset straps or fuses) is *unknown*, and no run read PAL_FREQ_RATIOS back. Types left at 0: the M parts (``montvale-9130m``, ``-9140m``, ``-9150m``, ``-9152m``) hold 4 only on a 667 MT/s bus, which needs another SHub field than the model's; ``montecito-9020`` and ``montvale-9120n`` run at 1.42 GHz, where the chips page has no code (*unknown*); the 533 MT/s codes (0 on the 9000s, 5 on the 9100Ns) need the SHub field for 533 MT/s (2), which the model does not supply; the Tukwilas have no source.
+     - Approximation. For: PAL_B 9.68 maps code 2 to 8 and code 1 to 7, and 1.14 maps code 7 to 8 (*established* as code), and 200 MHz times the multiplier over D = 4 is each of these types' modelled ITC; D = 4 is *inferred* from cpuinfo captures of 9140N machines (not known to be SGI's) and weaker for the Montecito; the bus clock of 200 MHz (400 MT/s) is what ``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 = 0 decode to (*established* as code; chips ``devices/montecito/README.md``, section "Frequency ratios", ``e3ed10626a57``). The codes themselves are *inferred* from the PAL decode and Intel's published clocks, and none was read from a part; they depend on the bus as well as the part (chips ``cb8d48c075e5``, section "MSR 1176 bits 31:28 by part"). Against: where the bits come from on a part (reset straps or fuses) is *unknown*, and no run read the bus ratio of PAL_FREQ_RATIOS back (two read the processor and ITC ratios, ``ia64-freq-ratios-2027-01-01``). Types left at 0: the M parts (``montvale-9130m``, ``-9140m``, ``-9150m``, ``-9152m``) hold 4 only on a 667 MT/s bus, which needs another SHub field than the model's; ``montecito-9020`` and ``montvale-9120n`` run at 1.42 GHz, where the chips page has no code (*unknown*); the 533 MT/s codes (0 on the 9000s, 5 on the 9100Ns) need the SHub field for 533 MT/s (2), which the model does not supply; the Tukwilas have no source.
      - PAL_FREQ_RATIOS or MSR 1176 read on a 9050 and a 9140N, or the codes of the other types.
    * - On a Montecito-class CPU type, while MSR 616 bit 41 is set, a range tag write (MSR 522 command ``0x8406``, MSR 521 state 3, MSR 520 lines 0 to ``0x7ff``) puts 256 KiB of zero-filled RAM at the tag's address for one CPU, and clearing MSR 616 bit 41 drops it with no write-back
      - ``arch/cache-array.c``, ``arch/system.c``
