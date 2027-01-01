@@ -704,6 +704,8 @@ static void visws_init(MachineState *machine)
 
         visws_default_mac(nd);
         qdev_set_nic_properties(DEVICE(nic), nd);
+        /* An x86 option ROM makes the PROM run its legacy BIOS. */
+        qdev_prop_set_string(DEVICE(nic), "romfile", "");
         pci_realize_and_unref(nic, bus_a, &error_fatal);
         sgi_i82557_fix_scb(nic);
     }

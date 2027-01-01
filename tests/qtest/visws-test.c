@@ -486,6 +486,16 @@ static void ethernet_address(const void *data)
     qtest_quit(qts);
 }
 
+/* The onboard Ethernet has no boot ROM, so the PROM's ROM probe finds none. */
+static void ethernet_no_boot_rom(const void *data)
+{
+    QTestState *qts = start(data, "-nic user,model=i82557b");
+
+    port_write(qts, cfg(1, 3, 0, 0x30), 0xfffffffe);
+    g_assert_cmphex(port_read(qts, cfg(1, 3, 0, 0x30)), ==, 0);
+    qtest_quit(qts);
+}
+
 /* An ISP1080 card at device 0 of bridge A: the PROM probe, pin A to entry 0. */
 static void wiring_scsi(const void *data)
 {
@@ -1726,6 +1736,7 @@ int main(int argc, char **argv)
         { "gpio-and-cmos", gpio_and_cmos }, { "cpus", cpus },
         { "wiring-pci", wiring_pci }, { "wiring-ethernet", wiring_ethernet },
         { "ethernet-address", ethernet_address },
+        { "ethernet-no-boot-rom", ethernet_no_boot_rom },
         { "wiring-scsi", wiring_scsi },
         { "wiring-8259", wiring_8259 }, { "wiring-ide", wiring_ide },
         { "atapi-mode-sense", atapi_mode_sense }, { "wiring-usb", wiring_usb },

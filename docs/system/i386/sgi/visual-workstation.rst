@@ -487,13 +487,14 @@ register range, a 1 MiB range and 32 I/O ports (*observed*). SGI's driver
 matches PCI 8086:1229 revisions 1 and 2 (*software expectation*). The
 Ethernet's INTA is Cobalt line 3.
 
-The model is QEMU's stock ``i82557b`` with two changes, the station address
-below and this one: the software interrupt bit in byte 3 of the control block
-reads back as 0, in both the memory and the I/O window. Windows 2000's Intel
-driver (``e100bnt5.sys``) tests its interrupt by setting that bit, and its
-interrupt routine ignores any interrupt while byte 3 reads nonzero (*software
-expectation*), so the stock model, which stores the bit, left the card at "cannot start (Code 10)". That a real chip
-reads the bit as 0 is *inferred* from the driver working on one.
+The model is QEMU's stock ``i82557b`` with three changes. Two are described
+below, the station address and the missing boot ROM. The third is that the
+software interrupt bit in byte 3 of the control block reads back as 0, in both
+the memory and the I/O window. Windows 2000's Intel driver (``e100bnt5.sys``) tests its interrupt by
+setting that bit, and its interrupt routine ignores any interrupt while byte 3
+reads nonzero (*software expectation*), so the stock model, which stores the
+bit, left the card at "cannot start (Code 10)". That a real chip reads the bit
+as 0 is *inferred* from the driver working on one.
 
 The PROM takes the station address from the adapter's serial EEPROM, which
 the stock model fills from the NIC's MAC address, and stores it as its
@@ -509,6 +510,20 @@ rewrites the address QEMU generates, ``52:54:00:12:34:xx``, to
 a real board's). An address given with ``mac=`` is kept, and so is the
 anomaly when it lies outside the block. Whether a real board's PROM accepts
 other vendor blocks is *unknown*.
+
+The model gives the Ethernet controller no boot ROM. QEMU's stock card carries
+an iPXE image, and the PROM runs its embedded legacy BIOS when its PCI scan
+finds an x86 option ROM (*software expectation*, see the V86 set-up below).
+On the model, with the image present, 9 of 52 cold starts of a Windows 2000
+disk on ``visws540`` spent 75 to 306 seconds in that BIOS before the PROM went
+on, and 1 of 10 on ``visws320`` spent 224 seconds. With ``Vx86DoNotRunBIOS=y``
+the BIOS did not run and Windows loaded in 49 to 73 seconds in all 12 starts.
+Without the image none of 30 starts (20 on ``visws540``, 10 on ``visws320``)
+entered the BIOS. What keeps the BIOS in its real-time-clock start-up code is
+*unknown*. That a real board's controller has no x86 ROM is *inferred*, and
+from another inference: a stock board without such a card does not run the
+BIOS (*inferred*, below), and no published capture of a real board's option
+ROMs settles it.
 
 *Guest check.* Windows 2000 finds the card, takes a DHCP lease and passes a
 4 MiB download and a 1 MiB upload against a host listener at ``10.0.2.2``
