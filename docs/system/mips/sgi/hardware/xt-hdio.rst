@@ -54,7 +54,8 @@ Sources
   SGI's HD I/O 1.2 software, and the register table of that set's diagnostic.
   It also reads the IP27 :term:`PROM` 6.156 (board discovery), the IRIX 6.5.30 IP27
   kernel and ``hinv``, and the guide's revision 002.
-  The FPGA images were not analysed. Video register values were only sampled.
+  Of the FPGA images only the names and lengths were read. Video register
+  values were only sampled.
 - Published trees, searched for ``xthd``, ``xt-hdio`` and ``hdtv1``:
   mainline Linux at ``db2ddb871435``, the historical Linux/MIPS snapshot at
   ``c9bace5bce3e`` and OpenBSD's SGI branch ``sgi-is-alive-at-7.9`` at
@@ -171,9 +172,9 @@ The identity a board must present
      - Contains ``Name:HDTV1``, or the driver refuses the board.
      - :re:`chips devices/xthd/attach.md#attach @feee5ba940e5; software expectation; software`
    * - One-wire part number, video library
-     - The main board's part number contains ``1282``. The main board revision
-       selects some packer and unpacker values.
-     - :re:`chips devices/xthd/attach.md#identity @feee5ba940e5; software expectation; software`
+     - The main board's part number contains ``1282`` and ends in a suffix of
+       2 or more (:ref:`sgi-xt-hdio-nic`).
+     - :re:`chips devices/xthd/start-up.md#the-one-wire-text @fc5e5113b600; software expectation; software`
    * - Genlock daughtercard
      - A second one-wire part named ``HDTV_GENLOCK`` marks it as fitted.
        Without it the library skips the daughtercard.
@@ -392,8 +393,8 @@ Map RAM and FPGA programming
    * - ``0x880804``, ``0x881004``, ``0x881804``, ``0x882004``, ``0x883804``
      - w
      - Byte ports of the packer, unpacker, VIF, HDOC and daughtercard bridge
-       loads (:ref:`sgi-xt-hdio-fpga`). The offsets are taken from the DM3.
-     - *inferred*
+       loads (:ref:`sgi-xt-hdio-fpga`).
+     - *software expectation*
 
 GIF DMA block
 -------------
@@ -925,60 +926,160 @@ devices/xthd/start-up.md#xg-initialisation-kernel-at-attach-reset-and-error
 3. At ``0x74``, keep bits 27:16, write ``0x3f40`` to bits 15:0 and 0 to bits
    31:28.
 
+.. _sgi-xt-hdio-accept:
+
+Video library start-up
+----------------------
+
+The video daemon's library decides whether the board is usable. It makes
+these checks in this order, each a *software expectation*
+(:re:`chips devices/xthd/start-up.md#start-up-acceptance-video-daemon
+@fc5e5113b600; software expectation; software`):
+
+1. The driver's version is 2, the driver accepts the unit number and reports
+   the same one back, and it returns the one-wire text.
+2. It reads the one-wire text (:ref:`sgi-xt-hdio-nic`). The downrev messages
+   printed here are warnings and do not stop the start.
+3. It loads the GIF (:ref:`sgi-xt-hdio-fpga`). A missing or wrong-length
+   file, or a load that fails, ends the start.
+4. It requests the first board reset. A failure is only reported.
+5. It loads the other FPGAs. Any failure ends the start.
+6. It requests the second board reset, which runs GIF initialisation
+   (:ref:`sgi-xt-hdio-gif-init`). A failure is only reported.
+7. It writes the packer and unpacker words and opens both pipe nodes. A node
+   that does not open ends the start.
+
+A failure in steps 3 to 7 that ends the start prints
+``xthdInit: can init xthd device``. None of the steps compares the version
+byte of ``0x800064``, and the library does not read that word. No
+daughtercard register is read. Of the board's values the steps read only the
+DONE, INIT and ready bits, besides what the driver reads at attach and
+at GIF initialisation.
+
+.. _sgi-xt-hdio-nic:
+
+The one-wire text
+^^^^^^^^^^^^^^^^^
+
+The library reads ``Key:value`` fields separated by ``;`` and searches
+forward only, so each part's ``Part``, ``Serial`` and ``Revision`` come in
+that order. ``Revision`` needs a ``;`` after its value, or the library's
+next search follows a null pointer.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 50 20
+
+   * - Item
+     - What the library does
+     - Rating
+   * - Main board
+     - The first ``Part`` value that contains ``1282``. If the first does not,
+       it is taken as the daughtercard's and the next as the main board's.
+     - *software expectation*
+   * - Suffix
+     - The number from the tenth character of ``Part``
+       (``030-1282-NNN``).
+     - *software expectation*
+   * - Suffix 1
+     - Prints ``XTHD WARNING: Xthd main board, unit %d, is downrev
+       hardware``.
+     - *software expectation*
+   * - Suffix below 2
+     - Asks for ``gif_1``, ``hdoc_1``, ``vif_1``, packer and unpacker images
+       without ``.xla``. The 1.2 software ships only the ``.xla`` names, so
+       the GIF load fails and the start ends.
+     - *software expectation*
+   * - Suffix 2 or more
+     - Asks for the shipped names. The revision letter does not matter here,
+       so a model can present ``030-1282-002``.
+     - *software expectation*
+   * - Packer and unpacker words
+     - ``0xd00`` for a suffix below 2, or suffix 2 with a revision letter
+       below ``D``, otherwise ``0x1000``.
+     - *software expectation*
+   * - Daughtercard
+     - Fitted if the text contains ``Name:HDTV_GENLOCK``. Without it the board
+       is accepted and the bridge FPGA is not loaded.
+     - *software expectation*
+   * - Daughtercard suffix below 4
+     - Prints a downrev warning and goes on.
+     - *software expectation*
+
+These rows are from :re:`chips devices/xthd/start-up.md#the-one-wire-text
+@fc5e5113b600; software expectation; software`.
+The guide's sample board, ``030-1282-001``, cannot start under the 1.2
+software. That it is an earlier board than that software supports is
+*inferred*.
+
 .. _sgi-xt-hdio-fpga:
 
 FPGA loading
 ------------
 
 The kernel loads no FPGA at attach. The video daemon's library maps the
-window and loads the bitstreams in this order (:re:`chips
-devices/xthd/start-up.md#fpga-loading-library @feee5ba940e5; software
-expectation; software`):
+window and loads the bitstreams from Intel HEX files in this order. A file
+must hold exactly the number of data bytes shown or the library refuses it
+(:re:`chips devices/xthd/start-up.md#fpga-loading-library
+@fc5e5113b600; software expectation; software`):
 
 .. list-table::
    :header-rows: 1
-   :widths: 10 64 26
+   :widths: 8 50 14 14
 
    * - Order
      - Step
      - Select in ``0x80000c``
+     - Bytes
    * - 1
      - The GIF, serially through ``0x120000``.
      - none
+     - 126866
    * - 2
      - The first board reset: XG initialisation and map RAM invalidation, with
        no GIF initialisation.
+     -
      -
    * - 3
      - The genlock daughtercard's bridge FPGA, only when the daughtercard is
        fitted.
      - ``0x40``
+     - 35428
    * - 4
      - Output controller (HDOC).
      - ``0x08``
+     - 104066
    * - 5
      - Output colour converter (oXCC).
      - ``0x20``
+     - 218976
    * - 6
      - Unpacker.
      - ``0x02``
+     - 104066
    * - 7
      - Video input formatter (VIF).
      - ``0x04``
+     - 104066
    * - 8
      - Packer.
      - ``0x01``
+     - 104066
    * - 9
      - Input colour converter (iXCC).
      - ``0x10``
+     - 218976
    * - 10
      - The second board reset: GIF initialisation with the ``0x800004`` store
        and no widget reset. Then the packer and unpacker words, and the two
        pipe nodes are opened.
      -
+     -
 
 A change of pixel packing or colour conversion loads the matching packer,
-unpacker or converter image again.
+unpacker or converter image again. The 1.2 software's ``ixcc_0`` and
+``oxcc_0`` files hold 218980 bytes, which the library would refuse; whether
+it ever asks for them is *unknown*.
 
 The bits of ``0x120000`` that software reads:
 
@@ -1018,26 +1119,37 @@ These positions are a *software expectation* (:re:`chips
 devices/xthd/registers.md#register-fpga_prog @feee5ba940e5; software
 expectation; software`).
 
-**GIF configuration.** The loader drives the programming pin through bits
-9:8 of ``0x120000``, requires DONE clear and waits for INIT. It then sends
-each byte with eight pairs of stores, the byte unshifted in bits 7:0:
-``byte | 0x200`` then ``byte | 0x300``. Bit 8 is the clock and bit 9 is held
-high. DONE must rise within ten further clock pairs. The kernel offers a
-byte-at-a-time request that does the same eight pairs. The exact stores that
-drive the programming pin are *unknown* here (:re:`chips
-devices/xthd/start-up.md#fpga-loading-library @feee5ba940e5; software
-expectation; software`).
+**GIF configuration** (:re:`chips devices/xthd/start-up.md#fpga-loading-library
+@fc5e5113b600; software expectation; software`):
 
-**The other FPGAs.** The loader writes the select to ``0x80000c``, pulses
-bit 7, requires DONE clear, polls INIT, writes the bytes and requires DONE.
-Before each byte of a handshaked FPGA it polls bit 7 at ``0x800004`` +
-offset, then writes the byte to ``0x880004`` + offset. A colour converter
-byte is one store to ``0x800004`` + offset, with no poll (:re:`chips
-devices/xthd/start-up.md#byte-ports-ready-and-done @feee5ba940e5; software
-expectation; software`). The offsets below, and that bit 7 reads 1 when the
-port is ready, are *inferred* from the DM3 (:re:`chips
-devices/dm3/firmware-load.md#32-the-other-seven-kinds-0-and-2-through-the-gif
-@feee5ba940e5; inferred; software`).
+1. Store ``0x300``, ``0x100`` and ``0x300`` to ``0x120000``. That bit 9 is
+   the programming pin, pulsed low, is *inferred*.
+2. DONE must read 0. Poll INIT, up to 1000 times, until it reads 1.
+3. Store ``0x200`` and ``0x300``. Then send each byte with eight pairs of
+   stores, the byte unshifted in bits 7:0: ``byte | 0x200`` then
+   ``byte | 0x300``. Nothing is read during the bytes. The kernel offers a
+   byte-at-a-time request that does the same eight pairs.
+4. INIT must read 1. Store ten more clock pairs, then poll DONE up to 10
+   times with no further clocks.
+
+**The other FPGAs** (:re:`chips devices/xthd/start-up.md#fpga-loading-library
+@fc5e5113b600; software expectation; software`):
+
+1. GIF DONE must read 1. Write the select to ``0x80000c`` with bit 7 set,
+   clear and set.
+2. The FPGA's DONE must read 0. Poll its INIT, up to 1000 times, until it
+   reads 1.
+3. Write the bytes. Before the last byte INIT must read 1.
+4. Poll DONE up to 10 times.
+
+So a model raises DONE after the last byte: the library reads it before the
+first, where it must be 0, and not again until the last is written. Before
+each byte of a handshaked FPGA the loader polls bit 7 at ``0x800004`` +
+offset, up to 10 times, until it reads 1, then writes the byte to
+``0x880004`` + offset. A colour converter byte is one store to
+``0x800004`` + offset, with no poll
+(:re:`chips devices/xthd/start-up.md#byte-ports-and-ready
+@fc5e5113b600; software expectation; software`).
 
 .. list-table::
    :header-rows: 1
@@ -1076,14 +1188,11 @@ devices/dm3/firmware-load.md#32-the-other-seven-kinds-0-and-2-through-the-gif
      - ``0x883804``
      - ``0x803804``
 
-DONE reads 1 once an FPGA is loaded, a *software expectation*. That INIT
-reads 1 when the FPGA is ready for data is *inferred* from the loader
-waiting for it and from the DM3's loader. The FPGAs have to stay configured
-across the widget reset of the first board reset, since the GIF is loaded
-before it and GIF initialisation later requires GIF DONE. That is
-*inferred*, and a model that clears DONE on a widget reset breaks the
-library's start (:re:`chips devices/xthd/start-up.md#fpga-loading-library
-@feee5ba940e5; inferred; software`).
+The FPGAs have to stay configured across the widget reset of the first board
+reset, since the GIF is loaded before it and GIF initialisation later
+requires GIF DONE. That is *inferred*, and a model that clears DONE on a
+widget reset breaks the library's start (:re:`chips devices/xthd/start-up.md#fpga-loading-library
+@fc5e5113b600; inferred; software`).
 
 .. _sgi-xt-hdio-gif-init:
 
@@ -1382,13 +1491,18 @@ Open questions
      - Loopback transfers on a board.
    * - What the start and ring pointer words reset.
      - Loopback transfers with and without the store.
+   * - When a board raises DONE, and the GIF identity's version byte, which no
+       software read for this page compares.
+     - A capture of the port during a load, and a read on a board.
+   * - What main board suffix shipped boards carry, and whether an earlier
+       software release has the images without ``.xla``.
+     - A one-wire read from a board, or the HD I/O 1.0 or 1.1 software.
    * - The order of video enable and first slot, slot holding in
        repeat-one-field mode, and the time a buffer is stamped with.
      - A reviewed reading of the driver's DMA and completion paths.
-   * - The byte port offsets and ready level, how DONE and INIT behave, what the
-       programming pulses do and which stores drive the GIF programming pin.
-     - A reading of the video library's loaders, and a capture of the port
-       during a load.
+   * - When a board raises DONE during a load, and what the programming pulses
+       do to the FPGAs.
+     - A capture of the port during a load on a board.
    * - Video register values, colour converter and lookup table arithmetic and
        timing formulas.
      - A reading of the video library.
@@ -1404,15 +1518,12 @@ Open questions
        DMA control bit 12 (vertical flip) and bit 9 (interleave).
      - Loopback transfers of numbered lines, or a reading of the library's
        raster set-up.
-   * - The one-wire part's family and memory layout, and how the
-       ``HDTV_GENLOCK`` part is presented.
-     - A reading of the kernel's one-wire routines and the library's parsing,
-       or a read of the part on a board.
+   * - The one-wire part's family and memory layout.
+     - A reading of the kernel's one-wire routines, or a read of the part on a
+       board.
    * - The rate of the time counter at ``0x80006c`` and what it reads back.
      - A reading of the driver's time synchronisation and its use of ring word
        0.
-   * - The GIF identity's version byte.
-     - A read on a board, or a decode of the GIF image.
    * - Which slot the board takes first, and whether it clears valid bits
        itself.
      - Loopback transfers with the ring captured.
