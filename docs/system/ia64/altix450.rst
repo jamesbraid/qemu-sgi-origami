@@ -55,11 +55,12 @@ rated" has none on either page.
        one double-wide blade in an IRU and gives no fixed count, so how many
        compute blades a real system has is not settled.
    * - The base I/O blade is in slot 0 and compute blade N in slot N + 1
-     - *approximation*
-     - The datasheet puts the double-width base I/O blade in slot 1 only
-       (*established*), where the model puts compute blade 0. The slots
-       themselves, 0 to 4, are as the model has them (*established*). See
-       `The enclosure`_.
+     - *inferred*
+     - The PROM accepts a base I/O blade in any slot, so the layout runs the
+       PROM whichever slot it takes (*inferred*: no code was found that needs
+       a given slot). The datasheet's "slot 1" for that blade probably counts
+       from 1, which is slot 0 here (*inferred*). The slots themselves, 0 to
+       4, are as the model has them (*established*). See `The enclosure`_.
    * - A blade's NI0 goes to the left router and its NI1 to the right one
      - *inferred*
      - The link lists of SGI's diagnostic scan test (`The enclosure`_).
@@ -95,10 +96,25 @@ The enclosure
   compute boards (*software expectation*). The machine's L1 gives board type
   ``0x200``, as the ``altix4700``'s does.
 - The model puts the base I/O blade in slot 0 and compute blade N in slot
-  N + 1, an *approximation*. The SGI Altix 450 product datasheet (J15167,
-  2007) puts the double-width base I/O blade in slot 1 only (*established*;
-  chips ``platforms/sn2/altix-450.md``). The two disagree: the datasheet's
-  base I/O slot holds compute blade 0 in the model.
+  N + 1, *inferred* from the PROM's handling of slots (chips
+  ``platforms/sn2/altix-450.md``, section "Blade slots in the PROM", at
+  ``e3ed10626a57``). The SGI Altix 450 product datasheet (J15167, 2007) says
+  the double-width base I/O blade is for blade slot 1 only (*established* as a
+  datasheet statement). It probably counts positions from 1, so its slot 1 is
+  slot 0 here (*inferred*). The PROM takes a node's slot from the L1 request
+  ``0x0013``, first integer, where 255 means none (*established* as code), and
+  a peer's or TIO's slot from bits 38:35 of its ``SCRATCH2`` word (*established*
+  as code). Each blade must give the same slot in both places, and distinct
+  blades distinct slots, or nodes with the same rack, bay, slot and slab merge
+  (chips gives this without a rating). The model gives both from the same slot
+  number: a compute blade's SHub 2 returns the word with the slot at
+  ``0x1003_8200``, where the PROM reads a SHub's (chips
+  ``devices/shub/shub2-numalink-neighbour.md``), and the TIO's ``SCRATCH2``
+  resets to it. Only a SHub node can become the global master (*established*
+  as code), so the base I/O blade, a TIO, never does, and the compute blade in
+  the lowest slot becomes NASID 0 (*inferred*). The console is the system controller UART and does not need the
+  base I/O blade (*inferred*). What sets ``SCRATCH6`` bit 3, the second
+  global-master preference, is *unknown*, and the model leaves it 0.
 - Rack 1 and bay 1, and one L1 for each chip, are an *approximation*.
 
 Each compute blade's console is its own serial port: ``-serial`` options go to
