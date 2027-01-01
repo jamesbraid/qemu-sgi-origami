@@ -593,7 +593,8 @@ static void test_pal_a_msr212_and_1225_writes(void)
         step(s, &at, adds(10, 4096, 0));
         step(s, &at, adds(9, 212, 0));
         step(s, &at, adds(11, 7, 0));
-        step(s, &at, to_msr(9, 11));            /* so the write below shows */
+        step(s, &at, to_msr(9, 11));
+        read_and_store(s, &at);                 /* 7 proves it stores */
         step(s, &at, to_msr(9, 0));
         read_and_store(s, &at);
         step(s, &at, adds(9, 1225, 0));
@@ -605,8 +606,9 @@ static void test_pal_a_msr212_and_1225_writes(void)
         bundle(s, at, 1, st8(10, 13), NOP, NOP);
         bundle(s, at + 16, 0x11, NOP, NOP, branch(0));
         run_to_marker_at(s, 0x1100);
-        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0);
-        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 4);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 7);
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0);
+        g_assert_cmphex(qtest_readq(s, 0x1010), ==, 4);
         qtest_quit(s);
     }
 }
