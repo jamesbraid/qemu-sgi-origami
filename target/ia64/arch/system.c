@@ -1016,7 +1016,8 @@ void ia64_system_write_msr(CPUIA64State *env, uint64_t index, uint64_t value)
     if (index == IA64_MSR_CMD1552 && (value & IA64_MSR_CMD1552_START)) {
         ia64_cache_array_restart(env);
     }
-    if (index == IA64_MSR_L3_ENABLE) {
+    if (index == IA64_MSR_L3_ENABLE &&
+        ia64_env_cpu_class(env)->model == IA64_CPU_MODEL_MADISON) {
         ia64_cache_array_msr1504(env, old, value);
     }
     if (index == IA64_MSR_PAL520_MODE && ia64_env_family_0x20(env)) {

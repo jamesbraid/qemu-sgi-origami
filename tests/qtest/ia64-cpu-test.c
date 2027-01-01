@@ -7655,6 +7655,37 @@ static void test_pal520_range_is_absent_on_madison(void)
     p520_single("madison-1600-3m", false);
 }
 
+/* MSR 1504 is Madison's L3 enable: on family 0x20 it must not drop the range. */
+static void test_msr1504_leaves_the_pal520_range_on_montecito(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9140n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = qtest_initf("-machine none -cpu %s -m 64M -accel tcg "
+                                    "-S -action panic=pause "
+                                    "-device loader,addr=0x2000,cpu-num=0",
+                                    types[i]);
+        CaProgram p = { .s = s, .at = 0x2000, .slot = 0 };
+        uint64_t out[3];
+
+        qtest_writeq(s, P520_BASE, 0x77);
+        step(s, &p.at, adds(10, 4096, 0));
+        load_const(s, &p.at, 8, 0x1c10, P520_BASE);
+        ca_msr_set(&p, 616, P520_MODE_ON);
+        p520_install(&p);
+        l3_report(&p, 11);              /* 0: the range, zero-filled */
+        ca_msr_set(&p, 1504, L3_MSR1504_ON);
+        ca_msr_set(&p, 1504, L3_MSR1504_OFF);
+        l3_report(&p, 11);              /* 1: still the range */
+        ca_msr_set(&p, 616, P520_MODE_OFF);
+        l3_report(&p, 11);              /* 2: gone: RAM */
+        ca_finish(&p, 3, out);
+        g_assert_cmphex(out[0], ==, 0);
+        g_assert_cmphex(out[1], ==, 0);
+        g_assert_cmphex(out[2], ==, 0x77);
+    }
+}
+
 /* Store an own value 2000 times, sum the reads, end the range, report. */
 static void p520_private_program(QTestState *s, uint64_t at, uint64_t own,
                                  uint64_t result)
@@ -8420,6 +8451,8 @@ int main(int argc, char **argv)
                    test_pal520_range_follows_the_enable_on_montecito);
     qtest_add_func("ia64/pal520-range-is-absent-on-madison",
                    test_pal520_range_is_absent_on_madison);
+    qtest_add_func("ia64/msr1504-leaves-the-pal520-range-on-montecito",
+                   test_msr1504_leaves_the_pal520_range_on_montecito);
     qtest_add_func("ia64/pal520-range-is-private-to-each-cpu-on-montecito",
                    test_pal520_range_is_private_to_each_cpu_on_montecito);
     qtest_add_func("ia64/interval-timer-round-delivers-exactly-once",
