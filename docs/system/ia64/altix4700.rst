@@ -67,12 +67,26 @@ same three processors (:ref:`altix4700-catalogue`).
      - *established*
      - Intel's Dual-Core Itanium 9000 and 9100 datasheet (314054-002), the
        product list on its cover (chips ``devices/montecito/README.md``).
-   * - The CPU model reaches 1.6 GHz with a processor ratio of 16 on a
+   * - The CPU class reaches 1.6 GHz with a processor ratio of 16 on a
        100 MHz base
      - *approximation*
      - It reproduces the clock. The datasheet sets the ratio from pins at
        reset and has no table for these parts, so the real bus clock and
        ratio are *unknown*.
+   * - The guest of ``montecito-9050`` or ``montvale-9140n`` reads a 200 MHz
+       base frequency, a 1600 MHz processor and an ITC ratio of 8/4 (400 MHz),
+       not the class's 100 MHz base with ratios of 16/1, 16/3 and 4/1
+     - not rated
+     - Linux 3.14 printed ``CPU 0: base freq=200.000MHz, ITC ratio=8/4, ITC
+       freq=400.000MHz`` and ``cpu MHz : 1600.000`` for each type (in model
+       runs; ``ia64-freq-ratios-2027-01-01``). PAL_B forms PAL_FREQ_RATIOS from
+       the MSR values the model supplies, not from the class fields (the
+       :ref:`Guest time <altix350>` section of the Altix 350 page). Its bus
+       ratio is the constant 1/1 in both PAL_Bs and the bus clock is the
+       SHub 2 power-on field at ``0x2001_0008`` bits 63:60 (*established* as
+       code; chips ``devices/montecito/README.md``, section "Frequency ratios",
+       ``e3ed10626a57``). The kernel does not print the bus ratio, so no run
+       read it back.
    * - The ITC of the ``montecito-9050`` and ``montvale-9140n`` runs at 400 MHz
        (a divisor of 4 on a 200 MHz bus), not at 1.6 GHz
      - *inferred*
