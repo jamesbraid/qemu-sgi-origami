@@ -780,8 +780,10 @@ state:
   both ranges. A poll on each processor every 10 ms of guest time applies
   that test, so release lags the hand-off by up to one period.
 - On IP27 nodes (``promdata-fast``, on by default) the private block is
-  mapped as RAM for cached accesses while the stack is in it. IP35 nodes
-  default it off.
+  mapped as RAM for cached accesses while the stack is in it, but for at
+  most 60 seconds of guest time while another processor of the node does
+  not have its own mapped. After that the block is reached access by access
+  until the phase ends. IP35 nodes default it off.
 
 The model applies the same rule to the IP27 PROM. That the IP27 PROM uses
 the same window, bit and RAM-copy address is an *approximation* checked

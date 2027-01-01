@@ -45,10 +45,9 @@ typedef struct SNPromDataState SNPromDataState;
  *
  * A processor that stays in the phase without its block mapped and never
  * hands off stays watched, including a secondary left at the PROM monitor or
- * a processor on a node without the fast path that the PROM disables. The
- * timer samples it at 100 Hz of guest time for as long as it stays there. The
- * straggler limit (straggler_polls below) bounds only a slot that stays
- * mapped.
+ * a processor that the PROM disables. The timer runs at 100 Hz of guest time
+ * for as long as it stays there. The straggler limit (straggler_polls below)
+ * bounds only how long the block stays mapped.
  */
 typedef struct SNPromDataPoll {
     QEMUTimer *timer;

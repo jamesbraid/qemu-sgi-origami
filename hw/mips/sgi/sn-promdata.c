@@ -24,10 +24,9 @@
 #define SN_PROMDATA_POLL_NS (10 * SCALE_MS)
 
 /*
- * Give a mapped CPU 6000 more polls after a sibling releases. Observed
- * residency is far shorter; QEMU_CLOCK_VIRTUAL stretches under host load. A
- * live sibling exits within a few polls. A disabled CPU never exits; the PROM
- * reports "CPU failed early init", so its window must not stay mapped.
+ * Give a mapped CPU 6000 more polls after a sibling releases, then unmap its
+ * block. A live CPU can reach the limit: one junk SP sample releases the
+ * sibling early. A disabled CPU ("CPU failed early init") always does.
  */
 #define SN_PROMDATA_STRAGGLER_LIMIT 6000
 
@@ -128,8 +127,7 @@ static void sn_promdata_trace_phase(SNPromDataState *s, const char *event)
  * sibling can release later without being disabled. Index-based exemption
  * left that sibling's window mapped for the run after a one-poll delay.
  * Give either CPU SN_PROMDATA_STRAGGLER_LIMIT more polls after its sibling
- * releases. The bound admits live CPUs without running the 100 Hz timer
- * forever for a disabled CPU ("CPU failed early init" on eight-CPU boots).
+ * releases, then unmap its block and watch it as below.
  *
  * Keep watching phase-private CPUs without a fast mapping, with no straggler
  * bound. Fast accesses bypass the filter; only filter accesses run
@@ -138,9 +136,10 @@ static void sn_promdata_trace_phase(SNPromDataState *s, const char *event)
  * Without polling, phase_private and prom-copy-local remain latched for the
  * run. sn_promdata_check_stack() applies the same handoff test here. A CPU
  * parked in PROM after its stack switch, or on a node without the fast path,
- * costs 100 Hz until it exits. A mapped CPU disabled before its stack switch
- * remains subject to the straggler bound.
+ * costs 100 Hz until it exits, as does a CPU disabled before its stack switch
+ * ("CPU failed early init" on eight-CPU boots).
  */
+static void sn_promdata_unmap(SNPromDataState *s, const char *event);
 static void sn_promdata_check_stack(CPUState *cs, run_on_cpu_data data);
 static void sn_promdata_leave_private(CPUState *cs, run_on_cpu_data data);
 
@@ -181,7 +180,8 @@ static void sn_promdata_poll_cb(void *opaque)
             if (!any_released) {
                 s->straggler_polls = 0;
             } else if (++s->straggler_polls > SN_PROMDATA_STRAGGLER_LIMIT) {
-                continue;
+                /* The filter serves the same block until the handoff. */
+                sn_promdata_unmap(s, "expired");
             }
         }
         /* A sample costs an exit and the BQL; handoff needs the bit clear. */

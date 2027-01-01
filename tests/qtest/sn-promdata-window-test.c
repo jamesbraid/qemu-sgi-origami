@@ -7,9 +7,8 @@
  * filter every generation installs, and for the copy_local routing overlay
  * at each generation's PROM RAM-copy address and its state from reset.
  *
- * qtest never executes guest code, so the private phase itself cannot be
- * armed here. The same limitation sn0-migration-test.c's own promdata case
- * already documents. What a qtest can check is that copy_local exists, sits
+ * Only the late-handoff case runs guest code, a small image under TCG, and
+ * so arms the private phase. The others check that copy_local exists, sits
  * at the right address and priority, and survives a migration; that is
  * exactly what commit d8d18c7aa0 silently dropped for Origin 200 while
  * moving the filter into this shared file, so test_copy_local_window's
@@ -25,6 +24,7 @@
 #include "qemu/bswap.h"
 #include "libqtest.h"
 #include "sgi-migrate.h"
+#include "sn0-user-image.h"
 
 /* This file's own copies, the way every sn0-*-test.c stands alone. */
 #define PROMDATA_PADDR          UINT64_C(0x00100000)
@@ -192,6 +192,117 @@ static void test_copy_local_window_survives_migration(const void *data)
     unlink(prom_path);
 }
 
+#define R_SP                    29
+#define WINDOW_CACHED           UINT32_C(0x80100000)
+#define WINDOW_WORD             0x40
+#define COMMON_WORD             UINT32_C(0xc0330011)
+#define STACK_WORD(cpu)         (UINT32_C(0x57ac0000) + (cpu))
+/* Three instructions of 1.024 us each: at least 77 s, past the 60 s limit. */
+#define EXPIRY_LOOPS            25000000
+/* 0.3 s, many poll periods. */
+#define HANDOFF_LOOPS           100000
+#define RESULT(cpu)             (SN0_USER_MAILBOX + 16 * (cpu))
+
+static void emit_delay(SN0Image *p, uint32_t loops)
+{
+    unsigned int loop, branch;
+
+    sn0_emit_li(p, SN0_R_T1, loops);
+    loop = p->pos;
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T1, SN0_R_T1, -1);
+    branch = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T1, SN0_R_ZERO);
+    sn0_patch_branch(p, branch, loop);
+}
+
+/*
+ * Both processors enter the private phase. Processor 0 hands off at once,
+ * processor 1 after the poll's limit. Returns the offset of the part that
+ * runs from RAM.
+ */
+static unsigned int build_late_handoff_image(SN0Image *p)
+{
+    unsigned int branch, ram;
+
+    branch = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
+    sn0_patch_branch(p, branch, 0x800);
+    for (unsigned int vector = SN0_VEC_TLB_REFILL; vector <= SN0_VEC_GENERAL;
+         vector += 0x80) {
+        p->pos = vector;
+        sn0_emit_park(p);
+    }
+
+    p->pos = 0x800;
+    sn0_emit_li(p, SN0_R_T0, SN0_STATUS_KERNEL | 0x20000000); /* CU1 */
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+    sn0_emit_cpu_number(p, SN0_R_S1);
+    sn0_emit_li(p, R_SP, WINDOW_CACHED);
+    sn0_emit_li(p, SN0_R_T0, 2);
+    sn0_emit(p, 0x44a80000); /* dmtc1 t0, $f0: the phase bit */
+    sn0_emit_li(p, SN0_R_T2, STACK_WORD(0));
+    sn0_emit_addu(p, SN0_R_T2, SN0_R_T2, SN0_R_S1);
+    sn0_emit_i(p, SN0_OPC_SW, R_SP, SN0_R_T2, WINDOW_WORD);
+    branch = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_S1, SN0_R_ZERO);
+    emit_delay(p, EXPIRY_LOOPS);
+    sn0_patch_branch(p, branch, p->pos);
+    sn0_emit_i(p, SN0_OPC_LW, R_SP, SN0_R_S2, WINDOW_WORD);
+    sn0_emit_li(p, SN0_R_T0, SN0_KSEG1(SN0_USER_CODE));
+    sn0_emit(p, 0x01000008); /* jr t0 */
+    sn0_emit_nop(p);
+
+    ram = p->pos;
+    sn0_emit_li(p, R_SP, 0x80300000);
+    sn0_emit(p, 0x44a00000); /* dmtc1 zero, $f0 */
+    emit_delay(p, HANDOFF_LOOPS);
+    sn0_emit_li(p, SN0_R_T0, WINDOW_CACHED);
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_T0, SN0_R_T2, WINDOW_WORD);
+    sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(RESULT(0)));
+    sn0_emit_sll(p, SN0_R_S1, SN0_R_S1, 4);
+    sn0_emit_addu(p, SN0_R_K0, SN0_R_K0, SN0_R_S1);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_S2, 0);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_T2, 4);
+    sn0_emit_li(p, SN0_R_T0, 1);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_T0, 8);
+    sn0_emit_park(p);
+    return ram;
+}
+
+/*
+ * A processor handing off after the poll's limit sees common memory too, and
+ * keeps its early stack until then.
+ */
+static void test_late_handoff_reaches_common_memory(void)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = NULL;
+    g_autofree char *mtree = NULL;
+    unsigned int ram;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    ram = build_late_handoff_image(image);
+    path = sn0_image_write(image, "sn-promdata-late-handoff");
+    qts = qtest_initf("-M origin200 -smp 2 -bios %s -accel tcg,thread=single "
+                      "-icount shift=10,sleep=off -S", path);
+    unlink(path);
+    qtest_memwrite(qts, SN0_USER_CODE, image->bytes + ram, image->pos - ram);
+    qtest_memset(qts, RESULT(0), 0, 32);
+    qtest_writel(qts, PROMDATA_PADDR + WINDOW_WORD, COMMON_WORD);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+
+    for (unsigned int cpu = 0; cpu < 2; cpu++) {
+        g_assert_cmpuint(sn0_wait_word(qts, cpu, RESULT(cpu) + 8), ==, 1);
+        g_assert_cmphex(qtest_readl(qts, RESULT(cpu)), ==, STACK_WORD(cpu));
+        g_assert_cmphex(qtest_readl(qts, RESULT(cpu) + 4), ==, COMMON_WORD);
+    }
+    /* Neither a private block nor a filter is left in any view. */
+    mtree = qtest_hmp(qts, "info mtree -f");
+    g_assert_null(strstr(mtree, ".promdata"));
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     unsigned int i;
@@ -213,6 +324,9 @@ int main(int argc, char **argv)
         qtest_add_data_func(copy_migration_name, c,
                             test_copy_local_window_survives_migration);
     }
+
+    qtest_add_func("sn-promdata-window/origin200/late-handoff",
+                   test_late_handoff_reaches_common_memory);
 
     return g_test_run();
 }
