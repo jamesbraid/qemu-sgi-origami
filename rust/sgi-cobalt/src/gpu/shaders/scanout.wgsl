@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Arsenic's scan-out on the page pool: `Scanout::compose` and `cursor_row` in the Arsenic crate,
-// one lane a pixel. The slot is the plane's words, then the strip: first line, its tile row, a bit
-// a line the CPU shows as zeros, and the tile page frames of the strip's tile rows.
+// one lane a pixel. The slot is the plane's words, then the strip: first line, its tile row, the
+// overlay list's start, a bit a line the CPU shows as zeros, then the plane's and overlay's tiles.
 
 @group(1) @binding(0) var<storage, read> slot: array<u32>;
 @group(2) @binding(0) var<storage, read> pool_words: array<u32>;
@@ -22,13 +22,21 @@ const P_CURSOR_Y: u32 = 11u;
 const P_CURSOR_COLOURS: u32 = 12u;
 const P_TABLES: u32 = 16u;
 const P_GLYPH: u32 = 1040u;
+const P_OVERLAY_SHOW: u32 = 1104u;
+const P_OVERLAY_COLUMNS: u32 = 1105u;
+// The overlay's colour for each index: the whole of index 0 is clear.
+const P_OVERLAY_TABLE: u32 = 1112u;
 // The strip: its first line of the plane, and the tile row of that line.
-const P_Y0: u32 = 1104u;
-const P_TILE_ROW: u32 = 1105u;
+const P_Y0: u32 = 1368u;
+const P_TILE_ROW: u32 = 1369u;
+// Where the overlay's tile page frames start in the slot.
+const P_OVERLAY_AT: u32 = 1370u;
 // One bit a line of the strip, set where the line reads as zeros, in 128 words.
-const P_GONE: u32 = 1106u;
+const P_GONE: u32 = 1371u;
 // The tile page frames follow.
-const P_TILES: u32 = 1234u;
+const P_TILES: u32 = 1499u;
+// The overlay's tile for a tile row whose list is not RAM.
+const NO_TILE: u32 = 0xffffffffu;
 
 // The byte at guest physical address `a`, 0 where the pool lacks the page.
 fn guest_byte(a: u32) -> u32 {
@@ -83,6 +91,24 @@ fn cursor_pixel(x: u32, y: u32, under: u32) -> u32 {
     return slot[P_CURSOR_COLOURS + index - 1u];
 }
 
+// The overlay's colour at (x, y), or `under` where its index is 0, its tile is missing or x is
+// past its columns.
+fn overlay_pixel(x: u32, y: u32, under: u32) -> u32 {
+    let columns = slot[P_OVERLAY_COLUMNS];
+    if slot[P_OVERLAY_SHOW] == 0u || x >= columns * 512u {
+        return under;
+    }
+    let tile = slot[slot[P_OVERLAY_AT] + (y / 128u - slot[P_TILE_ROW]) * columns + x / 512u];
+    if tile == NO_TILE {
+        return under;
+    }
+    let index = guest_byte(tile * 4096u + (y % 128u) * 512u + x % 512u);
+    if index == 0u {
+        return under;
+    }
+    return slot[P_OVERLAY_TABLE + index];
+}
+
 // The pass draws the strip, so `ly` counts from its first line.
 fn scanout_pixel(x: u32, ly: u32) -> u32 {
     let y = ly + slot[P_Y0];
@@ -109,5 +135,5 @@ fn scanout_pixel(x: u32, ly: u32) -> u32 {
             rgb = table(1u, p >> 24u) | table(2u, p >> 16u) | table(3u, p >> 8u);
         }
     }
-    return cursor_pixel(x, y, rgb);
+    return cursor_pixel(x, y, overlay_pixel(x, y, rgb));
 }

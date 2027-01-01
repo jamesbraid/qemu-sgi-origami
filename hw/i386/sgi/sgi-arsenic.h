@@ -87,11 +87,11 @@ void sgi_arsenic_panel_write(SGIArsenicPanel *p, uint32_t val);
 uint32_t sgi_arsenic_panel_take_event(SGIArsenicPanel *p);
 
 /* Words of the plane description a GPU compose reads in place of the registers. */
-#define SGI_ARSENIC_PLANE_WORDS 1104
+#define SGI_ARSENIC_PLANE_WORDS 1368
 /*
  * The plane the registers describe, as SGI_ARSENIC_PLANE_WORDS words: the
- * geometry, the cursor, the four colour tables and the glyph. False, and
- * nothing written, where no plane is drawn.
+ * geometry, the cursor, the four colour tables, the glyph and the overlay.
+ * False, and nothing written, where no plane is drawn.
  */
 bool sgi_arsenic_plane(const uint32_t *reg, uint32_t *out);
 

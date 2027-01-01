@@ -14,7 +14,7 @@ use crate::mem::{LogKind, Memory};
 const KERNEL: Fragment = Fragment::new("cobalt_scanout.wgsl", include_str!("shaders/scanout.wgsl"));
 
 /// Words of a plane description: `PLANE_WORDS` in the Arsenic crate.
-pub const PLANE_WORDS: usize = 1104;
+pub const PLANE_WORDS: usize = 1368;
 const WORD_WIDTH: usize = 0;
 const WORD_HEIGHT: usize = 1;
 const WORD_BYTES: usize = 2;
@@ -22,15 +22,19 @@ const WORD_LINEAR: usize = 4;
 const WORD_PITCH: usize = 5;
 const WORD_BASE: usize = 6;
 const WORD_COLUMNS: usize = 7;
+const WORD_OVERLAY_SHOW: usize = 1104;
+const WORD_OVERLAY_COLUMNS: usize = 1105;
+const WORD_OVERLAY_BASE: usize = 1106;
 
 /// Lines a strip holds at most: one bit each in the slot's row mask.
 const STRIP_LINES: u64 = 4096;
 const MASK_WORDS: usize = (STRIP_LINES / 32) as usize;
 /// What follows the plane in the kernel's slot (`P_Y0` on in scanout.wgsl): the strip's first line,
-/// its first tile row, the row mask, then the tile list.
+/// its first tile row, the overlay list's start, the row mask, then the tile lists, plane's first.
 const SLOT_Y0: usize = PLANE_WORDS;
 const SLOT_TILE_ROW: usize = PLANE_WORDS + 1;
-const SLOT_GONE: usize = PLANE_WORDS + 2;
+const SLOT_OVERLAY_AT: usize = PLANE_WORDS + 2;
+const SLOT_GONE: usize = PLANE_WORDS + 3;
 const SLOT_TILES: usize = SLOT_GONE + MASK_WORDS;
 
 /// A tile is 512 bytes by 128 lines; its page frames follow one another.
@@ -225,16 +229,49 @@ impl Kernel {
     }
 }
 
+/// The overlay's tile for a tile row whose list is not RAM, which the kernel reads as clear.
+const NO_TILE: u32 = u32::MAX;
+
 /// What a strip of a plane reads: the page frames, and the tile list of the tile rows it is in.
 struct Strip {
     y0: u64,
     rows: u64,
     pages: BTreeSet<u64>,
     tiles: Vec<u32>,
+    /// The overlay's tile lists of the same tile rows, `NO_TILE` where a list is not RAM.
+    overlay_tiles: Vec<u32>,
     /// For each tile row from the strip's first, the address of its list if that is not RAM.
     list_gone: Vec<Option<u64>>,
     /// The first address, in the CPU's reading order, the strip reads that is not RAM.
     gone: Option<u64>,
+}
+
+/// Read tile row `ty`'s list at `base` into `tiles`, adding the pages the first `used` columns read
+/// for lines `first..last` to `pages`. Err with the list's address if it is not RAM.
+fn tile_row<M: Memory>(
+    mem: &mut M,
+    (base, columns, used): (u64, u64, u64),
+    ty: u64,
+    (first, last): (u64, u64),
+    (tiles, pages): (&mut Vec<u32>, &mut BTreeSet<u64>),
+) -> Result<(), u64> {
+    let mut list = vec![0u8; columns as usize * 2];
+    let at = base + ty * columns * 2;
+    if !mem.read(at, &mut list) {
+        return Err(at);
+    }
+    // The strip's lines in this tile row are 512 bytes each in the tile: eight to a page.
+    let from = (first - ty * TILE_LINES) * TILE_ROW_BYTES / PAGE;
+    let to = ((last - ty * TILE_LINES) * TILE_ROW_BYTES).div_ceil(PAGE);
+    for (c, e) in list.chunks_exact(2).enumerate() {
+        // A tile is 16 pages from `tile << 4`; the whole line gives a tile row's columns.
+        let pfn = u64::from(u16::from_le_bytes([e[0], e[1]])) << 4;
+        tiles.push(pfn as u32);
+        if (c as u64) < used {
+            pages.extend(pfn + from..pfn + to);
+        }
+    }
+    Ok(())
 }
 
 /// The pages lines `y0..y1` of the plane read, and the tile list that names them. Lines whose tile
@@ -246,9 +283,24 @@ fn strip<M: Memory>(mem: &mut M, plane: &[u32], y0: u64, y1: u64) -> Strip {
         rows: y1 - y0,
         pages: BTreeSet::new(),
         tiles: Vec::new(),
+        overlay_tiles: Vec::new(),
         list_gone: Vec::new(),
         gone: None,
     };
+    let tile_rows = y0 / TILE_LINES..=(y1 - 1) / TILE_LINES;
+    let lines = |ty: u64| (y0.max(ty * TILE_LINES), y1.min((ty + 1) * TILE_LINES));
+    if plane[WORD_OVERLAY_SHOW] != 0 {
+        // One byte a pixel, and no wider than the overlay's own columns.
+        let columns = u64::from(plane[WORD_OVERLAY_COLUMNS]);
+        let used = u64::from(plane[WORD_WIDTH]).min(columns * TILE_ROW_BYTES);
+        let list = (u64::from(plane[WORD_OVERLAY_BASE]), columns, used.div_ceil(TILE_ROW_BYTES));
+        for ty in tile_rows.clone() {
+            let got = tile_row(mem, list, ty, lines(ty), (&mut out.overlay_tiles, &mut out.pages));
+            if got.is_err() {
+                out.overlay_tiles.extend((0..columns).map(|_| NO_TILE));
+            }
+        }
+    }
     if plane[WORD_LINEAR] != 0 {
         let (base, pitch) = (u64::from(plane[WORD_BASE]), u64::from(plane[WORD_PITCH]));
         for y in y0..y1 {
@@ -258,26 +310,13 @@ fn strip<M: Memory>(mem: &mut M, plane: &[u32], y0: u64, y1: u64) -> Strip {
         return out;
     }
     let columns = u64::from(plane[WORD_COLUMNS]);
-    let used = row.div_ceil(TILE_ROW_BYTES);
-    for ty in y0 / TILE_LINES..=(y1 - 1) / TILE_LINES {
-        let mut list = vec![0u8; columns as usize * 2];
-        let at = u64::from(plane[WORD_BASE]) + ty * columns * 2;
-        if !mem.read(at, &mut list) {
-            out.list_gone.push(Some(at));
-            out.tiles.extend((0..columns).map(|_| 0));
-            continue;
-        }
-        out.list_gone.push(None);
-        // The strip's lines in this tile row are 512 bytes each in the tile: eight to a page.
-        let (first, last) = (y0.max(ty * TILE_LINES), y1.min((ty + 1) * TILE_LINES));
-        let from = (first - ty * TILE_LINES) * TILE_ROW_BYTES / PAGE;
-        let to = ((last - ty * TILE_LINES) * TILE_ROW_BYTES).div_ceil(PAGE);
-        for (c, e) in list.chunks_exact(2).enumerate() {
-            // A tile is 16 pages from `tile << 4`; the whole line gives a tile row's columns.
-            let pfn = u64::from(u16::from_le_bytes([e[0], e[1]])) << 4;
-            out.tiles.push(pfn as u32);
-            if (c as u64) < used {
-                out.pages.extend(pfn + from..pfn + to);
+    let list = (u64::from(plane[WORD_BASE]), columns, row.div_ceil(TILE_ROW_BYTES));
+    for ty in tile_rows {
+        match tile_row(mem, list, ty, lines(ty), (&mut out.tiles, &mut out.pages)) {
+            Ok(()) => out.list_gone.push(None),
+            Err(at) => {
+                out.list_gone.push(Some(at));
+                out.tiles.extend((0..columns).map(|_| 0));
             }
         }
     }
@@ -461,6 +500,8 @@ impl Gpu3d {
             slot[SLOT_GONE + i as usize / 32] |= 1 << (i % 32);
         }
         slot.extend_from_slice(&s.tiles);
+        slot[SLOT_OVERLAY_AT] = slot.len() as u32;
+        slot.extend_from_slice(&s.overlay_tiles);
         let k = self.scanout.as_mut().expect("made by compose");
         if let (Some(at), false) = (s.gone, k.noted) {
             k.noted = true;

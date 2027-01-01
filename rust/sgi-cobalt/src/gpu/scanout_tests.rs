@@ -23,7 +23,7 @@ mod regs;
 
 use regs::{
     cmap, crs_cmap, crs_ctl, crs_glyph, crs_pos, dotclock, frm_control, frm_size_pixel,
-    frm_size_tile, gmap, mode_regs, vt_hpixen, vt_vpixen, vt_xymax,
+    frm_size_tile, gmap, mode_regs, ovr_control, ovr_width_tile, vt_hpixen, vt_vpixen, vt_xymax,
 };
 
 /// Guest RAM of `limit` bytes: a read or store past it fails, as a bus address no RAM answers does.
@@ -158,6 +158,28 @@ fn fill_tiled(g: &mut Rng, m: &mut Ram, list: u64, columns: u32, rows: u32, firs
     for e in entries.chunks_exact(2) {
         let tile = u64::from(u16::from_le_bytes([e[0], e[1]]));
         m.mem.write(tile << 16, &noise(g, 0x1_0000));
+    }
+}
+
+/// An overlay of `whole` tile columns plus `rhs` 32-byte units over a plane `h` lines high: its
+/// registers, a random palette and noise tiles that are mostly index 0 (clear).
+fn random_overlay(g: &mut Rng, m: &mut Ram, reg: &mut [u32], h: u32, (whole, rhs): (u32, u32)) {
+    let columns = whole + u32::from(rhs != 0);
+    let list = 0x60_0000 + 512 * u64::from(g.below(8));
+    reg[word(ovr_width_tile::OFFSET)] = whole << 5 | rhs;
+    reg[word(ovr_control::OFFSET)] = list as u32 | 1;
+    for i in 0..256 {
+        reg[word(cmap::OFFSET) + 0x1100 + i] = g.u32() & 0xffff_ff00;
+    }
+    let mut entries = Vec::new();
+    for i in 0..columns * h.div_ceil(128) {
+        entries.extend((0x200 + i * 2 + g.below(2)).to_le_bytes()[..2].iter());
+    }
+    m.mem.write(list, &entries);
+    for e in entries.chunks_exact(2) {
+        let tile = u64::from(u16::from_le_bytes([e[0], e[1]]));
+        let bytes: Vec<u8> = noise(g, 0x1_0000).into_iter().map(|b| if b < 160 { 0 } else { b }).collect();
+        m.mem.write(tile << 16, &bytes);
     }
 }
 
@@ -324,6 +346,10 @@ fn random_plane(seed: u64) -> (Vec<u32>, Ram, String) {
         random_tables(&mut g, &mut reg, bank, bypass);
     }
     random_cursor(&mut g, &mut reg, w, h);
+    if g.chance(60) {
+        let width = (g.below(3), g.below(3));
+        random_overlay(&mut g, &mut m, &mut reg, h, width);
+    }
     match arsenic::plane(&reg) {
         Some(_) if linear => fill_linear(&mut g, &mut m, &reg, &p),
         Some(plane) => {
@@ -357,6 +383,27 @@ fn random_planes_compose_as_the_cpu_does() {
         }
     }
     assert!(drawn > 40, "{drawn} of 60 planes reached the kernel");
+}
+
+#[test]
+fn an_overlay_composes_as_the_cpu_does_and_a_list_that_is_not_ram_is_clear() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let mut g = Rng(0x5c08);
+    let mut reg = block();
+    let p = Plane { depth: 0, kind: 0, w: 640, h: 300, linear: false, base: 0x10_0000, rounded: false };
+    p.program(&mut reg);
+    identity(&mut reg);
+    let mut m = ram();
+    fill_tiled(&mut g, &mut m, 0x10_0000, 2, 3, 0x40);
+    // As wide as the plane, then one column: the plane's second column is not the overlay's.
+    random_overlay(&mut g, &mut m, &mut reg, 300, (1, 4));
+    assert_eq!(both(&mut gpu, &reg, &mut m, 0), Some((640, 300)));
+    reg[word(ovr_width_tile::OFFSET)] = 1 << 5;
+    assert_eq!(both(&mut gpu, &reg, &mut m, 0), Some((640, 300)));
+    // A list that is not RAM leaves the plane as it is.
+    m.limit = 0x5f_0000;
+    assert_eq!(both(&mut gpu, &reg, &mut m, 0), Some((640, 300)));
 }
 
 #[test]
@@ -689,7 +736,7 @@ fn scanout_differs(gpu: &mut Gpu3d, scene: &CpuScanout) -> bool {
 #[test]
 fn a_changed_scanout_kernel_is_caught() {
     #[rustfmt::skip]
-    let changes: [(&str, &str, &str); 11] = [
+    let changes: [(&str, &str, &str); 14] = [
         ("5551 green", "expand5((p >> 6u) & 31u)", "expand5((p >> 7u) & 31u)"),
         ("1555 blue", "table(3u, expand5(p & 31u))", "table(3u, expand5(p & 15u))"),
         ("5 bit widening", "return (v << 3u) | (v >> 2u);", "return (v << 3u) | (v >> 3u);"),
@@ -701,6 +748,9 @@ fn a_changed_scanout_kernel_is_caught() {
         ("crosshair", "if i32(x) == cx || i32(y) == cy {", "if i32(x) == cx && i32(y) == cy {"),
         ("strip start", "let y = ly + slot[P_Y0];", "let y = ly;"),
         ("lines that read zero", "(ly % 32u)) & 1u) == 0u", "(ly % 31u)) & 1u) == 0u"),
+        ("overlay colour", "return slot[P_OVERLAY_TABLE + index];", "return slot[P_OVERLAY_TABLE + index - 1u];"),
+        ("overlay byte", "guest_byte(tile * 4096u + (y % 128u) * 512u + x % 512u)", "guest_byte(tile * 4096u + (y % 128u) * 512u + x % 511u)"),
+        ("overlay tile row", "(y / 128u - slot[P_TILE_ROW]) * columns", "(y / 128u - slot[P_TILE_ROW] + 1u) * columns"),
     ];
     // One with a line that is not RAM, plus random planes tested in one pass and in strips.
     let (mut reg, mut m, _) = random_plane(1);

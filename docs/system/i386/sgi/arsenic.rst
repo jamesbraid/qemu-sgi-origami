@@ -645,7 +645,7 @@ none``). The picture is what the registers describe at that moment
   the text caret here when the hardware cursor cannot hold them
   (*software expectation*). What the hardware shows for the other overlay
   indices, the overlay's double buffering and its timing against the normal
-  plane are *unknown*. The GPU compose does not draw the overlay.
+  plane are *unknown*.
 - **Cursor.** While bit 0 of ``0x70004`` is set the 32 by 32 glyph at
   ``0x78000`` is drawn over the picture with its top-left corner at the 12-bit
   two's complement position in ``0x70000`` (x in 11:0, y in 27:16): two bits a pixel,

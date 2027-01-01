@@ -577,14 +577,15 @@ impl Scanout {
 
 /// Words of the plane description `plane` writes. A GPU compose reads it,
 /// with the frame buffer's bytes, in place of the registers: the geometry,
-/// the cursor, the four colour tables and the glyph.
-pub const PLANE_WORDS: usize = 16 + 4 * 256 + 64;
+/// the cursor, the four colour tables, the glyph and the overlay.
+pub const PLANE_WORDS: usize = plane_word::OVERLAY_TABLE + 256;
 
 /// Word offsets in the plane description. The geometry is `Geometry`'s:
 /// width, height, bytes a pixel, `Format` as 0 index, 1 rgba5, 2 argb5, 3 rgb8,
 /// linear, bytes between linear lines, the frame buffer or tile list address,
 /// tile columns a line. The cursor is shown, a crosshair, x and y, then the
-/// colours 1 to 3 as `cursor_row` draws them. The tables are `Colours`.
+/// colours 1 to 3 as `cursor_row` draws them. The tables are `Colours`. The
+/// overlay: shown, columns, list address, colours (`overlay_colours`).
 pub mod plane_word {
     pub const WIDTH: usize = 0;
     pub const HEIGHT: usize = 1;
@@ -601,6 +602,10 @@ pub mod plane_word {
     pub const CURSOR_COLOURS: usize = 12;
     pub const TABLES: usize = 16;
     pub const GLYPH: usize = 16 + 4 * 256;
+    pub const OVERLAY_SHOW: usize = GLYPH + 64;
+    pub const OVERLAY_COLUMNS: usize = OVERLAY_SHOW + 1;
+    pub const OVERLAY_BASE: usize = OVERLAY_SHOW + 2;
+    pub const OVERLAY_TABLE: usize = OVERLAY_SHOW + 8;
 }
 
 /// The plane the registers describe, as the words `plane_word` names, or
@@ -638,7 +643,13 @@ pub fn plane(reg: &[u32]) -> Option<Vec<u32>> {
     for (k, table) in [&c.index, &c.red, &c.green, &c.blue].into_iter().enumerate() {
         out[w::TABLES + 256 * k..w::TABLES + 256 * (k + 1)].copy_from_slice(table);
     }
-    out[w::GLYPH..].copy_from_slice(&reg[GLYPH..GLYPH + crs_glyph::COUNT as usize]);
+    out[w::GLYPH..w::OVERLAY_SHOW].copy_from_slice(&reg[GLYPH..GLYPH + crs_glyph::COUNT as usize]);
+    if let Some(o) = overlay(reg) {
+        out[w::OVERLAY_SHOW] = 1;
+        out[w::OVERLAY_COLUMNS] = o.columns as u32;
+        out[w::OVERLAY_BASE] = o.base as u32;
+        out[w::OVERLAY_TABLE..].copy_from_slice(&overlay_colours(reg));
+    }
     Some(out)
 }
 
@@ -1231,6 +1242,23 @@ mod tests {
             .compose(&reg, &mut ram(&mem), &mut dst)
             .unwrap();
         assert_eq!(dst[3], 0);
+    }
+
+    #[test]
+    fn the_plane_words_carry_the_overlay() {
+        use plane_word as w;
+        let mut reg = block();
+        with_overlay(&mut reg, 2);
+        reg[CMAP + OVERLAY_PALETTE + 7] = 0x0102_0300;
+        let p = plane(&reg).expect("a plane");
+        assert_eq!(p.len(), PLANE_WORDS);
+        assert_eq!(
+            (p[w::OVERLAY_SHOW], p[w::OVERLAY_COLUMNS], p[w::OVERLAY_BASE]),
+            (1, 2, 0x2_0000)
+        );
+        assert_eq!((p[w::OVERLAY_TABLE], p[w::OVERLAY_TABLE + 7]), (0, 0x01_0203));
+        reg[OVERLAY_CTL] = 0x0002_0000;
+        assert_eq!(plane(&reg).unwrap()[w::OVERLAY_SHOW], 0);
     }
 
     #[test]
