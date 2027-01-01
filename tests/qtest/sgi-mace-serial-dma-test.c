@@ -1709,7 +1709,8 @@ static void test_migrate_rx_paced(void)
  */
 static void test_rx_prescaler(void)
 {
-    const int64_t ns = 10 * 26 * 16 * 11 * 1000000000LL / (2 * 22118400);
+    /* The UART core keeps the clock in whole baud, 2 ns off here. */
+    const int64_t ns = 10 * 26 * 16 * 11 * 1000000000LL / (2 * 22118400) + 2;
     SerialFixture from = fixture_start();
     SerialFixture to = fixture_start_extra("-incoming defer");
     g_autofree char *path = g_build_filename(from.dir, "migration", NULL);
@@ -1732,6 +1733,53 @@ static void test_rx_prescaler(void)
     fixture_stop(&to);
     g_unlink(path);
     fixture_stop(&from);
+}
+
+static void expect_tablet(QTestState *qts, unsigned prescale, unsigned divisor,
+                          bool answers)
+{
+    uint64_t uart = uart_address(0);
+    g_autoptr(GString) reply = g_string_new(NULL);
+
+    qtest_writeb(qts, uart + 0x300, 0x80);
+    qtest_writeb(qts, uart, divisor);
+    if (prescale) {
+        qtest_writeb(qts, uart + 0x700, prescale);
+    }
+    qtest_writeb(qts, uart + 0x300, 3);
+    qtest_writeb(qts, uart + 0x200, 7);
+    for (const char *s = "SP\r~#\r"; *s; s++) {
+        qtest_writeb(qts, uart, *s);
+        qtest_clock_step(qts, 2 * 1000 * 1000);
+    }
+    for (unsigned i = 0; i < 64; i++) {
+        qtest_clock_step(qts, 2 * 1000 * 1000);
+        if (qtest_readb(qts, uart + 0x500) & 1) {
+            g_string_append_c(reply, qtest_readb(qts, uart));
+        }
+    }
+    g_assert_cmpint(g_str_has_prefix(reply->str, "~#UD"), ==, answers);
+}
+
+/* The tablet answers only at 9600 baud, so it shows the speed it was told. */
+static void test_backend_speed(void)
+{
+    QTestState *qts = qtest_init("-M none -cpu R10000 "
+        "-object memory-backend-ram,id=dma,size=64M "
+        "-chardev wacom-iv,id=a -chardev null,id=b "
+        "-device sgi-mace,id=mace,ram=/objects/dma/dma[0],"
+        "chardev-a=a,chardev-b=b");
+
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/mace", 0, 0x1f000000);
+    qtest_writeq(qts, RING, 0x40000000);
+    expect_tablet(qts, 0, 12, true);
+    expect_tablet(qts, 11, 12, false);
+    expect_tablet(qts, 11, 26, true);
+    /* A reset of the UARTs puts the prescaler back to 12. */
+    qtest_writeq(qts, RING, 0x40000001);
+    qtest_writeq(qts, RING, 0x40000000);
+    expect_tablet(qts, 0, 12, true);
+    qtest_quit(qts);
 }
 
 /* The model's transmitter is unpaced, so loopback receive must keep up. */
@@ -1808,6 +1856,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace-serial-dma/migrate-rx-paced",
                    test_migrate_rx_paced);
     qtest_add_func("/sgi/mace-serial-dma/rx-prescaler", test_rx_prescaler);
+    qtest_add_func("/sgi/mace-serial-dma/backend-speed", test_backend_speed);
     qtest_add_func("/sgi/mace-serial-dma/rx-loopback-unpaced",
                    test_rx_loopback_unpaced);
     return g_test_run();

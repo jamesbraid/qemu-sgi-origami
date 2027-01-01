@@ -49,12 +49,14 @@ struct MACESerialDMA {
     uint8_t prescale[2];
 };
 
-/* 12: its 22.1184 MHz input becomes the 1.8432 MHz the UART core assumes. */
+#define MACE_SERIAL_CLOCK_HZ 22118400
+/* 12 gives the 1.8432 MHz that Linux and OpenBSD assume. */
 #define MACE_SERIAL_PRESCALE_DEFAULT 24
 
 void mace_serial_dma_init(MACESerialDMA *s, SerialState *uart,
                           AddressSpace *as, uint32_t *ring_base,
                           void (*update_irq)(void *, uint32_t), void *opaque);
+void mace_serial_set_prescale(MACESerialDMA *s, unsigned port, uint8_t value);
 void mace_serial_dma_reset(MACESerialDMA *s);
 void mace_serial_dma_cleanup(MACESerialDMA *s);
 uint64_t mace_serial_dma_read(MACESerialDMA *s, unsigned port, unsigned reg);

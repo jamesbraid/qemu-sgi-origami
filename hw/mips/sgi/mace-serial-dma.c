@@ -394,10 +394,7 @@ static unsigned rx_fifo_used(SerialState *uart)
 
 static int64_t rx_char_ns(MACESerialChannel *c)
 {
-    /* Prescaler values below 1 divide by 1. */
-    return muldiv64(c->dma->uart[c->port]->char_transmit_time,
-                    MAX(c->dma->prescale[c->port], 2),
-                    MACE_SERIAL_PRESCALE_DEFAULT);
+    return c->dma->uart[c->port]->char_transmit_time;
 }
 
 /*
@@ -556,6 +553,17 @@ void mace_serial_dma_init(MACESerialDMA *s, SerialState *uart,
     }
 }
 
+void mace_serial_set_prescale(MACESerialDMA *s, unsigned port, uint8_t value)
+{
+    SerialState *uart = s->uart[port];
+
+    s->prescale[port] = value;
+    /* Values below 1 divide by 1. */
+    uart->baudbase = 2 * MACE_SERIAL_CLOCK_HZ / 16 / MAX(value, 2);
+    /* Rewriting LCR recomputes the line speed and reports it to the backend. */
+    serial_io_ops.write(uart, 3, uart->lcr, 1);
+}
+
 void mace_serial_dma_reset(MACESerialDMA *s)
 {
     s->loading = false;
@@ -564,7 +572,8 @@ void mace_serial_dma_reset(MACESerialDMA *s)
         channel_reset(&s->channel[i]);
     }
     s->modem_pause[0] = s->modem_pause[1] = false;
-    s->prescale[0] = s->prescale[1] = MACE_SERIAL_PRESCALE_DEFAULT;
+    mace_serial_set_prescale(s, 0, MACE_SERIAL_PRESCALE_DEFAULT);
+    mace_serial_set_prescale(s, 1, MACE_SERIAL_PRESCALE_DEFAULT);
     serial_update_irq(s);
 }
 
@@ -615,6 +624,7 @@ int mace_serial_dma_post_load(MACESerialDMA *s)
     s->loading = false;
     /* Parent post-load runs after the embedded UART state has loaded. */
     for (unsigned p = 0; p < 2; p++) {
+        mace_serial_set_prescale(s, p, s->prescale[p]);
         s->modem_pause[p] = serial_modem_irq_pending(s->uart[p]);
     }
     serial_update_irq(s);

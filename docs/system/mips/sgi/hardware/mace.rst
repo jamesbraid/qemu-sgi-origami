@@ -950,8 +950,9 @@ TI part's clock prescaler, in half steps of a 22.1184 MHz input
 (:src:`ti-tl16pir552-slls222a p. 33`); IRIX programs 5.5 for 9600 baud and 3
 for 38400 and 115200, then a divisor for that clock, *observed*. The model
 starts at 12, which gives the 1.8432 MHz that Linux and OpenBSD assume, an
-*approximation*. Only DMA receive pacing uses it; the UART's receive timeout
-and the rate reported to the host backend do not. The IR select bits log
+*approximation*. The prescaler and divisor together set the receive pacing,
+the UART's receive timeout and the line speed reported to the host backend, so
+IRIX's 9600 baud is reported as 9667. The IR select bits log
 ``LOG_UNIMP`` and a read logs ``LOG_UNIMP`` and returns 0.
 
 A monitor or debugger read of a UART register returns it as it stands: it
@@ -2186,8 +2187,8 @@ Model limits
   specification puts on the low view.
 - Peripheral registers are 64-bit only, except where noted.
 - The PS/2 ports have no serial timing and no frame errors.
-- The TI Super I/O IR select is unsupported and the prescaler paces only
-  DMA receive. The clock-tree of the UARTs is a software view.
+- The TI Super I/O IR select is unsupported. The clock-tree of the UARTs is a
+  software view.
 - The codec is a functional model; see :doc:`ad1843`.
 - Migration works only between identical builds.
 
@@ -2211,7 +2212,8 @@ Tests
 - ``tests/qtest/sgi-mace-serial-dma-test.c`` covers the ring address
   classes and faults, registers, base validation, transmit and receive
   thresholds, packet counts, delay, modem pause, errors, backpressure,
-  access widths, receive pacing and migration.
+  access widths, receive pacing, the line speed the other end is told, and
+  migration.
 - ``tests/qtest/sgi-mace-audio-test.c`` covers the controller registers,
   the codec model, power timing, thresholds, DMA formats, faults and wrap,
   timestamps, mixing and migration.

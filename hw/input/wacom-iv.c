@@ -124,8 +124,10 @@ static bool wacom_iv_line_ok(const WacomIvChardev *w)
     static const int speeds[] = { 2400, 4800, 9600, 19200 };
     static const char parities[] = { 'N', 'N', 'O', 'E' };
     uint32_t b = w->body;
+    int speed = speeds[(b >> 28) & 3];
 
-    return w->speed == speeds[(b >> 28) & 3] &&
+    /* A divided clock is rarely exact; a UART reads a line up to 3% off. */
+    return ABS(w->speed - speed) <= speed * 3 / 100 &&
            w->parity == parities[(b >> 26) & 3] &&
            w->data_bits == ((b & (1u << 25)) ? 8 : 7) &&
            w->stop_bits == ((b & (1u << 24)) ? 2 : 1);

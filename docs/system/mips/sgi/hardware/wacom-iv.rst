@@ -95,9 +95,9 @@ own port to match :src:`wtc-1002 p. 43`, *established*. The model takes its
 line from the current Setting and applies a new one as soon as the ``~*``
 command ends, as the manual says. It drops any bytes after that command in
 the same write, *approximation*. The model ignores bytes written to it and
-sends nothing while the host side of the line differs from the tablet's,
-*approximation*: the manual requires the match but does not say what a
-mismatched tablet does. It does not reset when the
+sends nothing while the host side of the line has another format or a baud
+rate more than 3% from the tablet's, *approximation*: the manual requires the
+match but gives no tolerance and does not say what a mismatched tablet does. It does not reset when the
 host side changes, *approximation*.
 
 Commands
