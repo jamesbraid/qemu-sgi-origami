@@ -304,6 +304,16 @@ static void visws_seed_environment(uint8_t *flash)
     stl_le_p(env + ENV_SIZE - 8, -sum);
 }
 
+/* The PROM rejects an adapter address outside SGI's 08:00:69 block. */
+static void visws_default_mac(NICInfo *nd)
+{
+    if (nd->mac_generated) {
+        nd->macaddr.a[0] = 0x08;
+        nd->macaddr.a[1] = 0x00;
+        nd->macaddr.a[2] = 0x69;
+    }
+}
+
 static void visws_a20(void *opaque, int n, int level)
 {
     x86_cpu_set_a20(X86_CPU(first_cpu), level);
@@ -692,6 +702,7 @@ static void visws_init(MachineState *machine)
     if (nd) {
         PCIDevice *nic = pci_new(ETHERNET_DEVFN, "i82557b");
 
+        visws_default_mac(nd);
         qdev_set_nic_properties(DEVICE(nic), nd);
         pci_realize_and_unref(nic, bus_a, &error_fatal);
         sgi_i82557_fix_scb(nic);

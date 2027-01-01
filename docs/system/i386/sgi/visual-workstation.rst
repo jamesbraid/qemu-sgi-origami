@@ -487,13 +487,28 @@ register range, a 1 MiB range and 32 I/O ports (*observed*). SGI's driver
 matches PCI 8086:1229 revisions 1 and 2 (*software expectation*). The
 Ethernet's INTA is Cobalt line 3.
 
-The model is QEMU's stock ``i82557b`` with one change: the software interrupt
-bit in byte 3 of the control block reads back as 0, in both the memory and the
-I/O window. Windows 2000's Intel driver (``e100bnt5.sys``) tests its interrupt
-by setting that bit, and its interrupt routine ignores any interrupt while
-byte 3 reads nonzero (*software expectation*), so the stock model, which
-stores the bit, left the card at "cannot start (Code 10)". That a real chip
+The model is QEMU's stock ``i82557b`` with two changes, the station address
+below and this one: the software interrupt bit in byte 3 of the control block
+reads back as 0, in both the memory and the I/O window. Windows 2000's Intel
+driver (``e100bnt5.sys``) tests its interrupt by setting that bit, and its
+interrupt routine ignores any interrupt while byte 3 reads nonzero (*software
+expectation*), so the stock model, which stores the bit, left the card at "cannot start (Code 10)". That a real chip
 reads the bit as 0 is *inferred* from the driver working on one.
+
+The PROM takes the station address from the adapter's serial EEPROM, which
+the stock model fills from the NIC's MAC address, and stores it as its
+``eaddr`` setting. Its configuration check flags an address that does not
+begin with SGI's company id, ``08:00:69`` (*software expectation*, PROM 1.1005
+at image address ``0x11010b0``, chips ``3bed10c1d586``,
+``software/visws/boot-path.md``). On the model ``52:54:00`` gets "EADDR"
+listed as out of range and ``08:00:69`` does not, with nothing else changed,
+and an ``eaddr=08:00:69:...`` in the flash environment with no adapter does
+not help, so the PROM takes the address from the adapter. The model therefore
+rewrites the address QEMU generates, ``52:54:00:12:34:xx``, to
+``08:00:69:12:34:xx`` (*approximation*: the last three octets are QEMU's, not
+a real board's). An address given with ``mac=`` is kept, and so is the
+anomaly when it lies outside the block. Whether a real board's PROM accepts
+other vendor blocks is *unknown*.
 
 *Guest check.* Windows 2000 finds the card, takes a DHCP lease and passes a
 4 MiB download and a 1 MiB upload against a host listener at ``10.0.2.2``
@@ -1670,7 +1685,18 @@ in 3 of 30 runs on the model. The clock check compares the
 seconds and minutes a self-test saved with a second read in the main module,
 and prints "Real-time clock is not running!" when they are unchanged, so it
 passes only if a second boundary falls between the two reads and depends on
-the model's timing: the two reads are about 0.25 s apart on the model. A year
+the model's timing. The save is the first read of registers ``0`` and ``2``,
+taken when the test list starts and stored in extended CMOS bytes ``0x1e``
+and ``0x1f`` (index ``0x9e`` and ``0x9f`` with the NMI-disable bit); the PROM
+writes registers ``0x0a`` = ``0x20`` and ``0x0b`` = ``0x02`` about 70 ms
+later, and the check reads the time again after its PCI scan (*software
+expectation*, PROM 1.1005 at ``0x1101ca0`` for the clock bytes, chips
+``3bed10c1d586``; the order, the 70 ms and the read gaps are seen in register
+and port traces of model starts). On the model the two reads were 0.14 to 0.27 s apart on TCG and
+0.31 s on one KVM start, almost all of it the scan's 34,000 configuration
+cycles. Whether the real board's
+scan takes a second or more, which a reliable pass there would need, is
+*unknown*; the model charges no time for a configuration cycle. A year
 outside 1998 to 2040 counts too (*software expectation*, PROM 1.1005, chips
 ``3bed10c1d586``). With the stock environment, ``console=g``, the PROM takes
 the display: it programs Arsenic for 1024 by 768 at 75 Hz, draws its screen
@@ -1711,7 +1737,14 @@ self-test row ``0xe1`` to stay unrun, as it does: its flags carry no mode bit.
 On the path after a self-test reset, extended CMOS byte ``0x8b`` with bit 1 set
 makes the PROM store ``0xba`` in byte ``0x8c`` and enter its serial manager.
 
-On the model a cold start fails the configuration check, and the clock check
+On the model a cold start lists the processor count, the core frequency and
+the memory as changed, because the extended CMOS starts erased and the PROM
+keeps its record of the last bank and processor configuration there
+(*software expectation*, PROM 1.1005 at ``0x1101530`` and ``0x1101650``, chips
+``3bed10c1d586``). After a ``system_reset``, or on a
+second start with a file given as the PIIX4's ``drive``, only a wrong address
+was reported. The address check passes with the default network address, so
+from the second start the configuration check passes, and the clock check
 fails in most runs, so the PROM usually waits for Esc. ``-machine
 visws320,auto-continue=on`` (also on ``visws540``) writes the marker above at
 every reset, and the PROM goes on by itself. It is off by default.

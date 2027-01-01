@@ -464,6 +464,28 @@ static void wiring_ethernet(const void *data)
     qtest_quit(qts);
 }
 
+/* The PROM wants 08:00:69; an address the user picked is kept. */
+static void ethernet_address(const void *data)
+{
+    QTestState *qts = start(data, "-nic user,model=i82557b");
+    g_autofree char *net = qtest_hmp(qts, "info network");
+
+    g_assert_nonnull(strstr(net, "macaddr=08:00:69:12:34:56"));
+    qtest_quit(qts);
+
+    qts = start(data, "-nic user,model=i82557b,mac=52:54:00:aa:bb:cc");
+    g_free(net);
+    net = qtest_hmp(qts, "info network");
+    g_assert_nonnull(strstr(net, "macaddr=52:54:00:aa:bb:cc"));
+    qtest_quit(qts);
+
+    qts = start(data, "-nic user,model=i82557b,mac=52:54:00:12:34:56");
+    g_free(net);
+    net = qtest_hmp(qts, "info network");
+    g_assert_nonnull(strstr(net, "macaddr=52:54:00:12:34:56"));
+    qtest_quit(qts);
+}
+
 /* An ISP1080 card at device 0 of bridge A: the PROM probe, pin A to entry 0. */
 static void wiring_scsi(const void *data)
 {
@@ -1703,6 +1725,7 @@ int main(int argc, char **argv)
         { "identity", identity }, { "board-revision", board_revision },
         { "gpio-and-cmos", gpio_and_cmos }, { "cpus", cpus },
         { "wiring-pci", wiring_pci }, { "wiring-ethernet", wiring_ethernet },
+        { "ethernet-address", ethernet_address },
         { "wiring-scsi", wiring_scsi },
         { "wiring-8259", wiring_8259 }, { "wiring-ide", wiring_ide },
         { "atapi-mode-sense", atapi_mode_sense }, { "wiring-usb", wiring_usb },
