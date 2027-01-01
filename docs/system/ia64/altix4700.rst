@@ -73,6 +73,14 @@ same three processors (:ref:`altix4700-catalogue`).
      - It reproduces the clock. The datasheet sets the ratio from pins at
        reset and has no table for these parts, so the real bus clock and
        ratio are *unknown*.
+   * - The ITC of the ``montecito-9050`` and ``montvale-9140n`` runs at 400 MHz
+       (a divisor of 4 on a 200 MHz bus), not at 1.6 GHz
+     - *inferred*
+     - The divisor is inferred from cpuinfo captures of 9140N machines and is
+       weaker for the 9050 (no capture of one was read). The ITC is the bus
+       clock times a multiplier over the divisor, never the core clock. The
+       model's PAL-facing values are in the :ref:`Guest time <altix350>`
+       section of the Altix 350 page.
    * - Each processor is one core, so the two of the blade are two cores, not
        two sockets of two
      - *approximation*

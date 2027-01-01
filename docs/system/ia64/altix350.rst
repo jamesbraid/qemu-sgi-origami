@@ -846,12 +846,47 @@ debug build and real hardware.
 Guest time
 ----------
 
-The ITC is QEMU's virtual clock scaled to the part's frequency (1.6 GHz) plus
+The ITC is QEMU's virtual clock scaled to the CPU type's ITC frequency plus
 a per-CPU offset, and the interval timer is a QEMU timer per CPU on the same
 clock that also wakes a halted CPU. With ``-icount`` the whole machine is
 deterministic; without it the virtual clock runs at host time, so a guest
 that executes far slower than silicon (by a factor no source gives) sees time
-pass relative to its own instructions. Some runs of the RHEL 5.11 kernel
+pass relative to its own instructions.
+
+The ITC frequency depends on the processor family. On a Madison it is the core
+clock, 1.6 GHz for ``madison-1600-3m``, and the model uses that. On family
+``0x20`` (the Montecito and Montvale types) it never is the core clock, and the
+Madison rule does not carry over. PAL_B forms the ITC ratio as a multiplier
+from MSR 1176 bits 31:28 over a divisor D from MSR 1165 bits 4:3 (D is 4, 8, 16
+or 32), with a bus ratio of 1/1, and the SHub 2 PROM takes the ITC rate as the
+bus clock times that ratio, or twice the bus clock if PAL fails (*established*
+as code: chips ``devices/montecito/README.md``, section "Frequency ratios", at
+``e3ed10626a57``, for PAL_B 9.68 and 1.14). The bus clock is not a constant
+either: SAL_FREQ_BASE type 0 decodes ``SH2_FSB_POWER_ON_CONFIG`` (``0x2001_0008``)
+bits 63:60, where 0, 2, 4 and 6 give 200, 266, 333.5 and 400 MHz (*established*
+as code). For a 1.6 GHz part with a 400 MHz ITC, D is 4 (*inferred*): cpuinfo
+captures of 9140N machines show 1.6 GHz with an ITC of 400 MHz, and the captures
+are not known to come from SGI machines. The 9050's D is *inferred* more weakly,
+from those captures and the PROM's fallback; no 9050 capture was read.
+
+The model runs the ITC of the Montecito and Montvale types at a quarter of the
+core clock (400 MHz for ``montecito-9050`` and ``montvale-9140n``); the Tukwila
+types run at 400 MHz whatever their core clock. For the 9050 and the 9140N it
+also supplies what PAL reads, so that PAL and the model agree:
+``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 are 0 (a 200 MHz bus, the
+only bus clock the model offers); MSR 1165 bits 4:3 are 0 (D = 4); MSR 1176
+bits 31:28 are 2 on the 9050 (PAL_B 9.68, model 0) and 7 on the 9140N (1.14,
+model 1), which the two PALs map to the same multiplier of 8, and bits 26:22
+are 0; MSR 1164 bits 11:0 and bit 35 are 0 and MSR 1171 bits 5:4 are 0 at reset.
+By the chips tables PAL then returns a processor ratio of 1600/200, a bus ratio
+of 1/1 and an ITC ratio of 8/4. That is an *approximation* of the register
+contents (the hardware source of these bits, the reset straps or fuses, is
+*unknown*): no run read the ratios back. The other Montecito and Montvale
+types read 0 in MSR 1176 bits 31:28, since no source gives their codes. MSR 1171 is plain storage that the PAL writes itself
+soon after reset, and PROM runs show it holding the PAL's own values (with bits
+5:4 at 2) when read later; only its reset value is the model's.
+
+Some runs of the RHEL 5.11 kernel
 print ``Oops: timer tick before it's due`` and the kernel goes on; two
 independent boots (a 350 and a 330, in model runs) logged none. A trace of ``ia64_itm`` and
 ``ia64_sapic_vector`` over a two-processor boot (4.2 million timer interrupts)
@@ -1104,7 +1139,7 @@ rating, the evidence for and against and what would settle it.
      - A description of the register.
    * - MSR 1559 bits 26:22 report ``itc_frequency_hz / frequency_base_hz`` (16)
      - ``arch/system.c``
-     - Approximation for the register. A *software expectation* from the PAL code (chips ``software/firmware/snprom/smp-and-timers.md``, ``7e7f3d68caf9``; what the model-specific register holds is unknown): PAL_FREQ_RATIOS returns M/2 for M in bits 26:22, SAL_FREQ_BASE is the constant 200 MHz, so M 16 gives the 1.6 GHz ITC a RHEL 5.11 boot prints (base 200 MHz, ratio 16/2, ITC 1600 MHz). The CPU class's own base (100 MHz) and ratio (16/1) are the model's factorisation of the same product. Against: the register's definition is unknown.
+     - Approximation for the register. A *software expectation* from the PAL code (chips ``software/firmware/snprom/smp-and-timers.md``, ``7e7f3d68caf9``; what the model-specific register holds is unknown): PAL_FREQ_RATIOS returns M/2 for M in bits 26:22, SAL_FREQ_BASE is the constant 200 MHz (on the SHub 2 PROM it is decoded from ``SH2_FSB_POWER_ON_CONFIG``, which the model reads as 0: 200 MHz), so M 16 gives the 1.6 GHz ITC a RHEL 5.11 boot prints (base 200 MHz, ratio 16/2, ITC 1600 MHz). The CPU class's own base (100 MHz) and ratio (16/1) are the model's factorisation of the same product. Against: the register's definition is unknown.
      - The register's definition.
    * - MSR 1559 bits 21:19 are the slice from ``sapic-id`` bits 8:7, its two bits swapped
      - ``arch/system.c``
@@ -1138,7 +1173,7 @@ rating, the evidence for and against and what would settle it.
      - ``arch/alat.c``
      - Approximation. For: the manual gives the priority (same register, first invalid, then an approximately FIFO pointer) and the PAL's tests never need the third step. Against: the manual names two advancing pointers, one for each of ports M0 and M1; the model has one because it has no ports; the advance rule is unknown.
      - The pointer rule from a test on a part.
-   * - The ITC is the virtual clock at 1.6 GHz; a write of the ITC arms the interval timer from the value written, a read at or past an armed match raises the interrupt before it returns, and a ``cr.itm`` write the ITC has passed by more than 100 ms arms nothing, while one passed by 100 ms or less raises the interrupt once (Altix 3000 page, ``cr.itm`` row)
+   * - The ITC is the virtual clock at the CPU type's ITC frequency (1.6 GHz for the Madison, a quarter of the core clock for the Montecito and Montvale types; see Guest time); a write of the ITC arms the interval timer from the value written, a read at or past an armed match raises the interrupt before it returns, and a ``cr.itm`` write the ITC has passed by more than 100 ms arms nothing, while one passed by 100 ms or less raises the interrupt once (Altix 3000 page, ``cr.itm`` row)
      - ``arch/interrupt.c``, ``translate/gen-system.c``
      - Approximation. For: the PAL programs the ITC and ``cr.itm`` 100 ticks ahead, rewinds the ITC and requires exactly one delivery (PAL_B 5.73 at ``0xffeebde0``), which silicon covers in a few cycles and a wall-clock-driven clock does not; measured from the clock after the write, the rewind armed nothing under host load and the PAL stalled in its halt at ``0xffe7f100``. A guest that delivers the interrupt on a read is indistinguishable from one that takes it a few instructions later. Against: the hardware rule for a match the ITC has passed is unknown, so an OS that deliberately writes a value less than 100 ms behind may get an interrupt silicon would not give; without ``-icount`` the guest executes far slower than the clock, so a 2.6.5 kernel logs ``Oops: timer tick before it's due``.
      - A measured gap between the ITC read and the ``cr.itm`` write on a part, or a description of the PAL test.
@@ -1206,6 +1241,10 @@ rating, the evidence for and against and what would settle it.
      - ``arch/system.c``
      - Approximation. For: PAL_B 9.68 (``0xff9b481c`` to ``0xff9b4acc``) and 1.14 (``0xffa7ecec`` to ``0xffa7f0fc``) build ``r33`` bits 2:1 from bits 19 and 20 when bit 17 is set, and the SHub 2 SAL swaps them into ``cr.lid`` bits 24:23 when the processor-type word reads 0, so slices 0 and 1 read ``0x20000`` and ``0x120000`` and get ``cr.lid`` 0 and ``0x800000`` (established as code; chips ``devices/montecito/README.md``, section "The processor id in r33"); in the model's Debian 7 logins of both types the two processors' ``cr.lid`` read 0 and ``0x800000`` (``ia64-montecito-land-2026-12-31``). Against: what a part holds in bit 17 and in bits 20:19, and what the processor-type word reads beside one, is unknown. Madison types keep plain storage and take the slice from MSR 1559.
      - MSR 1176 and ``0x2_2011_0010`` read on a 9000-series part in an Altix 4700, or ``cr.lid`` of its second processor.
+   * - On ``montecito-9050`` MSR 1176 bits 31:28 read 2 and on ``montvale-9140n`` 7, and bits 26:22 read 0: the multiplier code PAL forms the ITC ratio from. The ITC of both runs at 400 MHz
+     - ``arch/system.c``, ``cpu.c``
+     - Approximation. For: PAL_B 9.68 maps code 2 to 8 and 1.14 maps code 7 to 8 (*established* as code), and 200 MHz times 8 over D = 4 is the 400 MHz ITC of a 1.6 GHz part; D = 4 is *inferred* from cpuinfo captures of 9140N machines (not known to be SGI's) and weaker for the 9050; the bus clock of 200 MHz is what ``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 = 0 decode to (*established* as code; chips ``devices/montecito/README.md``, section "Frequency ratios", ``e3ed10626a57``). Against: where the bits come from on a part (reset straps or fuses) is *unknown*, no run read PAL_FREQ_RATIOS back, and the other Montecito and Montvale types read 0 in bits 31:28.
+     - PAL_FREQ_RATIOS or MSR 1176 read on a 9050 and a 9140N, or the codes of the other types.
    * - On a Montecito-class CPU type, while MSR 616 bit 41 is set, a range tag write (MSR 522 command ``0x8406``, MSR 521 state 3, MSR 520 lines 0 to ``0x7ff``) puts 256 KiB of zero-filled RAM at the tag's address for one CPU, and clearing MSR 616 bit 41 drops it with no write-back
      - ``arch/cache-array.c``, ``arch/system.c``
      - Approximation. For: the SAL's table builder at ``0x1000000`` swaps entries in place on every CPU, so with one shared table each CPU reads the other's swap and faults, and the PAL asks for private memory there with PAL call 520 (chips ``53286ffc8a50``, ``devices/shub/shub2-to-shell.md`` section 4d); the command, the registers and the order of the writes are what a model boot of PAL_B 9.68 wrote (observed in a trace; the model reads them from the PAL's own writes). Against: that the range is private on a part is inferred; the L3 arrays are not modelled, the tag's parity bits and the data the PAL writes are ignored, the way size is always 256 KiB, and MSR 480 bits 17, 32 and 33, which the PAL also sets, are plain storage. The writes were read from model boots by instruction pointer: PAL_B 9.68 sets bit 41 at ``0xff971b40``, writes the range at ``0xff971f00`` and clears at ``0xff9724e0``, and 1.14 at ``0xffa3cab0``, ``0xffa3ce70`` and ``0xffa3d3a0``; PAL_A 7.46's copy of the call was not seen, the 1.14 register values were checked only for bit 41 and the ``0x8406`` command, and whether a second, nested enable occurs in these boots was not checked (``ia64-montecito-r7-2026-12-31``). Madison types keep their own rule above and ignore MSR 616.
