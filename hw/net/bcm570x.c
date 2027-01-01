@@ -3293,6 +3293,7 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
     s->nic = qemu_new_nic(&net_bcm570x_info, &s->conf,
                           object_get_typename(OBJECT(dev)), ds->id,
                           &ds->mem_reentrancy_guard, s);
+    s->nic->ncs[0].do_not_pad = true;
     s->has_vnet_hdr = qemu_has_vnet_hdr(qemu_get_queue(s->nic)->peer);
     if (s->has_vnet_hdr) {
         qemu_set_vnet_hdr_len(qemu_get_queue(s->nic)->peer,

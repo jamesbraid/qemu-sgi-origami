@@ -1044,6 +1044,7 @@ static void sgi_ioc3_eth_realize(DeviceState *dev, Error **errp)
     s->nic = qemu_new_nic(&sgi_ioc3_eth_net_info, &s->conf,
                           object_get_typename(OBJECT(dev)), dev->id,
                           &dev->mem_reentrancy_guard, s);
+    s->nic->ncs[0].do_not_pad = true;
     qdev_init_gpio_in_named(dev, sgi_ioc3_eth_phy_reset, "phy-reset", 1);
     s->rx_flush_bh = qemu_bh_new_guarded(sgi_ioc3_eth_rx_flush, s,
                                          &dev->mem_reentrancy_guard);

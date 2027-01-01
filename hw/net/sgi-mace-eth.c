@@ -1364,6 +1364,7 @@ static void sgi_mace_eth_realize(DeviceState *dev, Error **errp)
     s->nic = qemu_new_nic(&sgi_mace_eth_net_info, &s->conf,
                           object_get_typename(OBJECT(dev)), dev->id,
                           &dev->mem_reentrancy_guard, s);
+    s->nic->ncs[0].do_not_pad = true;
     s->flush_bh = qemu_bh_new_guarded(sgi_mace_eth_flush, s,
                                       &dev->mem_reentrancy_guard);
     if (s->phy) {

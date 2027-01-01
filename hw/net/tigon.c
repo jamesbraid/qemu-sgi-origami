@@ -2693,6 +2693,7 @@ static void tigon_realize(PCIDevice *dev, Error **errp)
     s->nic = qemu_new_nic(&tigon_net_info, &s->conf,
                           object_get_typename(OBJECT(dev)), DEVICE(dev)->id,
                           &DEVICE(dev)->mem_reentrancy_guard, s);
+    s->nic->ncs[0].do_not_pad = true;
     s->rx_flush_bh = qemu_bh_new_guarded(
         tigon_rx_flush, s, &DEVICE(dev)->mem_reentrancy_guard);
     if (!sgi_net_rx_latency_init(&s->rx_latency, s->rx_arrival_latency_us,
