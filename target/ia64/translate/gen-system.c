@@ -508,6 +508,11 @@ IA64GenResult ia64_gen_system(DisasContext *ctx, const Ia64Instruction *insn,
         TCGv_i64 val = tcg_temp_new_i64();
         ia64_gen_check_nat_register(insn, op->register_index);
         ia64_gen_sync_ip_for_helper(insn);
+        /* The index is dynamic and MSR 1163 reads the virtual clock. */
+        if (ia64_clock_access_needs_io(ctx)) {
+            translator_io_start(&ctx->base);
+            ia64_request_exit_after_bundle(ctx);
+        }
         gen_helper_read_msr(val, tcg_env, ia64_gr_src(op->register_index));
         ia64_gen_gr_write_nat_clear(insn, op->destination, val);
         break;

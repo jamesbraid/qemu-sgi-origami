@@ -3177,10 +3177,11 @@ static void test_msr755_sibling_sync_reads_clear_on_montecito(void)
  * 30000 after changing MSR 1171. First read at 0x1000, marker 0x1008, then
  * the guest keeps reading it into 0x1010.
  */
-static QTestState *run_free_run_reads(const char *cpu)
+static QTestState *run_free_run_reads(const char *cpu, const char *extra)
 {
     QTestState *s = qtest_initf("-machine none -cpu %s -m 16M -accel tcg -S "
-                                "-device loader,addr=0x2000,cpu-num=0", cpu);
+                                "%s -device loader,addr=0x2000,cpu-num=0",
+                                cpu, extra);
     uint64_t at = 0x2000;
 
     step(s, &at, adds(10, 0x1000, 0));
@@ -3196,12 +3197,12 @@ static QTestState *run_free_run_reads(const char *cpu)
     return s;
 }
 
-static void test_msr1163_counts_on_montecito(void)
+static void check_msr1163_counts(const char *extra)
 {
     static const char *const types[] = { "montecito-9050", "montvale-9150n" };
 
     for (int i = 0; i < ARRAY_SIZE(types); i++) {
-        QTestState *s = run_free_run_reads(types[i]);
+        QTestState *s = run_free_run_reads(types[i], extra);
         int64_t deadline = g_get_monotonic_time() + 3 * G_TIME_SPAN_SECOND;
         uint64_t first, last, previous = 0;
 
@@ -3220,6 +3221,17 @@ static void test_msr1163_counts_on_montecito(void)
         g_assert_cmpuint(last - first, >=, 100000);
         qtest_quit(s);
     }
+}
+
+static void test_msr1163_counts_on_montecito(void)
+{
+    check_msr1163_counts("");
+}
+
+/* The read samples the virtual clock, so under -icount it must end its block. */
+static void test_msr1163_counts_under_icount_on_montecito(void)
+{
+    check_msr1163_counts("-icount shift=0,align=off,sleep=off");
 }
 
 static void test_msr1163_is_storage_on_madison(void)
@@ -8345,6 +8357,8 @@ int main(int argc, char **argv)
                    test_msr1182_is_storage_on_madison);
     qtest_add_func("ia64/msr1163-counts-on-montecito",
                    test_msr1163_counts_on_montecito);
+    qtest_add_func("ia64/msr1163-counts-under-icount-on-montecito",
+                   test_msr1163_counts_under_icount_on_montecito);
     qtest_add_func("ia64/msr1163-is-storage-on-madison",
                    test_msr1163_is_storage_on_madison);
     qtest_add_func("ia64/b-word-accepts-pal-b-on-montecito",
