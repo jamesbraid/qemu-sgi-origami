@@ -51,10 +51,15 @@ rated" has none on either page.
    * - One to four compute blades of two processors each, four by default
      - not rated
      - Four come first in the catalogue because the machine has four when
-       nothing is asked.
+       nothing is asked. The Altix 450 guide allows up to four single-wide blades and
+       one double-wide blade in an IRU and gives no fixed count, so how many
+       compute blades a real system has is not settled.
    * - The base I/O blade is in slot 0 and compute blade N in slot N + 1
-     - not rated
-     - See `The enclosure`_.
+     - *approximation*
+     - The datasheet puts the double-width base I/O blade in slot 1 only
+       (*established*), where the model puts compute blade 0. The slots
+       themselves, 0 to 4, are as the model has them (*established*). See
+       `The enclosure`_.
    * - A blade's NI0 goes to the left router and its NI1 to the right one
      - *inferred*
      - The link lists of SGI's diagnostic scan test (`The enclosure`_).
@@ -63,14 +68,17 @@ rated" has none on either page.
      - See `The enclosure`_.
    * - Each compute blade's console is its own serial port, in slot order
      - not rated
-     - The PROM's first blade, in slot 1, has the EFI console.
+     - The PROM's first blade, in slot 1, has the EFI console. The order a
+       real IRU numbers its consoles in is not settled.
 
 The enclosure
 -------------
 
 - That the IRU has five blade slots and two built-in NUMAlink 4 routers, and
   needs at least one base I/O blade, is *established* by the Altix 450 System
-  User's Guide (007-4857-002).
+  User's Guide (007-4857-002). That the slots are numbered 0 to 4 is
+  *established* by the same guide's earlier edition (007-4857-001 p. 64,
+  Figure 3-3).
 - The wiring is *inferred*, from the link lists of SGI's diagnostic scan test
   (``platforms/sn2/altix-450.md``, "The scan link lists"): a blade's NI0 goes
   to the left router and its NI1 to the right one, from slot 0 up on
@@ -82,10 +90,15 @@ The enclosure
   ``87bcf9ec7``). The order was not checked against the drawing for this page:
   the extracted text of the figure carries the port labels, not which slot each
   joins.
-- That scan test offers the same base I/O blades as on the 4700, in slot 0 only,
-  and the same IP73, IP75 and IP81 compute boards (*software expectation*). The machine's
-  L1 gives board type ``0x200``, as the ``altix4700``'s does.
-- The base I/O blade is in slot 0, and compute blade N in slot N + 1.
+- That scan test offers the same base I/O blades as on the 4700, in slot 0 only
+  (the datasheet differs, in the next item), and the same IP73, IP75 and IP81
+  compute boards (*software expectation*). The machine's L1 gives board type
+  ``0x200``, as the ``altix4700``'s does.
+- The model puts the base I/O blade in slot 0 and compute blade N in slot
+  N + 1, an *approximation*. The SGI Altix 450 product datasheet (J15167,
+  2007) puts the double-width base I/O blade in slot 1 only (*established*;
+  chips ``platforms/sn2/altix-450.md``). The two disagree: the datasheet's
+  base I/O slot holds compute blade 0 in the model.
 - Rack 1 and bay 1, and one L1 for each chip, are an *approximation*.
 
 Each compute blade's console is its own serial port: ``-serial`` options go to
