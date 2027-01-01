@@ -727,7 +727,8 @@ static void capture_field(SGIO2GBEState *s)
     const CaptureTaps *h = step == 2 ? &capture_half : &capture_point;
     const CaptureTaps *v = !(control & R_GBE_VC_2_FLICKER_FILTER_MASK) ? h :
         step == 2 ? &capture_wide : &capture_half;
-    unsigned divisor;
+    unsigned divisor, shift;
+    bool unfiltered = h->n == 1 && v->n == 1;
     bool bypass = control & R_GBE_VC_2_CS_BYPASS_MASK;
     size_t at = 0, bytes;
     uint64_t den;
@@ -773,24 +774,36 @@ static void capture_field(SGIO2GBEState *s)
     sum = g_malloc_n(columns, sizeof(*sum));
     out = g_malloc(columns * 4);
     divisor = capture_weight(h) * capture_weight(v);
+    /* Every tap set sums to a power of two, so the product does too. */
+    shift = ctz32(divisor);
     for (unsigned i = 0; i < lines; i++) {
         int centre = top + step * (2 * i + field) + step - 1;
+        const uint32_t *line = filtered;
 
-        memset(sum, 0, columns * sizeof(*sum));
-        for (unsigned t = 0; t < v->n; t++) {
-            unsigned y = capture_tap(centre, v, t, s->scanout.mode.height);
+        if (unfiltered) {
+            unsigned y = capture_tap(centre, v, 0, s->scanout.mode.height);
 
+            /* One tap means step 1, and capture_line ignores bits 31:24. */
             sgi_crime_gbe_resolve_row(&s->scan, &host, y, row);
-            capture_sum(sum, columns, row, host.width, left, step, h, v->w[t]);
-        }
-        for (unsigned x = 0; x < columns; x++) {
-            filtered[x] = 0;
-            for (unsigned c = 0; c < 3; c++) {
-                filtered[x] = filtered[x] << 8 |
-                              (sum[x][c] + divisor / 2) / divisor;
+            line = row + left;
+        } else {
+            memset(sum, 0, columns * sizeof(*sum));
+            for (unsigned t = 0; t < v->n; t++) {
+                unsigned y = capture_tap(centre, v, t, s->scanout.mode.height);
+
+                sgi_crime_gbe_resolve_row(&s->scan, &host, y, row);
+                capture_sum(sum, columns, row, host.width, left, step, h,
+                            v->w[t]);
+            }
+            for (unsigned x = 0; x < columns; x++) {
+                filtered[x] = 0;
+                for (unsigned c = 0; c < 3; c++) {
+                    filtered[x] = filtered[x] << 8 |
+                                  ((sum[x][c] + divisor / 2) >> shift);
+                }
             }
         }
-        bytes = capture_line(filtered, columns, bypass, out);
+        bytes = capture_line(line, columns, bypass, out);
         if (!capture_write(s, tiles, out, bytes, at)) {
             *status |= R_GBE_VC_3_FIELD_CORRUPT_MASK;
             return;
