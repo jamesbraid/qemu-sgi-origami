@@ -573,6 +573,44 @@ static void test_msr1552_and_1632_are_madison_only(void)
     }
 }
 
+/*
+ * The generic PAL_A, which both families run, writes MSR 212 = 0 and MSR 1225 =
+ * 4 before its first cpuid read. Every type must take both and read them back.
+ */
+static void test_pal_a_msr212_and_1225_writes(void)
+{
+    static const char *const types[] = {
+        "montecito-9050", "montvale-9140n", "madison-1600-3m",
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(types); i++) {
+        g_autofree char *args = g_strdup_printf(
+            "-machine none -cpu %s -m 16M "
+            "-accel tcg -S -device loader,addr=0x2000,cpu-num=0", types[i]);
+        QTestState *s = qtest_init(args);
+        uint64_t at = 0x2000;
+
+        step(s, &at, adds(10, 4096, 0));
+        step(s, &at, adds(9, 212, 0));
+        step(s, &at, adds(11, 7, 0));
+        step(s, &at, to_msr(9, 11));            /* so the write below shows */
+        step(s, &at, to_msr(9, 0));
+        read_and_store(s, &at);
+        step(s, &at, adds(9, 1225, 0));
+        step(s, &at, adds(11, 4, 0));
+        step(s, &at, to_msr(9, 11));
+        read_and_store(s, &at);
+        bundle(s, at, 1, adds(13, 0x42, 0), adds(10, 4352, 0), NOP);
+        at += 16;
+        bundle(s, at, 1, st8(10, 13), NOP, NOP);
+        bundle(s, at + 16, 0x11, NOP, NOP, branch(0));
+        run_to_marker_at(s, 0x1100);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0);
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, 4);
+        qtest_quit(s);
+    }
+}
+
 static void test_diagnostic_msr_policy(void)
 {
     g_autofree char *trace_file = NULL;
@@ -8950,6 +8988,8 @@ int main(int argc, char **argv)
                    test_msr1552_command_completes);
     qtest_add_func("ia64/msr1552-and-1632-are-madison-only",
                    test_msr1552_and_1632_are_madison_only);
+    qtest_add_func("ia64/pal-a-msr212-and-1225-writes",
+                   test_pal_a_msr212_and_1225_writes);
     qtest_add_func("ia64/msr1730-training-latch",
                    test_msr1730_training_latch);
     qtest_add_func("ia64/write-only-msrs-accepted",
