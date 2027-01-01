@@ -982,13 +982,14 @@ shift=0,sleep=off`` reached ``Shell>`` after 34 min 55 s of wall time, about 263
 s of guest time by CPU 1's ``ar.itc``. Without ``-icount`` the same start took
 64 s wall and about 72 s of guest time (one run with ``-icount``, two without,
 in model runs under heavy host load; evidence
-``ia64-icount-erases-2027-01-01``). The stock PROM spends the difference
-erasing six 128 KiB sectors of the flash variable store: CPU 0 enters the erase
-routine at ``0xff4dea10`` six times in both modes, with sectors ``0xa`` to
-``0xf``, and each erase is a loop of 65,536 stores (*established* from the
-trace). ``-icount`` adds no erases. It makes each store slow, at about 3.6 ms
-from two polls of the running trace, which puts about 24 of the 35 minutes in
-those loops. Why a store costs that much under ``-icount`` is unmeasured.
+``ia64-icount-erases-2027-01-01``). In both modes the stock PROM erases six
+128 KiB sectors of the flash variable store: CPU 0 enters the erase routine at
+``0xff4dea10`` six times, with sectors ``0xa`` to ``0xf``, and each erase is a
+loop of 65,536 stores (*established* from the trace). ``-icount`` adds no
+erases. Two polls of the running ``-icount`` trace put a store at about 3.6 ms,
+which is about 24 of the 35 minutes in those loops. About 10 minutes are
+unexplained. Whether the rate holds between the polls, and why a store costs
+that much under ``-icount``, are unmeasured.
 
 Floating-point Software Assist
 ------------------------------
