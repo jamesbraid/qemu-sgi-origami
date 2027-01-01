@@ -914,6 +914,18 @@ match the ITC has passed is *unknown*. Under ``-icount shift=0,sleep=off`` at
 of 10 left) when a 580 second wall limit ended the run; it did not reach the
 shell in that time. The reset write of the ITC does not arm the timer.
 
+The Montecito-class types read MSR 1163 as the virtual clock. Under ``-icount``
+that read starts I/O accounting and ends its translation block, as an
+``ar.itc`` read does, and so does every other MSR read. On the :ref:`Altix 4700
+<altix4700>`, ``montecito-9050`` and ``montvale-9140n`` with ``-icount
+shift=0,sleep=off`` ran the stock PROM to ``Found 6 objects (1 chipsets, 4
+routers, 1 iochipsets)`` and the start of the I/O module's ``xtalk``
+initialisation, and QEMU was still running at the 180 s limit (in model runs,
+one of each; evidence ``ia64-icount-fix-2026-12-31``). How far past that they
+get under ``-icount`` is unmeasured, and neither reached the shell. The case
+``ia64/msr1163-counts-under-icount-on-montecito`` of ``ia64-cpu-test`` reads
+MSR 1163 on both types under ``-icount shift=0``.
+
 Floating-point Software Assist
 ------------------------------
 

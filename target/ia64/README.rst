@@ -118,8 +118,9 @@ The runtime adaptations are:
   chips ``devices/shub/interrupts.md`` at ``2043fd65``), so parking is the
   same outcome until that reset.
 
-The qtest programs supply their own PC. Madison's ``0xffffffb0`` reset entry
-is an explicitly inferred diagnostic choice; initial register/PSR state remains
+The qtest programs supply their own PC. The ``0xffffffb0`` reset entry, used
+for the Madison and the Montecito-class types, is an explicitly inferred
+diagnostic choice; initial register/PSR state remains
 unqualified. ``0xfffffff0`` is the IA-32 reset code location (Intel
 245318-002 section 11.1.6). MSR indices 0 to 2047 are stored; an unknown
 write is logged and stored, an unknown read is logged and returns the last
@@ -140,9 +141,10 @@ expectation*; chips ``devices/shub/shub2.md`` and ``devices/shub/prom-reset.md``
 at ``f3955d44fb60``, read at that revision on the forge). No processor may
 report that value; ``tests/qtest/ia64-cpu-test.c`` pins it.
 
-No firmware bytes are part of this target. The Madison model does, however,
-know what the stock firmware looks for, as a modelling approximation and not
-as hardware behaviour:
+No firmware bytes are part of this target. The Madison model and the
+Montecito-class models (family ``0x20``: ``montecito-9050`` and
+``montvale-9140n``) do, however, know what the stock firmware looks for, as a
+modelling approximation and not as hardware behaviour. For the Madison:
 
 * ``ia64_madison_msr_read`` (``arch/system.c``) returns values that the PAL
   checks for, such as a completion bit in MSR 1212 and the L3 way mask in MSR
@@ -152,6 +154,27 @@ as hardware behaviour:
 * With MSR 1225 set to 4, ``br.ia`` (``arch/rse.c``) acts as a firmware
   service call. With ``r5`` 0 it reports a table load as done (``r1`` 0)
   without applying the table.
+
+The Montecito-class types differ from the Madison in these ways. The Madison
+keeps plain storage for the MSRs in the first item:
+
+* Values and handshakes for the PALs' waits: MSR 432 (a read takes a thread
+  lock), MSR 684 (bits 11:8 read 10), MSR 755 (bit 16 reads 0), MSR 1163 (the
+  virtual clock), MSR 1166 (bit 0 reads 1), MSR 1176 (bit 17 reads 1 and bits
+  20:19 hold the slice from the SAPIC id) and MSR 1182 (bit 4 reads 1, so each
+  CPU is one core).
+* The reserved M word ``0x108000000`` completes the array command armed in MSR
+  522, or halts. The reserved B word ``0x48000000`` accepts any PAL_B
+  image when ``cr.iip`` is ``0xff000000`` and acts as ``rfi`` otherwise.
+* ``br.ia`` with ``r5`` 1 accepts any image whose header family byte is
+  ``0x20``, without checking its signature.
+* A floating-point load inside one aligned 16-byte block takes no unaligned
+  fault.
+* Each CPU has two small RAM ranges for the L3 lines PAL_B installs, and a
+  range tag write with MSR 616 bit 41 set puts 256 KiB of private RAM at the
+  tag's address (PAL procedure 520).
+
+Hardware contents of these registers and words are *unknown*.
 
 The Altix 350 page (``docs/system/ia64/altix350.rst``) gives the evidence and
 rating for each. Further debug/TLB/order/RSE/FP qualification remains
