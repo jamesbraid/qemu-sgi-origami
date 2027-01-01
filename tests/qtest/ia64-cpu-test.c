@@ -362,8 +362,12 @@ static void test_msr1176_slice_follows_the_sapic_id(void)
     } cases[] = {
         { "montecito-9050", "0x0000", 0x20000 },
         { "montecito-9050", "0x0080", 0x120000 },
+        { "montecito-9050", "0x0100", 0xa0000 },
+        { "montecito-9050", "0x0180", 0x1a0000 },
         { "montvale-9140n", "0x0000", 0x20000 },
         { "montvale-9140n", "0x0080", 0x120000 },
+        { "montvale-9140n", "0x0100", 0xa0000 },
+        { "montvale-9140n", "0x0180", 0x1a0000 },
         { "madison-1600-3m", "0x0000", 0 },
         { "madison-1600-3m", "0x0080", 0 },
     };
