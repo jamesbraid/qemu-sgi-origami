@@ -6797,6 +6797,69 @@ static void test_ssm_psr_pk_applies_to_a_cached_page(void)
     g_assert_cmpuint(prog_check(p), ==, 0);
 }
 
+/* A page the hardware page walker fills keeps its key's write-disable. */
+static void test_walker_fill_keeps_the_key_rights(void)
+{
+    QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
+                               "-m 16M -accel tcg -S "
+                               "-device loader,addr=0x2000,cpu-num=0");
+    uint64_t at = 0x2000;
+
+    qtest_writeq(s, 0x4000, 0x55);
+    ia64_translation_setup(s, &at, 0, (1ULL << 8) | (12 << 2) | 1);
+    /* cr.pta: base 0x8000, 2^15 bytes, long format, enabled. */
+    load_const(s, &at, 9, 0x1850, 0x8000 | (15 << 2) | (1 << 8) | 1);
+    step(s, &at, to_cr(8, 9));
+    step(s, &at, SRLZ_D);
+    load_const(s, &at, 10, 0x1858, 0x20000);
+    step(s, &at, (UINT64_C(1) << 37) | (UINT64_C(0x1a) << 27) |
+         (10 << 20) | (11 << 6));               /* thash r11 = r10 */
+    step(s, &at, (UINT64_C(1) << 37) | (UINT64_C(0x1b) << 27) |
+         (10 << 20) | (12 << 6));               /* ttag r12 = r10 */
+    load_const(s, &at, 13, 0x1860, 0x4000 | (2 << 9) | 0x61);
+    step(s, &at, st8(11, 13));                  /* word 0: the pte */
+    step(s, &at, adds(14, 8, 11));
+    step(s, &at, adds(15, (12 << 2) | (5 << 8), 0));
+    step(s, &at, st8(14, 15));                  /* word 1: itir, key 5 */
+    step(s, &at, adds(14, 16, 11));
+    step(s, &at, st8(14, 12));                  /* word 2: the tag */
+    step(s, &at, adds(3, 0, 0));
+    step(s, &at, adds(2, 1, 0));
+    step(s, &at, m42(3, 3, 2));                 /* pkr[0]: key 0, open */
+    step(s, &at, adds(3, 1, 0));
+    step(s, &at, adds(2, (5 << 8) | 3, 0));
+    step(s, &at, m42(3, 3, 2));                 /* pkr[1]: key 5, no write */
+    ia64_rfi_virtual(s, &at, 0x3000);
+    qtest_writeq(s, 0x1868, 0x20000);
+    at = 0x3000;
+    step(s, &at, um_mask_op(6, PSR_PK));
+    step(s, &at, SRLZ_D);
+    step(s, &at, adds(5, 0x1868, 0));
+    step(s, &at, ld8(10, 5));
+    step(s, &at, ld8(11, 10));                  /* the walker fills it */
+    step(s, &at, adds(16, 0x66, 0));
+    step(s, &at, st8(10, 16));                  /* must fault */
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, adds(16, 1, 0));
+    step(s, &at, st8(14, 16));
+    step(s, &at, adds(14, 0x1008, 0));
+    step(s, &at, adds(16, 0x42, 0));
+    step(s, &at, st8(14, 16));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    at = 0x5100;                                /* Key Permission vector */
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, adds(16, 2, 0));
+    step(s, &at, st8(14, 16));
+    step(s, &at, adds(14, 0x1008, 0));
+    step(s, &at, adds(16, 0x42, 0));
+    step(s, &at, st8(14, 16));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    run_to_marker_at(s, 0x1008);
+    g_assert_cmphex(qtest_readq(s, 0x1000), ==, 2);     /* the handler ran */
+    g_assert_cmphex(qtest_readq(s, 0x4000), ==, 0x55);  /* the store did not */
+    qtest_quit(s);
+}
+
 /* 0x20003000 has protection key 5, which pkr[1] leaves fully enabled. */
 static void open_keyed_page(Prog *p)
 {
@@ -7919,6 +7982,35 @@ static void test_msr1504_leaves_the_pal520_range_on_montecito(void)
     }
 }
 
+/* Only a state 3 tag over the whole range installs PAL 520's RAM. */
+static void p520_range_not_installed(uint64_t word, uint64_t where)
+{
+    QTestState *s = qtest_init("-machine none -cpu montecito-9050 -m 64M "
+                               "-accel tcg -S -action panic=pause "
+                               "-device loader,addr=0x2000,cpu-num=0");
+    CaProgram p = { .s = s, .at = 0x2000, .slot = 0 };
+    uint64_t out[1];
+
+    qtest_writeq(s, P520_BASE, 0x77);
+    step(s, &p.at, adds(10, 4096, 0));
+    load_const(s, &p.at, 8, 0x1c10, P520_BASE);
+    ca_msr_set(&p, 616, P520_MODE_ON);
+    p520_range_write(&p, word, where, P520_CMD);
+    l3_report(&p, 11);
+    ca_finish(&p, 1, out);
+    g_assert_cmphex(out[0], ==, 0x77);
+}
+
+static void test_pal520_tag_in_another_state_installs_nothing(void)
+{
+    p520_range_not_installed((P520_TAG_WORD & ~7ULL) | 2, P520_WHERE);
+}
+
+static void test_pal520_partial_range_installs_nothing(void)
+{
+    p520_range_not_installed(P520_TAG_WORD, 0x3ff00000ULL);
+}
+
 /*
  * A system reset drops the PAL 520 range and the L3 window lines of family
  * 0x20; the host sees RAM again and the window reads zero.
@@ -8800,6 +8892,12 @@ static uint64_t itv_unmasked_around_a_match(bool masked_first)
     return count;
 }
 
+/* Writing cr.itm to the value it holds restarts nothing: no second tick. */
+static void test_itv_unmasked_after_the_same_itm_fires_no_second_tick(void)
+{
+    g_assert_cmpuint(itv_unmasked_around_a_match(false), ==, 1);
+}
+
 /* A masked cr.itv write after a masked match leaves it for the unmask. */
 static void test_masked_write_after_a_masked_match_keeps_it_for_the_unmask(void)
 {
@@ -8999,6 +9097,10 @@ int main(int argc, char **argv)
                    test_pal520_range_is_absent_on_madison);
     qtest_add_func("ia64/msr1504-leaves-the-pal520-range-on-montecito",
                    test_msr1504_leaves_the_pal520_range_on_montecito);
+    qtest_add_func("ia64/pal520-tag-in-another-state-installs-nothing",
+                   test_pal520_tag_in_another_state_installs_nothing);
+    qtest_add_func("ia64/pal520-partial-range-installs-nothing",
+                   test_pal520_partial_range_installs_nothing);
     qtest_add_func("ia64/family20-state-does-not-survive-a-reset",
                    test_family20_state_does_not_survive_a_reset);
     qtest_add_func("ia64/pal520-range-is-private-to-each-cpu-on-montecito",
@@ -9050,6 +9152,8 @@ int main(int argc, char **argv)
                    test_itv_unmasked_after_an_itc_rewind_fires_again);
     qtest_add_func("ia64/itv-unmasked-after-a-new-itm-fires-again",
                    test_itv_unmasked_after_a_new_itm_fires_again);
+    qtest_add_func("ia64/itv-unmasked-after-the-same-itm-fires-no-second-tick",
+                   test_itv_unmasked_after_the_same_itm_fires_no_second_tick);
     qtest_add_func("ia64/masked-write-after-a-masked-match-keeps-it",
                    test_masked_write_after_a_masked_match_keeps_it_for_the_unmask);
     qtest_add_func("ia64/alat-io-store-under-icount",
@@ -9186,6 +9290,8 @@ int main(int argc, char **argv)
                    test_mov_psr_pk_applies_to_a_cached_page);
     qtest_add_func("ia64/ssm-psr-pk-applies-to-a-cached-page",
                    test_ssm_psr_pk_applies_to_a_cached_page);
+    qtest_add_func("ia64/walker-fill-keeps-the-key-rights",
+                   test_walker_fill_keeps_the_key_rights);
     qtest_add_func("ia64/key-read-disable-applies-to-a-cached-page",
                    test_key_read_disable_applies_to_a_cached_page);
     qtest_add_func("ia64/pkr-write-applies-to-a-cached-page",
