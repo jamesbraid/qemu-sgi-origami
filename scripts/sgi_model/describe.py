@@ -142,6 +142,8 @@ def _ia64_scsi_buses(topology: dict) -> list:
 
 # The address prefix QEMU's own NICs have; the launcher adds the emu-id.
 _JAZZ_EMU_ID_MAC_PREFIX = "52:54:00"
+# The PROM's configuration check needs SGI's 08:00:69 block.
+_VISWS_EMU_ID_MAC_PREFIX = "08:00:69"
 
 # The Octane's PCI shoehorn as Octane inventories print it; a photographed
 # label says -002 revision B.
@@ -309,7 +311,7 @@ def _visws_parts(topology: dict) -> dict:
         "scsi-buses": [{"type": "ide", "bus": f"ide.{channel}",
                         "targets": [0, 1]} for channel in range(channels)],
         "networks": [_nic("i82557-ethernet", "i82557b", None,
-                          {"emu-id-prefix": _JAZZ_EMU_ID_MAC_PREFIX})],
+                          {"emu-id-prefix": _VISWS_EMU_ID_MAC_PREFIX})],
         # With -bios the PROM's console is the first serial port.
         "serial-lines": [_line("serial-1", "console", 0),
                          _line("serial-2", "second-port", 1)],

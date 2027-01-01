@@ -48,7 +48,7 @@
    {
     "kind": "i82557-ethernet", "nic-model": "i82557b", "nic-mac-option": "macaddr", "index": 0, "default": true,
     "required": false,
-    "mac": {"derived": true, "emu-id-prefix": "52:54:00"}
+    "mac": {"derived": true, "emu-id-prefix": "08:00:69"}
    }
   ],
   "serial-lines": [

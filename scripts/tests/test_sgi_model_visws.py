@@ -67,6 +67,9 @@ class ViswsCatalogueTests(unittest.TestCase):
                 self.assertEqual(machine["properties"], [])
                 self.assertEqual(machine["networks"][0]["nic-model"],
                                  "i82557b")
+                self.assertEqual(machine["networks"][0]["mac"],
+                                 {"derived": True,
+                                  "emu-id-prefix": "08:00:69"})
 
     def test_ide_channels(self):
         # The 320 has two UltraDMA channels, the 540 one.
