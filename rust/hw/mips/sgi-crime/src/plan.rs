@@ -70,14 +70,14 @@ const BITMAP_LIMIT: u64 = 1 << 56;
 
 /// Consecutive pixels' byte ranges, joined while each starts where the last ended.
 #[derive(Default)]
-struct Run {
+pub(crate) struct Run {
     at: u64,
     len: u64,
 }
 
 impl Run {
     /// Add `at..at + len`; the run that this closed, if it did not join.
-    fn push(&mut self, at: u64, len: u64) -> Option<(u64, u64)> {
+    pub(crate) fn push(&mut self, at: u64, len: u64) -> Option<(u64, u64)> {
         if self.len != 0 && at == self.at + self.len {
             self.len += len;
             return None;
@@ -88,13 +88,13 @@ impl Run {
         done
     }
 
-    fn take(&mut self) -> Option<(u64, u64)> {
+    pub(crate) fn take(&mut self) -> Option<(u64, u64)> {
         (self.len != 0).then(|| (self.at, std::mem::take(&mut self.len)))
     }
 }
 
 /// A set of RAM bytes, kept as 4 KiB bitmaps for the pages a plan touches.
-struct Bytes {
+pub(crate) struct Bytes {
     /// Open-addressed page number and index into `bits`; `EMPTY` marks a free slot.
     table: Vec<(u64, u32)>,
     bits: Vec<[u64; 64]>,
@@ -108,7 +108,7 @@ struct Bytes {
 const EMPTY: u32 = u32::MAX;
 
 impl Bytes {
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         let mut table = reserve(64)?;
 
         table.resize(64, (0, EMPTY));
@@ -229,7 +229,7 @@ impl Bytes {
 
     /// Set the bytes `at + i` for each set bit `i` of `bits`; `None` if out of
     /// memory, else whether any was set already. One lookup per 64-byte word.
-    fn insert_bits(&mut self, at: u64, bits: u8) -> Option<bool> {
+    pub(crate) fn insert_bits(&mut self, at: u64, bits: u8) -> Option<bool> {
         let (mut at, mut bits, mut seen) = (at, u64::from(bits), false);
 
         loop {
@@ -262,7 +262,7 @@ impl Bytes {
 
     /// Set the bytes `at..at + len`; `None` if out of memory, else whether any
     /// was set already.
-    fn insert_range(&mut self, at: u64, len: u64) -> Option<bool> {
+    pub(crate) fn insert_range(&mut self, at: u64, len: u64) -> Option<bool> {
         let (mut at, mut left, mut seen) = (at, len, false);
 
         while left != 0 {
@@ -286,7 +286,7 @@ impl Bytes {
     }
 
     /// Whether any byte of `at..at + len` is in the set.
-    fn contains_range(&mut self, at: u64, len: u64) -> bool {
+    pub(crate) fn contains_range(&mut self, at: u64, len: u64) -> bool {
         let (mut at, mut left) = (at, len);
 
         while left != 0 {

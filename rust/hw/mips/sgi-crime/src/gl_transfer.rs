@@ -9,8 +9,10 @@ use crate::color::{
     self, bad_blend_function, Output, ARGB1555, BLEND_FUNC, DRAWMODE, ONE, RGB8888, RGBA8888, WORDS,
 };
 use crate::mte::{
-    reserve, translate_byte, DirectRam, Note, NoteSink, Outcome, RamPort, READ_FAILED, WRITE_FAILED,
+    reserve, translate_byte, translate_run, DirectRam, Note, NoteSink, Outcome, RamPort,
+    READ_FAILED, WRITE_FAILED,
 };
+use crate::plan::{Bytes, Run};
 use crate::render::{
     clip_word, Clip, ClipPlane, Refused, AA_START, BUFMODE_DST, BUFMODE_SRC, COLORMASK,
     DRAW_BIT_MASK, DRAW_GL, DRAW_LOGIC_OP, DRAW_PIXEL_XFER, DRAW_SCISSOR, LOGICOP, PRIMITIVE,
@@ -663,6 +665,42 @@ fn validate(p: &[u64; WORDS], start: Option<usize>) -> Result<Plan, Refusal> {
 }
 
 impl Plan {
+    /// Whether the framebuffer, screen masks and scissor admit `(x, y)`.
+    fn visible(&self, draw: u32, x: i32, y: i32) -> bool {
+        (0..FB_LIMIT).contains(&x)
+            && (0..FB_LIMIT).contains(&y)
+            && (self.screen_count == 0
+                || self.screens[..self.screen_count]
+                    .iter()
+                    .any(|s| s.contains(x, y) == self.inside))
+            && (draw & DRAW_SCISSOR == 0
+                || self.scissor.contains(x - self.origin.0, y - self.origin.1))
+    }
+
+    /// The bits written of the pixel in column `x`, or at linear `destination`.
+    fn mask(&self, p: &[u64; WORDS], x: i32, destination: u64) -> u32 {
+        let (draw, dst) = (p[DRAWMODE] as u32, &self.dst);
+        let mut mask = dst.mask
+            & if draw & DRAW_BIT_MASK != 0 {
+                p[COLORMASK] as u32
+            } else {
+                u32::MAX
+            };
+
+        for b in 0..dst.bytes {
+            let lane = if self.download {
+                destination.wrapping_add(u64::from(b))
+            } else {
+                (x as u64) * u64::from(dst.bytes) + u64::from(b)
+            } & 3;
+
+            if draw & (1 << (6 - lane)) == 0 {
+                mask &= !(0xffu32 << (8 * (dst.bytes - 1 - b)));
+            }
+        }
+        mask
+    }
+
     fn validate_upload(&mut self, p: &[u64; WORDS]) -> Result<(), Refusal> {
         let (xstep, ystep) = (p[XFER_SRC_XSTEP] as u32, p[XFER_SRC_YSTEP] as u32);
         let advance = ystep & 0x1ffff;
@@ -717,6 +755,36 @@ impl Plan {
     }
 }
 
+/// A pixel of the walk: on screen, and where its source and destination start.
+struct Step {
+    at: (i32, i32),
+    /// The tiled source pixel.
+    from: (i32, i32),
+    /// Linear addresses.
+    source: u64,
+    destination: u64,
+}
+
+impl Plan {
+    fn step(&self, p: &[u64; WORDS], r: u32, c: u32) -> Step {
+        let g = &self.g;
+
+        Step {
+            at: (g.x0 + g.dx * c as i32, g.y0 + g.dy * r as i32),
+            from: (
+                self.start.0 + g.dx * self.step.0 * c as i32,
+                self.start.1 + g.dy * self.step.1 * r as i32,
+            ),
+            source: p[XFER_SRC_ADDR]
+                .wrapping_add(u64::from(r / self.repeat.1).wrapping_mul(self.pitch.0))
+                .wrapping_add(u64::from(c / self.repeat.0) * 4),
+            destination: p[XFER_DST_ADDR]
+                .wrapping_add(u64::from(r).wrapping_mul(self.pitch.1))
+                .wrapping_add(u64::from(c) * 4),
+        }
+    }
+}
+
 /// Map every drawn pixel's bytes. Returns the pixels in drawing order and the
 /// destination byte identities (`identity * 2 + enabled`), unsorted.
 fn map_pixels<P: RamPort>(
@@ -732,31 +800,15 @@ fn map_pixels<P: RamPort>(
         .ok_or(Refused::Fail(PLAN_ALLOCATION))?;
 
     for r in 0..plan.height {
-        let y = g.y0 + g.dy * r as i32;
-
         for c in 0..g.width {
-            let x = g.x0 + g.dx * c as i32;
-            let source = p[XFER_SRC_ADDR]
-                .wrapping_add(u64::from(r / plan.repeat.1).wrapping_mul(plan.pitch.0))
-                .wrapping_add(u64::from(c / plan.repeat.0) * 4);
-            let destination = p[XFER_DST_ADDR]
-                .wrapping_add(u64::from(r).wrapping_mul(plan.pitch.1))
-                .wrapping_add(u64::from(c) * 4);
-            let mut mask = dst.mask
-                & if draw & DRAW_BIT_MASK != 0 {
-                    p[COLORMASK] as u32
-                } else {
-                    u32::MAX
-                };
+            let Step {
+                at: (x, y),
+                from,
+                source,
+                destination,
+            } = plan.step(p, r, c);
 
-            if !(0..FB_LIMIT).contains(&x)
-                || !(0..FB_LIMIT).contains(&y)
-                || (plan.screen_count != 0
-                    && !plan.screens[..plan.screen_count]
-                        .iter()
-                        .any(|s| s.contains(x, y) == plan.inside))
-                || (draw & DRAW_SCISSOR != 0
-                    && !plan.scissor.contains(x - plan.origin.0, y - plan.origin.1))
+            if !plan.visible(draw, x, y)
                 || plan
                     .clip_plane
                     .as_ref()
@@ -764,17 +816,7 @@ fn map_pixels<P: RamPort>(
             {
                 continue;
             }
-            for b in 0..dst.bytes {
-                let lane = if plan.download {
-                    destination.wrapping_add(u64::from(b))
-                } else {
-                    (x as u64) * u64::from(dst.bytes) + u64::from(b)
-                } & 3;
-
-                if draw & (1 << (6 - lane)) == 0 {
-                    mask &= !(0xffu32 << (8 * (dst.bytes - 1 - b)));
-                }
-            }
+            let mask = plan.mask(p, x, destination);
             if mask == 0 {
                 continue;
             }
@@ -784,10 +826,6 @@ fn map_pixels<P: RamPort>(
                 y: y as u16,
                 ..Pixel::default()
             };
-            let from = (
-                plan.start.0 + g.dx * plan.step.0 * c as i32,
-                plan.start.1 + g.dy * plan.step.1 * r as i32,
-            );
             for into_destination in [false, true] {
                 let (o, at, base) = if into_destination {
                     (dst, (x, y), destination)
@@ -829,6 +867,211 @@ fn map_pixels<P: RamPort>(
         }
     }
     Ok((pixels, ids))
+}
+
+/// A drawn pixel whose source and destination are each one run of RAM.
+struct Placed {
+    /// RAM identities.
+    source: u64,
+    destination: u64,
+    mask: u32,
+    x: u16,
+    y: u16,
+}
+
+/// Where one endpoint's pixels lie in RAM, asking the host once a page or tile.
+struct Locator<'a> {
+    output: &'a Output,
+    tlbs: &'a Tlbs<'a>,
+    /// The linear page last looked up, and its RAM identity.
+    page: Option<(u32, u64)>,
+}
+
+impl Locator<'_> {
+    /// The pixel at linear `address` or tiled `at`; `None` if it is not one run of RAM.
+    fn find<P: RamPort>(
+        &mut self,
+        port: &mut P,
+        tiles: &mut Tiles,
+        address: u64,
+        at: (i32, i32),
+    ) -> Option<u64> {
+        let (o, size) = (self.output, tiles.ram().size());
+        let identity = if o.bank >= 4 {
+            let address = address as u32;
+            let (page, offset) = (address >> 12, address & 0xfff);
+
+            if offset + o.bytes > 0x1000 {
+                return None;
+            }
+            let base = match self.page {
+                Some((last, base)) if last == page => base,
+                _ => {
+                    let span =
+                        translate_run(port, self.tlbs.linear, o.bank - 4, page << 12, 0x1000)?;
+                    self.page = Some((page, span.offset));
+                    span.offset
+                }
+            };
+            base + u64::from(offset)
+        } else {
+            let at = (at.0 as u64 * u64::from(o.bytes), at.1 as u32);
+
+            match tiles.tile(port, self.tlbs.render, o.bank, at, o.bytes) {
+                Tile::Mapped(_, identity) => identity,
+                _ => return None,
+            }
+        };
+        (identity.checked_add(u64::from(o.bytes))? <= size).then_some(identity)
+    }
+}
+
+/// The drawn pixels as runs of RAM. `None` if one is not, or the command has a
+/// clip plane: `map_pixels` then does it byte by byte, or says why it refuses.
+fn place<P: RamPort>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    p: &[u64; WORDS],
+    plan: &Plan,
+    tiles: &mut Tiles,
+) -> Option<Vec<Placed>> {
+    if plan.clip_plane.is_some() {
+        return None;
+    }
+    let (g, draw) = (&plan.g, p[DRAWMODE] as u32);
+    let mut pixels = reserve::<Placed>(g.samples as usize)?;
+    let [mut sources, mut destinations] = [&plan.src, &plan.dst].map(|output| Locator {
+        output,
+        tlbs,
+        page: None,
+    });
+
+    for r in 0..plan.height {
+        for c in 0..g.width {
+            let Step {
+                at: (x, y),
+                from,
+                source,
+                destination,
+            } = plan.step(p, r, c);
+
+            if !plan.visible(draw, x, y) {
+                continue;
+            }
+            let mask = plan.mask(p, x, destination);
+            if mask == 0 {
+                continue;
+            }
+            pixels.push(Placed {
+                source: sources.find(port, tiles, source, from)?,
+                destination: destinations.find(port, tiles, destination, (x, y))?,
+                mask,
+                x: x as u16,
+                y: y as u16,
+            });
+        }
+    }
+    Some(pixels)
+}
+
+/// What `check_aliases` admits, without a sort; `None` also when out of memory.
+fn prove_unaliased(plan: &Plan, pixels: &[Placed]) -> Option<()> {
+    let n = plan.dst.bytes;
+    let (mut drawn, mut held) = (Bytes::new()?, Bytes::new()?);
+    let (mut drawn_run, mut held_run, mut read_run) =
+        (Run::default(), Run::default(), Run::default());
+    let linear = plan.upload || plan.download;
+
+    for pixel in pixels {
+        let lanes = (0..n).fold(0u8, |bits, b| {
+            bits | u8::from((pixel.mask >> (8 * (n - 1 - b))) & 255 != 0) << b
+        });
+        let twice = if lanes == (1 << n) - 1 {
+            match drawn_run.push(pixel.destination, u64::from(n)) {
+                Some((at, len)) => drawn.insert_range(at, len)?,
+                None => false,
+            }
+        } else {
+            drawn.insert_bits(pixel.destination, lanes)?
+        };
+
+        if twice {
+            return None;
+        }
+        if linear {
+            if let Some((at, len)) = held_run.push(pixel.destination, u64::from(n)) {
+                held.insert_range(at, len)?;
+            }
+        }
+    }
+    if let Some((at, len)) = drawn_run.take() {
+        if drawn.insert_range(at, len)? {
+            return None;
+        }
+    }
+    if !linear {
+        return Some(());
+    }
+    if let Some((at, len)) = held_run.take() {
+        held.insert_range(at, len)?;
+    }
+    for pixel in pixels {
+        if let Some((at, len)) = read_run.push(pixel.source, u64::from(plan.src.bytes)) {
+            if held.contains_range(at, len) {
+                return None;
+            }
+        }
+    }
+    match read_run.take() {
+        Some((at, len)) if held.contains_range(at, len) => None,
+        _ => Some(()),
+    }
+}
+
+/// `draw` on RAM in place: the same order, and each run of stores marked once.
+fn draw_in_place<P: RamPort>(
+    port: &mut P,
+    ram: DirectRam,
+    p: &[u64; WORDS],
+    plan: &Plan,
+    pixels: &[Placed],
+) -> Result<(), Refusal> {
+    let (from, to) = (plan.src.bytes as usize, plan.dst.bytes as usize);
+    let (packer, mut stored) = (color::Packer::new(&plan.dst, p), Run::default());
+    let mut result = Ok(());
+
+    for pixel in pixels {
+        let (Some(source), Some(old)) = (
+            ram.read_pixel(pixel.source, from),
+            ram.read_pixel(pixel.destination, to),
+        ) else {
+            result = Err(Refused::Fail(READ_FAILED));
+            break;
+        };
+        let mut source = source >> plan.src.shift;
+
+        if plan.abgr {
+            source = source.swap_bytes();
+        }
+        let packed = packer.pack(
+            &normalize(&plan.src, source),
+            old,
+            (u32::from(pixel.x), u32::from(pixel.y)),
+        );
+        let new = (old & !pixel.mask) | (rop(plan.operation, packed, old) & pixel.mask);
+
+        if !ram.write_pixel(pixel.destination, to, new) {
+            result = Err(Refused::Fail(WRITE_FAILED));
+            break;
+        }
+        if let Some((at, len)) = stored.push(pixel.destination, to as u64) {
+            port.mark(at, len);
+        }
+    }
+    if let Some((at, len)) = stored.take() {
+        port.mark(at, len);
+    }
+    result
 }
 
 /// Refuse a command that writes one byte twice, or a linear endpoint whose
@@ -935,6 +1178,13 @@ fn transfer<P: RamPort + NoteSink>(
     let samples = u64::from(plan.g.samples);
     if samples * (PLAN_PIXEL_BYTES + u64::from(plan.dst.bytes) * 8) > PLAN_LIMIT {
         return Err(Refused::Skip(PLAN_TOO_BIG));
+    }
+    if let Some(mut tiles) = Tiles::new(port) {
+        if let Some(pixels) = place(port, tlbs, p, &plan, &mut tiles)
+            .filter(|pixels| prove_unaliased(&plan, pixels).is_some())
+        {
+            return draw_in_place(port, tiles.ram(), p, &plan, &pixels);
+        }
     }
     let (pixels, mut ids) = map_pixels(port, tlbs, p, &plan)?;
     if let Some(plane) = &plan.clip_plane {
@@ -1056,6 +1306,7 @@ mod tests {
         board: Board,
         render: [u64; 192],
         linear: [u64; 32],
+        clip: [u64; 4],
         p: [u64; WORDS],
     }
 
@@ -1066,6 +1317,7 @@ mod tests {
                 board: Board::new(),
                 render: [0; 192],
                 linear: [0; 32],
+                clip: [0; 4],
                 p: [0; WORDS],
             };
             rig.p[BUFMODE_SRC] = rgba(BANK_A);
@@ -1110,7 +1362,7 @@ mod tests {
                 render: &self.render,
                 linear: &self.linear,
                 texture: &[0; 28],
-                clip: &[0; 4],
+                clip: &self.clip,
             };
             commit(&mut self.board, &tlbs, true, &self.p, start)
         }
@@ -1564,5 +1816,149 @@ mod tests {
 
         assert_eq!(outcome, Outcome::Fail(PLAN_ALLOCATION));
         assert!(rig.board.writes.is_empty());
+    }
+
+    /// Random commands over few frames, so that many overlap or miss RAM: in
+    /// place they must answer, store and mark as they do byte by byte.
+    #[test]
+    fn transfers_in_place_match_the_byte_by_byte_ones() {
+        let mut seed = 0x0074_a45f_u64;
+        let mut next = move |n: u64| {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) % n
+        };
+        let (mut in_place, mut by_byte, mut refused) = (0, 0, 0);
+
+        for _ in 0..4000 {
+            let (mut slow, mut fast) = (Rig::new(), Rig::new());
+            let tiled = |k: u64, bank: u32| match k {
+                0 => argb1555(bank),
+                // The split format, in either half of the word.
+                1 | 2 => u64::from(bank << 10 | 2 << 8 | 2 << 4 | 1 << 2 | 2) | (k - 1),
+                _ => rgba(bank),
+            };
+            let kind = next(3);
+            let (w, h) = (1 + next(150), 1 + next(5));
+            let (x, y) = (next(120), next(130));
+            let (sx, sy) = (next(200), next(140));
+            let (left, up) = (next(3) == 0, next(3) == 0);
+            let mut p = slow.p;
+
+            p[BUFMODE_SRC] = if kind == 0 {
+                rgba(BANK_A) ^ (next(2) << 4)
+            } else {
+                tiled(next(6), 0)
+            };
+            p[BUFMODE_DST] = if kind == 1 {
+                rgba(BANK_A + 1)
+            } else if next(6) == 0 {
+                // RGB: the alpha byte is kept.
+                rgba(1) ^ 0x30
+            } else {
+                tiled(next(6), 1)
+            };
+            p[DRAWMODE] = 3 << 21
+                | if next(4) == 0 {
+                    next(16) << 3
+                } else {
+                    BYTE_ENABLES
+                };
+            if next(4) == 0 {
+                p[DRAWMODE] |= BLEND;
+                p[BLEND_FUNC] = [0x45, 0x25, 0x10][next(3) as usize];
+            }
+            p[DRAWMODE] |= next(2) << 8; // dither
+            if next(5) == 0 {
+                p[DRAWMODE] |= u64::from(DRAW_SCISSOR);
+                p[SCISSOR] = next(60) << 48 | next(60) << 32 | (60 + next(99)) << 16 | 132;
+            }
+            if next(5) == 0 {
+                p[CLIPMODE] = 1 << 5 | next(2);
+                p[SCRMASK] = next(60) << 48 | next(60) << 32 | (60 + next(99)) << 16 | 132;
+            }
+            if next(16) == 0 {
+                p[CLIPMODE] |= 1 << 11; // the clip plane, over RAM's test pattern
+                for rig in [&mut slow, &mut fast] {
+                    rig.clip = [0x0003_0003_0003_0003; 4];
+                }
+            }
+            if next(4) == 0 {
+                p[DRAWMODE] |= u64::from(DRAW_LOGIC_OP);
+                p[LOGICOP] = next(16);
+            }
+            if next(4) == 0 {
+                p[DRAWMODE] |= u64::from(DRAW_BIT_MASK);
+                p[COLORMASK] = next(1 << 32);
+            }
+            p[XFER_SRC_ADDR] = if kind == 0 {
+                next(0x3000) & if next(8) == 0 { !0 } else { !3 }
+            } else {
+                sx << 16 | sy
+            };
+            if kind == 0 {
+                p[XFER_SRC_XSTEP] = 4 | next(2) << 28;
+                p[XFER_SRC_YSTEP] = 4 | next(2) << 28;
+            } else {
+                p[XFER_SRC_XSTEP] = [1, 1, 0x7ff][next(3) as usize];
+                p[XFER_SRC_YSTEP] = [1, 1, 0x7ff][next(3) as usize];
+            }
+            p[PRIMITIVE] = PRIM_RECT << 24
+                | u64::from(if left { PRIM_EDGE_RIGHT } else { 0 })
+                | u64::from(if up { 0 } else { PRIM_EDGE_TOP });
+            p[XFER_DST_ADDR] = next(0x3000) & !3;
+            p[XFER_DST_STRIDE] = 4 + next(64) * 4;
+            for rig in [&mut slow, &mut fast] {
+                rig.p = p;
+                let (x1, y1) = (x + w - 1, y + h - 1);
+                let (xs, ys) = (
+                    if left { (x1, x) } else { (x, x1) },
+                    if up { (y1, y) } else { (y, y1) },
+                );
+                rig.rect((xs.0, ys.0), (xs.1, ys.1));
+            }
+            for bank in 0..2 {
+                for at in 0..8 {
+                    // Frame 16 is past the end of RAM.
+                    let frame = if next(40) == 0 { 16 } else { next(16) } as u16;
+
+                    for rig in [&mut slow, &mut fast] {
+                        rig.tile(bank, (at & 3, at >> 2), frame);
+                    }
+                }
+                for page in 0..8 {
+                    let frame = next(0x100) as u32;
+
+                    for rig in [&mut slow, &mut fast] {
+                        rig.page(bank, page, frame, 0);
+                    }
+                }
+            }
+            fast.board.direct = true;
+
+            let want = slow.run(None);
+            assert_eq!(fast.run(None), want);
+            assert!(fast.board.ram == slow.board.ram, "{kind} {w}x{h}");
+            if want != Outcome::Ok {
+                refused += 1;
+            } else if fast.board.writes.is_empty() && !fast.board.marks.is_empty() {
+                in_place += 1;
+                for (at, _) in &slow.board.writes {
+                    assert!(fast
+                        .board
+                        .marks
+                        .iter()
+                        .any(|m| (m.0..m.0 + m.1).contains(at)));
+                }
+            } else if !fast.board.writes.is_empty() {
+                by_byte += 1;
+            }
+        }
+        // Each way must be taken, or the comparison is idle.
+        assert!(
+            in_place > 1000 && by_byte > 50 && refused > 100,
+            "{in_place} {by_byte} {refused}"
+        );
     }
 }
