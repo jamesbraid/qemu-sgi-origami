@@ -3540,6 +3540,7 @@ static void test_sapic_id_is_the_platform_assignment(void)
     QTestState *s = qtest_init("-machine none -cpu madison-1600-3m,"
                               "sapic-id=0x0100 -m 16M -accel tcg -S "
                               "-device loader,addr=0x2000,cpu-num=0");
+    g_autofree char *registers = NULL;
     uint64_t at = 0x2000;
 
     step(s, &at, adds(14, 0x1000, 0));
@@ -3557,6 +3558,9 @@ static void test_sapic_id_is_the_platform_assignment(void)
     run_to_marker_at(s, 0x1010);
     g_assert_cmphex(qtest_readq(s, 0x1000), ==, 0x01000000);
     g_assert_cmphex(qtest_readq(s, 0x1008), ==, 0x01800000);
+    registers = qtest_hmp(s, "info registers");
+    g_assert_nonnull(strstr(registers,
+                            "CR.LID: 0x0000000001800000 cpu_index: 0"));
     qtest_quit(s);
 }
 
