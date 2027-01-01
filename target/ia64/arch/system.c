@@ -1120,9 +1120,7 @@ void ia64_write_cr(CPUIA64State *env, uint32_t cr_num, uint64_t value)
     case IA64_CR_SAPIC_IRR3:
         break;
     case IA64_CR_ITV:
-        ia64_itm_settle(env);
-        env->cr[cr_num] = value;
-        ia64_itm_update(env);
+        ia64_itv_write(env, value);
         break;
     default:
         env->cr[cr_num] = value;

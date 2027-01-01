@@ -508,24 +508,35 @@ void ia64_itm_update(CPUIA64State *env)
  * Approximation: a host stall can leave ITC just past a match the guest wrote
  * as future; raise it once. Rewrites and older matches stay silent.
  */
-void ia64_itm_write(CPUIA64State *env, uint64_t value)
+static void ia64_timer_write(CPUIA64State *env, unsigned int cr,
+                             uint64_t value, bool repair)
 {
     IA64CPUClass *icc = ia64_env_cpu_class(env);
     uint64_t slack = muldiv64(IA64_ITM_LATE_WRITE_NS, icc->itc_frequency_hz,
                               NANOSECONDS_PER_SECOND);
     uint64_t seen = env->interrupt.itc_last;
-    bool rewrite = value == env->cr[IA64_CR_ITM];
     int64_t late;
 
     ia64_itm_settle(env);
-    env->cr[IA64_CR_ITM] = value;
+    env->cr[cr] = value;
     ia64_itm_update(env);
-    late = (int64_t)(ia64_itc_peek(env) - value);
-    /* Rewriting the match in place never raises a second interrupt. */
-    if (!rewrite && late > 0 && (uint64_t)late <= slack &&
-        (int64_t)(value - seen) > 0) {
+    late = (int64_t)(ia64_itc_peek(env) - env->cr_itm);
+    if (repair && late > 0 && (uint64_t)late <= slack &&
+        (int64_t)(env->cr_itm - seen) > 0) {
         ia64_itm_fire(env);
     }
+}
+
+/* Rewriting the match in place never raises a second interrupt. */
+void ia64_itm_write(CPUIA64State *env, uint64_t value)
+{
+    ia64_timer_write(env, IA64_CR_ITM, value, value != env->cr_itm);
+}
+
+/* The PROM writes cr.itm masked, then unmasks: repair only that unmasking. */
+void ia64_itv_write(CPUIA64State *env, uint64_t value)
+{
+    ia64_timer_write(env, IA64_CR_ITV, value, ia64_itv_masked(env));
 }
 
 static void ia64_itc_set(CPUIA64State *env, uint64_t value)

@@ -8138,8 +8138,11 @@ static void test_itc_strictly_advances_without_clock_tick(void)
     g_assert_cmphex(t4, >, t3);
 }
 
-/* Writing ar.itc and cr.itm to the same tick must not fire before rewind. */
-static void test_itc_equal_to_itm_on_write_does_not_fire(void)
+/*
+ * Writing ar.itc and cr.itm to the same tick must not fire before rewind, with
+ * cr.itv unmasked from the start or only after the writes.
+ */
+static void itc_equal_to_itm_on_write(bool unmask_after)
 {
     QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
                                "-m 16M -accel tcg -S "
@@ -8150,8 +8153,8 @@ static void test_itc_equal_to_itm_on_write_does_not_fire(void)
 
     qtest_writeq(s, 0x1800, 0x6018);    /* psr.i, psr.ic and the usual bits */
     qtest_writeq(s, 0x1808, 0x2100);
-    step(s, &at, adds(9, 0xff, 0));
-    step(s, &at, to_cr(72, 9));                 /* cr.itv = 0xff */
+    load_const(s, &at, 9, 0x1c60, unmask_after ? 0x100ff : 0xff);
+    step(s, &at, to_cr(72, 9));                 /* cr.itv */
     step(s, &at, to_cr(2, 0));                  /* cr.iva = 0 */
     step(s, &at, adds(5, 0x1800, 0));
     step(s, &at, ld8(11, 5));
@@ -8172,6 +8175,10 @@ static void test_itc_equal_to_itm_on_write_does_not_fire(void)
     step(s, &at, adds(39, 100, 38));
     bundle(s, at, 0x09, m_to_ar(44, 39), to_cr(1, 39), NOP);
     at += 16;
+    if (unmask_after) {
+        step(s, &at, adds(9, 0xff, 0));
+        step(s, &at, to_cr(72, 9));             /* cr.itv = 0xff */
+    }
     step(s, &at, adds(14, 0x1000, 0));
     step(s, &at, st8(14, 16));                  /* count before rewind */
     step(s, &at, m_to_ar(44, 38));              /* rewind ar.itc = T0 */
@@ -8193,15 +8200,28 @@ static void test_itc_equal_to_itm_on_write_does_not_fire(void)
     qtest_quit(s);
 }
 
+static void test_itc_equal_to_itm_on_write_does_not_fire(void)
+{
+    itc_equal_to_itm_on_write(false);
+}
+
+static void test_itc_equal_to_itm_then_late_unmask_does_not_fire(void)
+{
+    itc_equal_to_itm_on_write(true);
+}
+
 /*
  * The program reads ar.itc, spins for a number of rounds without reading it
  * again (the virtual clock runs on instructions, so the spin stands in for a
  * host stall), writes cr.itm = that ar.itc + ahead and counts the interval
  * timer interrupts it takes. Returns the count; *elapsed is the ITC time the
- * spin took.
+ * spin took. With itv_1 set it then spins rounds_after more and writes cr.itv
+ * itv_1 and, if set, itv_2, the way the PROM unmasks the timer after cr.itm.
  */
-static uint64_t itm_write_after_a_stall(int64_t ahead, uint64_t itv,
-                                        uint64_t rounds, uint64_t *elapsed)
+static uint64_t itm_itv_after_a_stall(int64_t ahead, uint64_t itv,
+                                      uint64_t rounds, uint64_t rounds_after,
+                                      uint64_t itv_1, uint64_t itv_2,
+                                      uint64_t *elapsed)
 {
     QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
                                "-m 16M -accel tcg -S "
@@ -8242,6 +8262,22 @@ static uint64_t itm_write_after_a_stall(int64_t ahead, uint64_t itv,
     bundle(s, at + 32, 0x11, NOP, NOP, branch(loop - (at + 32)) | 6);
     at += 48;
     step(s, &at, to_cr(1, 10));                 /* cr.itm */
+    if (itv_1) {
+        /* The stall between cr.itm and the cr.itv writes that follow. */
+        load_const(s, &at, 24, 0x1c50, rounds_after);
+        loop = at;
+        bundle(s, at, 0x01, adds(24, -1, 24), NOP, NOP);
+        bundle(s, at + 16, 0x01, NOP,
+               cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 0, 24, 0), NOP);
+        bundle(s, at + 32, 0x11, NOP, NOP, branch(loop - (at + 32)) | 6);
+        at += 48;
+        load_const(s, &at, 9, 0x1c68, itv_1);
+        step(s, &at, to_cr(72, 9));             /* cr.itv */
+        if (itv_2) {
+            load_const(s, &at, 9, 0x1c70, itv_2);
+            step(s, &at, to_cr(72, 9));
+        }
+    }
     step(s, &at, m_from_ar(27, 44));
     step(s, &at, adds(24, 200, 0));
     loop = at;
@@ -8265,6 +8301,12 @@ static uint64_t itm_write_after_a_stall(int64_t ahead, uint64_t itv,
     *elapsed = qtest_readq(s, 0x1018) - qtest_readq(s, 0x1008);
     qtest_quit(s);
     return count;
+}
+
+static uint64_t itm_write_after_a_stall(int64_t ahead, uint64_t itv,
+                                        uint64_t rounds, uint64_t *elapsed)
+{
+    return itm_itv_after_a_stall(ahead, itv, rounds, 0, 0, 0, elapsed);
 }
 
 /* 100 us of ITC at 1.6 GHz, and the spins that take about 50 and 300 ms. */
@@ -8312,6 +8354,64 @@ static void test_itm_behind_an_itc_the_guest_read_does_not_fire(void)
 
     g_assert_cmpuint(itm_write_after_a_stall(-ITM_100US, 0xff, ITM_SPIN_50MS,
                                              &elapsed), ==, 0);
+    g_assert_cmpuint(elapsed, >, 30 * 1600000);
+}
+
+/*
+ * The PROM writes cr.itm with cr.itv masked and unmasks it a moment later; a
+ * host stall between the two must not lose the tick.
+ */
+static void test_itv_unmasked_late_by_a_host_stall_fires(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_itv_after_a_stall(ITM_100US, 0x100ff, 1,
+                                           ITM_SPIN_50MS, 0xff, 0,
+                                           &elapsed), ==, 1);
+    g_assert_cmpuint(elapsed, >, 30 * 1600000);
+    g_assert_cmpuint(elapsed, <, 90 * 1600000);
+}
+
+static void test_itv_unmasked_far_behind_the_itm_does_not_fire(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_itv_after_a_stall(ITM_100US, 0x100ff, 1,
+                                           ITM_SPIN_300MS, 0xff, 0,
+                                           &elapsed), ==, 0);
+    g_assert_cmpuint(elapsed, >, 150 * 1600000);
+}
+
+static void test_late_itv_write_left_masked_does_not_fire(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_itv_after_a_stall(ITM_100US, 0x100ff, 1,
+                                           ITM_SPIN_50MS, 0x100fe, 0,
+                                           &elapsed), ==, 0);
+    g_assert_cmpuint(elapsed, >, 30 * 1600000);
+}
+
+/* A second cr.itv write, same or new vector, is not a second lost tick. */
+static void test_itv_rewritten_after_a_late_unmask_fires_once(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_itv_after_a_stall(ITM_100US, 0x100ff, 1,
+                                           ITM_SPIN_50MS, 0xff, 0xff,
+                                           &elapsed), ==, 1);
+    g_assert_cmpuint(itm_itv_after_a_stall(ITM_100US, 0x100ff, 1,
+                                           ITM_SPIN_50MS, 0xff, 0xfe,
+                                           &elapsed), ==, 1);
+}
+
+static void test_itv_unmasked_behind_an_itc_the_guest_read_does_not_fire(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_itv_after_a_stall(-ITM_100US, 0x100ff, 1,
+                                           ITM_SPIN_50MS, 0xff, 0,
+                                           &elapsed), ==, 0);
     g_assert_cmpuint(elapsed, >, 30 * 1600000);
 }
 
@@ -8537,6 +8637,18 @@ int main(int argc, char **argv)
                    test_late_itm_write_with_itv_masked_does_not_fire);
     qtest_add_func("ia64/itm-behind-an-itc-the-guest-read-does-not-fire",
                    test_itm_behind_an_itc_the_guest_read_does_not_fire);
+    qtest_add_func("ia64/itv-unmasked-late-by-a-host-stall-fires",
+                   test_itv_unmasked_late_by_a_host_stall_fires);
+    qtest_add_func("ia64/itv-unmasked-far-behind-the-itm-does-not-fire",
+                   test_itv_unmasked_far_behind_the_itm_does_not_fire);
+    qtest_add_func("ia64/late-itv-write-left-masked-does-not-fire",
+                   test_late_itv_write_left_masked_does_not_fire);
+    qtest_add_func("ia64/itv-rewritten-after-a-late-unmask-fires-once",
+                   test_itv_rewritten_after_a_late_unmask_fires_once);
+    qtest_add_func("ia64/itv-unmasked-behind-a-read-itc-does-not-fire",
+                   test_itv_unmasked_behind_an_itc_the_guest_read_does_not_fire);
+    qtest_add_func("ia64/itc-equal-to-itm-then-late-unmask-does-not-fire",
+                   test_itc_equal_to_itm_then_late_unmask_does_not_fire);
     qtest_add_func("ia64/alat-io-store-under-icount",
                    test_alat_io_store_under_icount);
     qtest_add_func("ia64/alat-store-fault-does-not-wedge",
