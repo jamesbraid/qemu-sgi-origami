@@ -11,8 +11,8 @@ mod regs;
 use regs::{
     cmap, crs_cmap, crs_ctl, crs_glyph, crs_pos, did_control, dotclock,
     enums::{did_buffer_mode, did_pixel_type, frame_depth},
-    frm_control, frm_size_tile, gmap, mode_regs, ovr_control, pixel_rgb8, pixel_rgba5, vt_hpixen,
-    vt_vpixen, vt_xymax,
+    frm_control, frm_size_tile, gmap, mode_regs, ovr_control, ovr_width_tile, pixel_rgb8,
+    pixel_rgba5, vt_hpixen, vt_vpixen, vt_xymax,
 };
 
 /// Words in the register block, `0x81000` bytes: the model's choice, the
@@ -28,7 +28,10 @@ const PLL: usize = word(dotclock::OFFSET);
 const TOTALS: usize = word(vt_xymax::OFFSET);
 const HPIXEN: usize = word(vt_hpixen::OFFSET);
 const VPIXEN: usize = word(vt_vpixen::OFFSET);
+const OVERLAY_SIZE: usize = word(ovr_width_tile::OFFSET);
 const OVERLAY_CTL: usize = word(ovr_control::OFFSET);
+/// First colour-map entry of the overlay's palette (inferred).
+const OVERLAY_PALETTE: usize = 0x1100;
 const NORMAL_SIZE: usize = word(frm_size_tile::OFFSET);
 const NORMAL_CTL: usize = word(frm_control::OFFSET);
 const DID_CTL: usize = word(did_control::OFFSET);
@@ -56,7 +59,6 @@ pub const MODE_BAD_DEPTH: u32 = 2;
 pub const MODE_BAD_WORD: u32 = 3;
 pub const MODE_BAD_SIZE: u32 = 4;
 /// Planes that are enabled and not drawn.
-pub const FLAG_OVERLAY: u32 = 1;
 pub const FLAG_DID: u32 = 2;
 
 /// Defaults for a dot clock that has not been programmed: 1024 by 768 at
@@ -172,9 +174,6 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
         mode_word: reg[MODE_WORDS],
         ..Mode::default()
     };
-    if ovr_control::ovr_dma_enable::get(reg[OVERLAY_CTL]) != 0 {
-        mode.flags |= FLAG_OVERLAY;
-    }
     if did_control::did_dma_enable::get(reg[DID_CTL]) != 0 {
         mode.flags |= FLAG_DID;
     }
@@ -228,6 +227,39 @@ fn geometry(reg: &[u32]) -> (u32, Mode, Option<Geometry>) {
     (MODE_OK, mode, Some(geometry))
 }
 
+/// The overlay plane: 8-bit colour indices through a tile list, 0 transparent.
+#[derive(Clone, Copy)]
+struct Overlay {
+    /// Tile columns a line spans.
+    columns: usize,
+    base: u64,
+}
+
+fn overlay(reg: &[u32]) -> Option<Overlay> {
+    let (size, ctl) = (reg[OVERLAY_SIZE], reg[OVERLAY_CTL]);
+    let columns = ovr_width_tile::ovr_width_tile::get(size) as usize
+        + usize::from(ovr_width_tile::ovr_rhs::get(size) != 0);
+    let ptr = ovr_control::ovr_tile_ptr::MASK << ovr_control::ovr_tile_ptr::SHIFT;
+    (ovr_control::ovr_dma_enable::get(ctl) != 0 && columns != 0).then_some(Overlay {
+        columns,
+        base: u64::from(ctl & ptr),
+    })
+}
+
+/// The overlay's colour for each index: its palette window of the colour
+/// map, always through the gamma map. Index 0 is transparent and not read.
+fn overlay_colours(reg: &[u32]) -> [u32; 256] {
+    let gamma = |c: u32, shift: u32| (reg[GAMMA + (c & 0xff) as usize] >> shift) & 0xff;
+    let mut out = [0; 256];
+    for (i, px) in out.iter_mut().enumerate().skip(1) {
+        let rgb = reg[CMAP + OVERLAY_PALETTE + i] >> cmap::blue::SHIFT;
+        *px = gamma(rgb >> 16, gmap::red::SHIFT) << 16
+            | gamma(rgb >> 8, gmap::green::SHIFT) << 8
+            | gamma(rgb, gmap::blue::SHIFT);
+    }
+    out
+}
+
 /// The dot clock the PLL word programs, in hertz, or None while it is stopped
 /// or not set up.
 fn dot_clock(reg: &[u32]) -> Option<u64> {
@@ -259,9 +291,13 @@ fn cmap_bank(mode_word: u32) -> usize {
 }
 
 /// What the cursor and the colour tables hold, to tell a repaint is due.
-fn snapshot(reg: &[u32], mode_word: u32) -> Vec<u32> {
+fn snapshot(reg: &[u32], mode_word: u32, ov: Option<Overlay>) -> Vec<u32> {
     let map = cmap_bank(mode_word);
     let mut snap = vec![mode_word];
+    if let Some(o) = ov {
+        snap.extend([o.columns as u32, o.base as u32]);
+        snap.extend_from_slice(&reg[CMAP + OVERLAY_PALETTE..CMAP + OVERLAY_PALETTE + 256]);
+    }
     snap.extend_from_slice(&reg[CMAP + map..CMAP + map + BANK_ENTRIES]);
     snap.extend_from_slice(&reg[GAMMA..GAMMA + gmap::COUNT as usize]);
     snap.extend_from_slice(&reg[CRS_POS..CRS_CMAP + crs_cmap::COUNT as usize]);
@@ -391,6 +427,15 @@ fn cursor_row(reg: &[u32], y: usize, row: &mut [u32]) {
     }
 }
 
+/// Draw the overlay over one row: index 0 shows what is under it.
+fn overlay_row(table: &[u32; 256], src: &[u8], row: &mut [u32]) {
+    for (px, &v) in row.iter_mut().zip(src) {
+        if v != 0 {
+            *px = table[usize::from(v)];
+        }
+    }
+}
+
 /// Reads guest physical memory: false if the range is not RAM.
 type Read<'a> = &'a mut dyn FnMut(u64, &mut [u8]) -> bool;
 
@@ -433,6 +478,7 @@ fn fetch_row(
 #[derive(Default)]
 pub struct Scanout {
     raw: Vec<u8>,
+    overlay_raw: Vec<u8>,
     snap: Vec<u32>,
     dims: (usize, usize),
     valid: bool,
@@ -462,13 +508,29 @@ impl Scanout {
         if dst.len() < w * h {
             return Err(());
         }
-        let snap = snapshot(reg, g.mode_word);
+        let ov = overlay(reg);
+        let snap = snapshot(reg, g.mode_word, ov);
         let all = !self.valid || self.dims != (w, h) || snap != self.snap;
         if all {
             self.raw.clear();
             self.raw.resize(w * h * bytes, 0);
+            self.overlay_raw.clear();
+            self.overlay_raw.resize(if ov.is_some() { w * h } else { 0 }, 0);
         }
         let colours = colours(reg, g.mode_word);
+        let ov_colours = ov.map(|_| overlay_colours(reg));
+        // The overlay is fetched as an 8-bit plane of the normal plane's size.
+        let ov_geometry = ov.map(|o| Geometry {
+            columns: o.columns,
+            pitch: 0,
+            linear: false,
+            base: o.base,
+            format: Format::Index,
+            ..g
+        });
+        let mut ov_row = vec![0u8; if ov.is_some() { w } else { 0 }];
+        let mut ov_tiles = Vec::new();
+        let mut ov_tile_row = usize::MAX;
         let mut buf = vec![0u8; g.columns * TILE_BYTES];
         let mut tiles = Vec::new();
         let mut tile_row = usize::MAX;
@@ -478,14 +540,30 @@ impl Scanout {
             if !fetch_row(&g, y, &mut tiles, &mut tile_row, &mut *read, row) {
                 row.fill(0);
             }
+            let mut ov_same = true;
+            if let Some(og) = &ov_geometry {
+                // Past the overlay's own width, and where its tile or list is not RAM, it is clear.
+                ov_row.fill(0);
+                let cols = og.columns * TILE_BYTES;
+                let part = &mut ov_row[..w.min(cols)];
+                if !fetch_row(og, y, &mut ov_tiles, &mut ov_tile_row, &mut *read, part) {
+                    part.fill(0);
+                }
+                let kept = &mut self.overlay_raw[y * w..(y + 1) * w];
+                ov_same = *kept == *ov_row;
+                kept.copy_from_slice(&ov_row);
+            }
             let kept = &mut self.raw[y * w * bytes..(y + 1) * w * bytes];
-            if !all && *kept == *row {
+            if !all && ov_same && *kept == *row {
                 continue;
             }
             kept.copy_from_slice(row);
             let out = &mut dst[y * w..(y + 1) * w];
             for (px, src) in out.iter_mut().zip(row.chunks_exact(bytes)) {
                 *px = pixel(g.format, &colours, src);
+            }
+            if let Some(table) = &ov_colours {
+                overlay_row(table, &ov_row, out);
             }
             cursor_row(reg, y, out);
             dirty = Some((dirty.map_or(y as u32, |d| d.0), y as u32));
@@ -1069,6 +1147,90 @@ mod tests {
         assert_eq!(row[3], 0x55_0000);
         cursor_row(&reg, 1, &mut row);
         assert!(row.iter().all(|p| *p == 0x55_0000));
+    }
+
+    /// The plane of `tiled_plane_follows_the_tile_list` plus an overlay of `columns` tile
+    /// columns: list at 0x20000, tile n at 64 KiB * (n + 0x20).
+    fn with_overlay(reg: &mut [u32], columns: u32) -> Vec<u8> {
+        prom(reg);
+        reg[NORMAL_CTL] = 0x0001_0001;
+        reg[MODE_WORDS] |= 1 << 10;
+        reg[OVERLAY_SIZE] = columns << 5;
+        reg[OVERLAY_CTL] = 0x0002_0001;
+        for i in 0..256 {
+            reg[GAMMA + i] = (i as u32) * 0x0101_0100;
+        }
+        let mut mem = vec![0u8; 0x40_0000];
+        let rows = H / TILE_LINES;
+        for n in 0..2 * rows {
+            let at = 0x10000 + 2 * n;
+            mem[at..at + 2].copy_from_slice(&(n as u16 + 8).to_le_bytes());
+        }
+        for n in 0..columns as usize * rows {
+            let at = 0x20000 + 2 * n;
+            mem[at..at + 2].copy_from_slice(&(n as u16 + 0x20).to_le_bytes());
+        }
+        mem
+    }
+
+    #[test]
+    fn overlay_draws_over_the_plane_through_its_palette_and_gamma() {
+        let mut reg = block();
+        let mut mem = with_overlay(&mut reg, 2);
+        let tile = |n: usize| 0x8_0000 + n * 0x10000;
+        let otile = |n: usize| 0x20_0000 + n * 0x10000;
+        reg[CMAP + 1] = 0x0100_0000;
+        reg[CMAP + OVERLAY_PALETTE + 5] = 0x1122_3300;
+        reg[CMAP + OVERLAY_PALETTE + 6] = 0x0a0b_0c00;
+        reg[GAMMA + 0x0a] = 0x8000_0000;
+        mem[tile(0)] = 1;
+        mem[tile(0) + 1] = 1;
+        mem[otile(0)] = 5;
+        mem[otile(1) + 3 * TILE_BYTES + 5] = 6;
+        let mut sc = Scanout::default();
+        let mut dst = vec![0u32; W * H];
+        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        // Index 0 of the overlay is clear, so the plane shows through.
+        assert_eq!((dst[0], dst[1], dst[2]), (0x11_2233, 0x01_0000, 0));
+        // Its colours go through the gamma map even where the plane bypasses it.
+        assert_eq!(dst[3 * W + 512 + 5], 0x80_0b0c);
+        // The cursor is above the overlay.
+        reg[CRS_CTL] = 1;
+        reg[CRS_CMAP] = 0x5500_0000;
+        reg[GLYPH] = 0b01 << 30;
+        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        assert_eq!((dst[0], dst[1]), (0x55_0000, 0x01_0000));
+        // Only the row that changed is painted again.
+        mem[otile(0) + 1] = 5;
+        assert_eq!(sc.compose(&reg, &mut ram(&mem), &mut dst), Ok(Some((0, 0))));
+        assert_eq!(dst[1], 0x11_2233);
+        assert_eq!(sc.compose(&reg, &mut ram(&mem), &mut dst), Ok(None));
+        // With the fetch off the overlay is not drawn.
+        reg[OVERLAY_CTL] = 0x0002_0000;
+        sc.compose(&reg, &mut ram(&mem), &mut dst).unwrap();
+        assert_eq!(dst[1], 0x01_0000);
+    }
+
+    #[test]
+    fn overlay_is_clear_past_its_width_and_where_its_memory_is_not_ram() {
+        let mut reg = block();
+        let mut mem = with_overlay(&mut reg, 1);
+        reg[CMAP + OVERLAY_PALETTE + 9] = 0xff00_0000;
+        // One column: the list has one entry a tile row, so the second
+        // entry of the list would be row 1's tile.
+        mem[0x20_0000 + 0x10000] = 9;
+        mem[0x20_0000 + 3] = 9;
+        let mut dst = vec![0u32; W * H];
+        Scanout::default()
+            .compose(&reg, &mut ram(&mem), &mut dst)
+            .unwrap();
+        assert_eq!((dst[3], dst[512]), (0xff_0000, 0));
+        // A list past RAM is a clear overlay, not a failed plane.
+        reg[OVERLAY_CTL] = 0x7fe_0001;
+        Scanout::default()
+            .compose(&reg, &mut ram(&mem), &mut dst)
+            .unwrap();
+        assert_eq!(dst[3], 0);
     }
 
     #[test]

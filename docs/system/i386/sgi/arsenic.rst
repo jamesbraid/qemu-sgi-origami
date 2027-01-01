@@ -621,8 +621,31 @@ none``). The picture is what the registers describe at that moment
   channel positions, because the byte order the display reads is *unknown*
   (above), so they are an *approximation*. Any other combination, and the
   10-bit and 12-bit types, show a "not modelled" screen and are logged. The
-  window ID plane and the overlay plane are not drawn, and every pixel takes
-  the first mode word; a guest that enables either is logged.
+  window ID plane is not drawn, and every pixel takes the first mode word; a
+  guest that enables it is logged.
+- **Overlay.** While bit 0 of ``0x20008`` is set, an 8-bit plane is fetched
+  from the tile list at bits 31:9 of that word: 16-bit entries, one per tile,
+  row by row, each tile 512 bytes by 128 lines as the normal plane's. Its
+  width is the tile columns of ``0x20000``, the whole columns in 12:5 plus one
+  if the remainder in 4:0 is not 0, and the rectangle it covers is the normal
+  plane's, from the same origin (*inferred*: the form and the width are the
+  normal plane's by analogy, and the drivers write them that way, *software
+  expectation*; the cobalt repository's display page at commit ``ad1693e``).
+  Index 0 is clear and shows the normal plane. Any other index ``v`` is
+  colour map entry ``0x1100 + v``, always through the gamma map, whatever the
+  mode word says about bypass, and is drawn above the normal plane and below
+  the cursor (*inferred*: the Windows 2000 display driver describes this
+  plane as 8-bit colour index with transparent index 0 and writes its palette
+  from entry ``0x1100`` up, skipping 0, *software expectation*; the order is the
+  O2 display chip's). The pixels of a line past the overlay's own columns, and
+  those whose tile list or tile is not RAM, are clear, and the overlay is
+  drawn only while the normal plane is (*approximation*). The overlay has no
+  linear form here, and the model reads no other bit of ``0x20008``
+  (*approximation*). The Windows 2000 driver draws its software pointer and
+  the text caret here when the hardware cursor cannot hold them
+  (*software expectation*). What the hardware shows for the other overlay
+  indices, the overlay's double buffering and its timing against the normal
+  plane are *unknown*. The GPU compose does not draw the overlay.
 - **Cursor.** While bit 0 of ``0x70004`` is set the 32 by 32 glyph at
   ``0x78000`` is drawn over the picture with its top-left corner at the 12-bit
   two's complement position in ``0x70000`` (x in 11:0, y in 27:16): two bits a pixel,
@@ -1243,6 +1266,12 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - DDC on the CRT bus, and the panel ids other than 3, 4 and 5
      - *unknown*, not modelled
      - A flat-panel 320 or 540, or the specification
+   * - The overlay: colour map entry ``0x1100`` as the palette window, index 0
+       clear, gamma always applied, its place between the plane and the
+       cursor, and the tile list as its only fetch form
+     - *inferred*, *approximation*
+     - The specification, or a picture of a real machine's Windows 2000
+       desktop with the pointer in the overlay
    * - Cursor, capture block and the 10-bit gamma map
      - *approximation*, *unknown*
      - The O2 page's field tables tested on a real machine

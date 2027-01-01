@@ -673,6 +673,104 @@ static void scan_out_tiled(void)
     qtest_quit(qts);
 }
 
+/* The top of the arrow Windows 2000 left in the overlay; . is index 0. */
+static const char *const ARROW[] = {
+    "k.............",
+    "kk............",
+    "kwkbb.........",
+    "kwwkbb........",
+    "kwwwkab.......",
+};
+#define ARROW_X 420
+#define ARROW_Y 400
+#define OVERLAY_PALETTE 0x1100
+
+/* Overlay pixel (x, y) is line y % 128 of tile 2 * (y / 128) + x / 512. */
+static void overlay_put(QTestState *qts, unsigned x, unsigned y, uint8_t v)
+{
+    unsigned tile = 2 * (y / 128) + x / 512;
+
+    qtest_memwrite(qts, 0x3000000 + tile * 0x10000 + y % 128 * 512 + x % 512,
+                   &v, 1);
+}
+
+static void overlay_arrow(QTestState *qts)
+{
+    static const char names[] = ".kwab";
+    static const uint8_t index[] = { 0, 0x20, 0xff, 0x29, 0x2a };
+
+    for (unsigned y = 0; y < ARRAY_SIZE(ARROW); y++) {
+        for (unsigned x = 0; ARROW[y][x]; x++) {
+            overlay_put(qts, ARROW_X + x, ARROW_Y + y,
+                        index[strchr(names, ARROW[y][x]) - names]);
+        }
+    }
+}
+
+static void overlay_palette(QTestState *qts, unsigned index, uint32_t rgb)
+{
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * (OVERLAY_PALETTE + index),
+       rgb << 8);
+}
+
+/* Overlay: colour map from 0x1100 through gamma, 0 clear, cursor above. */
+static void scan_out_overlay(void)
+{
+    QTestState *qts = start();
+    g_autofree char *path = NULL;
+    g_autofree uint8_t *rgb = NULL;
+    uint16_t list[2 * 6];
+    unsigned w, h;
+
+    console_setup(qts);
+    for (unsigned i = 0; i < ARRAY_SIZE(list); i++) {
+        list[i] = GUINT16_TO_LE(0x300 + i);
+    }
+    qtest_memwrite(qts, 0x1000000, list, sizeof(list));
+    wr(qts, A_ARS_OVR_WIDTH_TILE, 0x40);
+    wr(qts, A_ARS_OVR_CONTROL,
+       0x1000000 | R_ARS_OVR_CONTROL_OVR_DMA_ENABLE_MASK);
+    wr(qts, A_ARS_GMAP + ARS_GMAP_STRIDE * 0x0a, 0x80000000);
+    overlay_palette(qts, 0x20, 0x0a0b0c);
+    overlay_palette(qts, 0xff, 0xfffefd);
+    overlay_palette(qts, 0x29, 0x404142);
+    overlay_palette(qts, 0x2a, 0x606162);
+    /* A pixel of the plane under a clear pixel of the arrow. */
+    wr(qts, A_ARS_CMAP + ARS_CMAP_STRIDE * 7, 0x10203000);
+    qtest_memwrite(qts, FB + 401 * W + 428, &(uint8_t){ 7 }, 1);
+    overlay_arrow(qts);
+
+    rgb = screendump(qts, &w, &h, &path);
+    /* The colour map entry passes the gamma map, 0x0a to 0x80 in red. */
+    g_assert_cmphex(px(rgb, w, 420, 400), ==, 0x800b0c);
+    g_assert_cmphex(px(rgb, w, 421, 402), ==, 0xfffefd);
+    g_assert_cmphex(px(rgb, w, 425, 404), ==, 0x404142);
+    g_assert_cmphex(px(rgb, w, 423, 402), ==, 0x606162);
+    g_assert_cmphex(px(rgb, w, 428, 401), ==, 0x102030);
+    g_assert_cmphex(px(rgb, w, 428, 402), ==, 0);
+    g_assert_cmphex(px(rgb, w, 419, 400), ==, 0);
+
+    /* The cursor is above a non-zero overlay pixel. */
+    wr(qts, A_ARS_CRS_CMAP, 0xff000000);
+    wr(qts, A_ARS_CRS_GLYPH, 0x40000000);
+    wr(qts, A_ARS_CRS_POS, ARROW_Y << R_ARS_CRS_POS_Y_SHIFT | ARROW_X);
+    wr(qts, A_ARS_CRS_CTL, R_ARS_CRS_CTL_SHOW_MASK);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 420, 400), ==, 0xff0000);
+    g_assert_cmphex(px(rgb, w, 421, 402), ==, 0xfffefd);
+
+    /* With the fetch off the overlay is not drawn. */
+    wr(qts, A_ARS_CRS_CTL, 0);
+    wr(qts, A_ARS_OVR_CONTROL, 0x1000000);
+    g_free(rgb);
+    rgb = screendump(qts, &w, &h, &path);
+    g_assert_cmphex(px(rgb, w, 420, 400), ==, 0);
+    g_assert_cmphex(px(rgb, w, 428, 401), ==, 0x102030);
+    unlink(path);
+    qtest_quit(qts);
+}
+
 /* A tile list entry that names memory nothing backs shows black, logged. */
 static void scan_out_not_ram(void)
 {
@@ -1377,6 +1475,7 @@ int main(int argc, char **argv)
                    plain_requests_refresh);
 #endif
     qtest_add_func("/sgi-arsenic/scan-out-tiled", scan_out_tiled);
+    qtest_add_func("/sgi-arsenic/scan-out-overlay", scan_out_overlay);
     qtest_add_func("/sgi-arsenic/scan-out-not-ram", scan_out_not_ram);
     qtest_add_func("/sgi-arsenic/scan-out-depths", scan_out_depths);
     qtest_add_func("/sgi-arsenic/scan-out-narrow", scan_out_narrow);

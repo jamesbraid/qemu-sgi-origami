@@ -447,10 +447,6 @@ static bool arsenic_sync_mode(SGIArsenicState *s)
     uint32_t state = code | mode.flags << 8;
 
     if (state != s->shown) {
-        if (mode.flags & SGI_ARSENIC_FLAG_OVERLAY) {
-            qemu_log_mask(LOG_UNIMP, "sgi-arsenic: the overlay plane is not "
-                          "scanned out\n");
-        }
         if (mode.flags & SGI_ARSENIC_FLAG_DID) {
             qemu_log_mask(LOG_UNIMP, "sgi-arsenic: the window ID plane is not "
                           "scanned out\n");

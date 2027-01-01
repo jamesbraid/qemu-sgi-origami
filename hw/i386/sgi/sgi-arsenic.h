@@ -33,7 +33,6 @@ enum {
 };
 /* Planes that are enabled and not drawn. */
 enum {
-    SGI_ARSENIC_FLAG_OVERLAY = 1,
     SGI_ARSENIC_FLAG_DID = 2,
 };
 
