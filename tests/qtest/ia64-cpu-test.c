@@ -394,15 +394,20 @@ static void test_msr1176_slice_follows_the_sapic_id(void)
 }
 
 /*
- * A 1.6 GHz family 0x20 part with a 400 MHz ITC on a 200 MHz bus reads the
- * multiplier code PAL_B maps to 8 in MSR 1176 bits 31:28 (2 for the 9050's
- * PAL_B 9.68, 7 for the 9140N's 1.14) and 0 in bits 26:22; other types stay 0.
+ * MSR 1176 bits 31:28 hold the ITC multiplier code where the modelled ITC is
+ * 200 MHz x multiplier / 4: 2 (1.6 GHz 9000s), 1 (9015), 7 (1.6 GHz 9100Ns).
  */
 static void test_msr1176_supplies_the_itc_multiplier(void)
 {
     static const struct { const char *type; uint64_t code; } cases[] = {
-        { "montecito-9050", 2 }, { "montvale-9140n", 7 },
-        { "montecito-9010", 0 }, { "madison-1600-3m", 0 },
+        { "montecito-9010", 2 }, { "montecito-9015", 1 },
+        { "montecito-9030", 2 }, { "montecito-9040", 2 },
+        { "montecito-9050", 2 }, { "montvale-9110n", 7 },
+        { "montvale-9140n", 7 }, { "montvale-9150n", 7 },
+        { "montecito-9020", 0 }, { "montvale-9120n", 0 },
+        { "montvale-9130m", 0 }, { "montvale-9140m", 0 },
+        { "montvale-9150m", 0 }, { "montvale-9152m", 0 },
+        { "tukwila-9350", 0 }, { "madison-1600-3m", 0 },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {

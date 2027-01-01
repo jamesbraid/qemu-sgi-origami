@@ -1411,6 +1411,9 @@ static const IA64CPUVariantDef ia64_cpu_montecito_9010 = {
     .processor_ratio = IA64_FREQUENCY_RATIO(16, 1),
     .bus_ratio = IA64_FREQUENCY_RATIO(16, 3),
     .itc_ratio = IA64_FREQUENCY_RATIO(4, 1),
+    /* PAL_B 9.68 maps code 2 to 8: 200 MHz x 8 / 4 = 400 MHz. */
+    .itc_multiplier_code = 2,
+    .has_itc_multiplier_code = true,
 };
 
 static const IA64CPUVariantDef ia64_cpu_montecito_9015 = {
@@ -1419,6 +1422,9 @@ static const IA64CPUVariantDef ia64_cpu_montecito_9015 = {
     .processor_ratio = IA64_FREQUENCY_RATIO(14, 1),
     .bus_ratio = IA64_FREQUENCY_RATIO(4, 1),
     .itc_ratio = IA64_FREQUENCY_RATIO(7, 2),
+    /* PAL_B 9.68 maps code 1 to 7: 200 MHz x 7 / 4 = 350 MHz. */
+    .itc_multiplier_code = 1,
+    .has_itc_multiplier_code = true,
 };
 
 static const IA64CPUVariantDef ia64_cpu_montecito_9020 = {
@@ -1435,6 +1441,9 @@ static const IA64CPUVariantDef ia64_cpu_montecito_9030 = {
     .processor_ratio = IA64_FREQUENCY_RATIO(16, 1),
     .bus_ratio = IA64_FREQUENCY_RATIO(16, 3),
     .itc_ratio = IA64_FREQUENCY_RATIO(4, 1),
+    /* PAL_B 9.68 maps code 2 to 8: 200 MHz x 8 / 4 = 400 MHz. */
+    .itc_multiplier_code = 2,
+    .has_itc_multiplier_code = true,
 };
 
 static const IA64CPUVariantDef ia64_cpu_montecito_9040 = {
@@ -1443,6 +1452,9 @@ static const IA64CPUVariantDef ia64_cpu_montecito_9040 = {
     .processor_ratio = IA64_FREQUENCY_RATIO(16, 1),
     .bus_ratio = IA64_FREQUENCY_RATIO(16, 3),
     .itc_ratio = IA64_FREQUENCY_RATIO(4, 1),
+    /* PAL_B 9.68 maps code 2 to 8: 200 MHz x 8 / 4 = 400 MHz. */
+    .itc_multiplier_code = 2,
+    .has_itc_multiplier_code = true,
 };
 
 static const IA64CPUVariantDef ia64_cpu_montecito_9050 = {
@@ -1470,7 +1482,10 @@ static const IA64CPUVariantDef ia64_cpu_montecito_9050 = {
         __VA_ARGS__                                                   \
     }
 
-IA64_MONTVALE_VARIANT(ia64_cpu_montvale_9110n, 1600, 12, 12, 16, 3);
+/* PAL_B 1.14 maps code 7 to 8: 200 MHz x 8 / 4 = 400 MHz. */
+IA64_MONTVALE_VARIANT(ia64_cpu_montvale_9110n, 1600, 12, 12, 16, 3,
+                      .itc_multiplier_code = 7,
+                      .has_itc_multiplier_code = true);
 IA64_MONTVALE_VARIANT(ia64_cpu_montvale_9120n, 1420, 6, 12, 16, 3);
 IA64_MONTVALE_VARIANT(ia64_cpu_montvale_9130m, 1666, 4, 8, 20, 3);
 IA64_MONTVALE_VARIANT(ia64_cpu_montvale_9140m, 1666, 9, 18, 20, 3);
@@ -1488,6 +1503,9 @@ static const IA64CPUVariantDef ia64_cpu_montvale = {
     .processor_ratio = IA64_FREQUENCY_RATIO(16, 1),
     .bus_ratio = IA64_FREQUENCY_RATIO(16, 3),
     .itc_ratio = IA64_FREQUENCY_RATIO(4, 1),
+    /* PAL_B 1.14 maps code 7 to 8: 200 MHz x 8 / 4 = 400 MHz. */
+    .itc_multiplier_code = 7,
+    .has_itc_multiplier_code = true,
 };
 
 /*
