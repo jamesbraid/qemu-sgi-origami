@@ -8737,6 +8737,75 @@ static void test_itv_unmasked_after_a_new_itm_fires_again(void)
     g_assert_cmpuint(itv_unmasked_after_a_restart(false), ==, 2);
 }
 
+/*
+ * Interrupts taken by the cr.itv unmask after a match passes masked
+ * (masked_first) or after it is taken and the same cr.itm is rewritten.
+ */
+static uint64_t itv_unmasked_around_a_match(bool masked_first)
+{
+    QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
+                               "-m 16M -accel tcg -S "
+                               "-icount shift=4,align=off,sleep=off "
+                               "-device loader,addr=0x2000,cpu-num=0");
+    uint64_t at = 0x2000;
+    uint64_t count;
+
+    qtest_writeq(s, 0x1800, 0x6018);    /* psr.i, psr.ic and the usual bits */
+    qtest_writeq(s, 0x1808, 0x2100);
+    load_const(s, &at, 9, 0x1c60, 0xff);
+    step(s, &at, to_cr(72, 9));                 /* cr.itv */
+    step(s, &at, to_cr(2, 0));                  /* cr.iva = 0 */
+    step(s, &at, adds(5, 0x1800, 0));
+    step(s, &at, ld8(11, 5));
+    step(s, &at, to_cr(16, 11));                /* cr.ipsr */
+    step(s, &at, adds(5, 0x1808, 0));
+    step(s, &at, ld8(12, 5));
+    step(s, &at, to_cr(19, 12));                /* cr.iip */
+    bundle(s, at, 0x11, NOP, NOP, RFI);
+
+    /* The handler (IVA + 0x3000): count, then end the interrupt. */
+    bundle(s, 0x3000, 1, from_cr(20, 65), adds(16, 1, 16), NOP);
+    bundle(s, 0x3010, 1, to_cr(67, 0), NOP, NOP);
+    bundle(s, 0x3020, 1, from_cr(21, 65), NOP, NOP);
+    bundle(s, 0x3030, 0x11, NOP, NOP, RFI);
+
+    at = 0x2100;
+    step(s, &at, adds(16, 0, 0));
+    step(s, &at, m_from_ar(26, 44));            /* r26 = ar.itc */
+    load_const(s, &at, 12, 0x1c40, ITM_100US);
+    step(s, &at, add(10, 26, 12));
+    if (masked_first) {
+        load_const(s, &at, 9, 0x1c68, 0x100ff);
+        step(s, &at, to_cr(72, 9));             /* masked while it passes */
+    }
+    step(s, &at, to_cr(1, 10));                 /* cr.itm: the match */
+    itm_spin(s, &at, 0x1c48, ITM_SPIN_50MS);
+    load_const(s, &at, 9, 0x1c78, 0x100ff);
+    step(s, &at, to_cr(72, 9));                 /* cr.itv masked */
+    if (!masked_first) {
+        step(s, &at, to_cr(1, 10));             /* the same cr.itm */
+    }
+    load_const(s, &at, 9, 0x1c80, 0xff);
+    step(s, &at, to_cr(72, 9));                 /* unmask cr.itv */
+    itm_spin(s, &at, 0x1c58, 200);
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, st8(14, 16));                  /* the interrupts taken */
+    step(s, &at, adds(14, 0x1010, 0));
+    step(s, &at, adds(15, 0x42, 0));
+    step(s, &at, st8(14, 15));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    run_to_marker_at(s, 0x1010);
+    count = qtest_readq(s, 0x1000);
+    qtest_quit(s);
+    return count;
+}
+
+/* A masked cr.itv write after a masked match leaves it for the unmask. */
+static void test_masked_write_after_a_masked_match_keeps_it_for_the_unmask(void)
+{
+    g_assert_cmpuint(itv_unmasked_around_a_match(true), ==, 1);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -8981,6 +9050,8 @@ int main(int argc, char **argv)
                    test_itv_unmasked_after_an_itc_rewind_fires_again);
     qtest_add_func("ia64/itv-unmasked-after-a-new-itm-fires-again",
                    test_itv_unmasked_after_a_new_itm_fires_again);
+    qtest_add_func("ia64/masked-write-after-a-masked-match-keeps-it",
+                   test_masked_write_after_a_masked_match_keeps_it_for_the_unmask);
     qtest_add_func("ia64/alat-io-store-under-icount",
                    test_alat_io_store_under_icount);
     qtest_add_func("ia64/alat-store-fault-does-not-wedge",
