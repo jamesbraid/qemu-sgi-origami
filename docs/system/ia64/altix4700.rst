@@ -33,26 +33,81 @@ else:
   most 12 MiB, mapped at ``0xff400000``; a shorter one reads as erased past its
   end. It is not in ``node0-flash`` (:ref:`altix4700-flash`).
 
-The default processor is ``madison-1600-3m``, an *approximation*: the one real
-4700 whose ``/proc/cpuinfo`` is held (hwloc's ``256ia64-64n2s2c`` test data)
-has family 32, model 1 parts at 1669 MHz. It was checked against the PROM's first
-stage. The stage keys its table on CPUID register 3, and the model's
-``0x1f010504`` is one of the family ``0x1f`` rows it lists (*software
-expectation*, chips ``software/firmware/snprom/images.md``). The stage takes a
-different path when CPUID register 2 holds its simulator marker, and the model
-reads 0 there, found by reading ``target/ia64/arch/system.c``.
+The processors and the model's other small choices are in the table below.
+Each row has the rating this page or the :ref:`Altix 350 page <altix350>` gives
+it. A row marked "not rated" has none on either page. The catalogue offers the
+same three processors (:ref:`altix4700-catalogue`).
 
 .. _altix4700-montecito:
 
-The catalogue also offers ``montecito-9050`` and ``montvale-9140n``, on the
-4700 only, as ``-cpu`` or ``processor=``. Both run at 1.6 GHz, the CPU model's
-processor ratio of 16 on a 100 MHz base. Each processor is one core, so the
-two of the blade are two cores, not two sockets of two
-(the MSR 1182 row of :ref:`altix350`). The
-``montvale-9140n`` has a 9 MiB L3, the figure its entry in
-``target/ia64/cpu.c`` names. The ``montecito-9050`` has 12 MiB of L3 per
-core (24 MiB per chip), the figure Intel publishes for the part. The CPU
-model itself names no L3 size for it.
+.. list-table::
+   :header-rows: 1
+   :widths: 26 14 60
+
+   * - Choice
+     - Rating
+     - Basis
+   * - The default processor is ``madison-1600-3m`` at 1.6 GHz
+     - *approximation*
+     - The one real 4700 whose ``/proc/cpuinfo`` is held (hwloc's
+       ``256ia64-64n2s2c`` test data) has family 32, model 1 parts at 1669 MHz.
+       It was checked against the PROM's first stage. The stage keys its table
+       on CPUID register 3, and the model's ``0x1f010504`` is one of the family
+       ``0x1f`` rows it lists (*software expectation*, chips
+       ``software/firmware/snprom/images.md``). The stage takes a different
+       path when CPUID register 2 holds its simulator marker, and the model
+       reads 0 there, found by reading ``target/ia64/arch/system.c``.
+   * - ``montecito-9050`` and ``montvale-9140n`` are offered on the 4700 only,
+       as ``-cpu`` or ``processor=``
+     - not rated
+     - The catalogue lists both. What the model supplies for them is rated row
+       by row on the :ref:`Altix 350 page <altix350>`. The Debian 7 logins
+       with each are under `Linux`_.
+   * - Both run at 1.6 GHz
+     - not rated
+     - The CPU model's processor ratio of 16 on a 100 MHz base.
+   * - Each processor is one core, so the two of the blade are two cores, not
+       two sockets of two
+     - *approximation*
+     - The MSR 1182 row of :ref:`altix350`.
+   * - ``montvale-9140n`` has a 9 MiB L3
+     - not rated
+     - The figure its entry in ``target/ia64/cpu.c`` names.
+   * - ``montecito-9050`` has 12 MiB of L3 per core, 24 MiB per chip
+     - not rated
+     - The figure Intel publishes for the part. The CPU model itself names no
+       L3 size for it.
+   * - Memory is 2 GiB for each node
+     - *approximation*
+     - SHub 2 memory discovery is not read.
+   * - One compute blade of two processors (``-smp 2``), one base I/O blade and
+       one IRU
+     - *inferred*
+     - Not a printed system; the catalogue entry's row carries the rating
+       (:ref:`altix4700-catalogue`).
+   * - Rack 1, bay 1 and type letter ``c`` in the L1's answers
+     - *approximation*
+     - The guide's own example IRU name, not values derived for this blade
+       (`The L1`_).
+   * - Eight SAS phys, targets 0 to 7
+     - *approximation*
+     - The guide names no phy count (`The base I/O blade`_).
+   * - The first Ethernet port's address from ``emu-id=`` or ``mac=``
+     - *approximation*
+     - The address of a real 4700's blade is *unknown*; an SGI prefix of
+       ``08:00:69`` is *inferred*.
+   * - The BCM5704's PCI revision 0 and chip revision A3
+     - not rated
+     - They are the model's, not the listing's revision ``0x10``.
+   * - The PROM's flash holds ``NoACPIIO`` set to 1
+     - *approximation*
+     - What a real 4700's flash holds is *unknown* (`The flash`_).
+   * - Reset puts ip at ``0xffffffb0``, for the Madison and the Montecito-class
+       types alike
+     - *inferred*
+     - The vector was already the model's choice for the Madison, and the
+       Montecito-class types use it too (`Reset`_; the Altix 350 page's
+       reset vector row).
 
 ``emu-id=`` and ``mac=`` set the address of the first Ethernet port, as on the
 Altix 350. The PROM's EFI NIC driver reads the station address from the
@@ -249,11 +304,12 @@ only an enter method and the SHub 2 only a hold method, so the L1's reset
 action runs before the SHub 2's whichever order the two are registered in
 (*inferred*, from the order the three reset phases run in). The order on a real
 IRU is *unknown*. A reset clears a processor's state whole and puts ip at
-``0xffffffb0``, Madison's reset entry (*inferred*; the vector was already the
-model's choice). A Debian 7 guest's ``reboot`` came back to the login prompt
-in every restart with the :ref:`node memory clear <altix350-sn2-node>` (in model
-runs: 5 of 5 on a 4700, 2 of 2 in another set, and 2 of 2 in a review of this
-change). With the clear disabled the one restart run hung in the PROM with
+``0xffffffb0``, the reset entry of the Madison and of the Montecito-class types
+alike (*inferred*; the vector was already the model's choice, and the Altix 350
+page gives the evidence for both). A Debian 7 guest's ``reboot`` came back to
+the login prompt in every restart with the :ref:`node memory clear
+<altix350-sn2-node>` (in model runs: 5 of 5 on a 4700, 2 of 2 in another set,
+and 2 of 2 in a review of this change). With the clear disabled the one restart run hung in the PROM with
 processor 0 at ``0xff4207b0``.
 
 The PROM's run to the EFI shell
@@ -412,8 +468,10 @@ IRU has one L1 and four NUMAlink 4 routers.
   is listed as the default network, ``eth0``, with the address of ``mac=``; the
   logins above ran without it and the Debian 7 login with it (in a model run).
   The console is the node's L1 line, ``l1``, with no start input.
-- Memory is 2 GiB for each node and the processor is the Madison at 1.6 GHz,
-  both an *approximation*: SHub 2 memory discovery is not read. The L1 serves a
+- Memory is 2 GiB for each node, an *approximation*: SHub 2 memory discovery is
+  not read. The default processor is the Madison at 1.6 GHz, also an
+  *approximation*; ``montecito-9050`` and ``montvale-9140n`` are the other two
+  choices (:ref:`the table above <altix4700-montecito>`). The L1 serves a
   DDR2-style DIMM record so the PROM's bank arithmetic gives 2 GiB (an
   *approximation*; the L1 page has the bytes and the evidence).
 - The disk bus is the base I/O blade's SAS controller, ``scsi.0``, with

@@ -21,9 +21,49 @@ The machine
     -display none -serial stdio
 
 Everything else is the ``altix4700`` machine's, whose code builds both: the
-processor, the refusals, the base I/O blade with its SAS controller and optional
-network card, the L1 answers and their ratings. ``-bios`` fills the flash of
-every compute blade.
+refusals, the base I/O blade with its SAS controller and optional network card,
+the L1 answers and their ratings. ``-bios`` fills the flash of every compute
+blade. The processor is the one exception: the 450 takes only
+``madison-1600-3m``, and ``processor=montecito-9050`` is refused with
+``altix450 takes no processor 'montecito-9050'`` (``tests/qtest/sgi-altix4700-test.c``).
+
+The machine's small choices are in the table below. Each row has the rating the
+page gives it, or the 4700 page when this page points there. A row marked "not
+rated" has none on either page.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 14 60
+
+   * - Choice
+     - Rating
+     - Basis
+   * - The processor is ``madison-1600-3m`` at 1.6 GHz, and it is the only one
+       the 450 takes
+     - *approximation*
+     - The 4700 entry's rating (:ref:`the 4700 table <altix4700-montecito>`).
+       The catalogue lists no other processor for the 450, so the 4700's
+       ``montecito-9050`` and ``montvale-9140n`` are refused.
+   * - Each compute blade has 2 GiB
+     - *approximation*
+     - The 4700 entry's rating for the memory (:ref:`the 4700 table
+       <altix4700-montecito>`).
+   * - One to four compute blades of two processors each, four by default
+     - not rated
+     - Four come first in the catalogue because the machine has four when
+       nothing is asked.
+   * - The base I/O blade is in slot 0 and compute blade N in slot N + 1
+     - not rated
+     - See `The enclosure`_.
+   * - A blade's NI0 goes to the left router and its NI1 to the right one
+     - *inferred*
+     - The link lists of SGI's diagnostic scan test (`The enclosure`_).
+   * - Rack 1 and bay 1, and one L1 for each chip
+     - *approximation*
+     - See `The enclosure`_.
+   * - Each compute blade's console is its own serial port, in slot order
+     - not rated
+     - The PROM's first blade, in slot 1, has the EFI console.
 
 The enclosure
 -------------
@@ -124,6 +164,6 @@ Not modelled
 
 - More than one IRU: the routers' connectors G and H lead out of the enclosure
   and have no cable.
-- Dual-core processors and two-socket blades: a node has two Madisons, as on the
-  :ref:`altix4700`.
+- Dual-core processors and two-socket blades: a node has two Madisons, each one
+  core. The Montecito-class types of the :ref:`altix4700` are not offered here.
 - The enclosure's own L1 controller, and the PCI Express blades.
