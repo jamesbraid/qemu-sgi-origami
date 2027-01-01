@@ -525,6 +525,54 @@ static void test_write_only_msrs_are_accepted(void)
     unlink(trace_file);
 }
 
+/*
+ * MSR 1552 and 1632 to 1635 are Madison registers: a Montecito-class type
+ * keeps what was written, with no completion bit and no discarded write.
+ */
+static void test_msr1552_and_1632_are_madison_only(void)
+{
+    static const struct {
+        const char *type;
+        uint64_t r1632, r1635, r1552;
+    } cases[] = {
+        { "montecito-9050", 0x660, 0x35, 0x50 },
+        { "montvale-9140n", 0x660, 0x35, 0x50 },
+        { "madison-1600-3m", 0, 0, 0x54 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autofree char *args = g_strdup_printf(
+            "-machine none -cpu %s -m 16M "
+            "-accel tcg -S -device loader,addr=0x2000,cpu-num=0",
+            cases[i].type);
+        QTestState *s = qtest_init(args);
+        uint64_t at = 0x2000;
+
+        step(s, &at, adds(10, 4096, 0));
+        step(s, &at, adds(9, 1632, 0));
+        step(s, &at, adds(11, 0x660, 0));
+        step(s, &at, to_msr(9, 11));
+        read_and_store(s, &at);
+        step(s, &at, adds(9, 1635, 0));
+        step(s, &at, adds(11, 0x35, 0));
+        step(s, &at, to_msr(9, 11));
+        read_and_store(s, &at);
+        step(s, &at, adds(9, 1552, 0));
+        step(s, &at, adds(11, 0x50, 0));
+        step(s, &at, to_msr(9, 11));
+        read_and_store(s, &at);
+        bundle(s, at, 1, adds(13, 0x42, 0), adds(10, 4352, 0), NOP);
+        at += 16;
+        bundle(s, at, 1, st8(10, 13), NOP, NOP);
+        bundle(s, at + 16, 0x11, NOP, NOP, branch(0));
+        run_to_marker_at(s, 0x1100);
+        g_assert_cmphex(qtest_readq(s, 0x1000), ==, cases[i].r1632);
+        g_assert_cmphex(qtest_readq(s, 0x1008), ==, cases[i].r1635);
+        g_assert_cmphex(qtest_readq(s, 0x1010), ==, cases[i].r1552);
+        qtest_quit(s);
+    }
+}
+
 static void test_diagnostic_msr_policy(void)
 {
     g_autofree char *trace_file = NULL;
@@ -8900,6 +8948,8 @@ int main(int argc, char **argv)
     qtest_add_func("ia64/madison-pmu-readback", test_madison_pmu_readback);
     qtest_add_func("ia64/msr1552-command-completes",
                    test_msr1552_command_completes);
+    qtest_add_func("ia64/msr1552-and-1632-are-madison-only",
+                   test_msr1552_and_1632_are_madison_only);
     qtest_add_func("ia64/msr1730-training-latch",
                    test_msr1730_training_latch);
     qtest_add_func("ia64/write-only-msrs-accepted",

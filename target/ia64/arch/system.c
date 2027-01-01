@@ -995,7 +995,8 @@ void ia64_system_write_msr(CPUIA64State *env, uint64_t index, uint64_t value)
         return;
     }
     if (index >= IA64_MSR_WRITE_ONLY_FIRST &&
-        index <= IA64_MSR_WRITE_ONLY_LAST) {
+        index <= IA64_MSR_WRITE_ONLY_LAST &&
+        ia64_env_cpu_class(env)->model == IA64_CPU_MODEL_MADISON) {
         trace_ia64_msr_write_accepted(CPU(env_archcpu(env))->cpu_index, index,
                                       value, env->ip);
         return;
@@ -1018,7 +1019,8 @@ void ia64_system_write_msr(CPUIA64State *env, uint64_t index, uint64_t value)
     old = index == IA64_MSR_L3_ENABLE || index == IA64_MSR_PAL520_MODE ?
           ia64_system_peek_msr(env, index) : 0;
     ia64_system_store_msr(env, index, value);
-    if (index == IA64_MSR_CMD1552 && (value & IA64_MSR_CMD1552_START)) {
+    if (index == IA64_MSR_CMD1552 && (value & IA64_MSR_CMD1552_START) &&
+        ia64_env_cpu_class(env)->model == IA64_CPU_MODEL_MADISON) {
         ia64_cache_array_restart(env);
     }
     if (index == IA64_MSR_L3_ENABLE &&
