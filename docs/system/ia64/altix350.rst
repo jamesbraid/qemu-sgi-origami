@@ -1747,6 +1747,19 @@ two processors for a single module. QEMU refuses ``-numa`` ("NUMA is not
 supported by this machine-type"), since the PROM builds its own NUMA
 description from what it discovers.
 
+On an optimised build of trunk ``dca0136e336f`` the acceptance file of each of
+these layouts reached the Linux login with nothing typed: rings of 1 to 8
+modules, and the 16-module single and dual plane, whose console reported 16
+nodes and 32 processors. The 16-module runs took about 83 minutes at host load
+140 to 270 and went silent for about two minutes once or twice on the way,
+in ``Starting udev``, recovering without input (evidence
+``ia64-final-sweep-2026-12-31``). One start of the 7-module ring stopped at the
+PROM's boot menu, its countdown not advancing, in a first attempt whose launch
+command was broken and where nothing had been typed. Eight starts with correct
+commands did not repeat it, and four 6-module control starts passed too
+(``ia64-7module-menu-2026-12-31``), so it is 1 stop in 10 starts and its cause
+is *unknown*.
+
 Each module has its own flash store, ``node0-flash`` to ``node15-flash``.
 Outside qtest a machine of several modules needs every store bound and
 refuses ``-bios``, which fills one flash only, and ``-drive if=pflash`` beside
