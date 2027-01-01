@@ -40,11 +40,23 @@ struct SGIVideoSourceClass {
     /* Frames handed out so far, and a seek back to such a count. */
     uint64_t (*position)(Object *src);
     void (*seek)(Object *src, uint64_t position);
+    /* Optional: pack the frames read from now on, away from the BQL. */
+    void (*pack_ahead)(Object *src, SGIVideoPacking packing);
 };
 
 static inline bool sgi_video_source_signal(Object *src, SGIVideoFormat *fmt)
 {
     return SGI_VIDEO_SOURCE_GET_CLASS(src)->has_signal(src, fmt);
+}
+
+static inline void sgi_video_source_pack_ahead(Object *src,
+                                               SGIVideoPacking packing)
+{
+    SGIVideoSourceClass *sc = SGI_VIDEO_SOURCE_GET_CLASS(src);
+
+    if (sc->pack_ahead) {
+        sc->pack_ahead(src, packing);
+    }
 }
 
 static inline const SGIVideoFrame *sgi_video_source_next(Object *src)

@@ -347,6 +347,7 @@ struct SGIVideoFileSource {
     uint32_t width, height, depth;
     bool loop, lockstep;
     uint32_t lockstep_timeout_ms;
+    int packing;                /* what the board copies, or -1 */
 
     int fd;
     off_t data_start;
@@ -416,6 +417,7 @@ static SrcRead src_read_frame(SGIVideoFileSource *s, SGIVideoFrame **out)
 {
     size_t bytes = sgi_video_frame_bytes(&s->fmt), got;
     g_autofree uint8_t *buf = g_malloc(bytes);
+    int packing;
     SrcRead r;
 
     if (s->y4m) {
@@ -454,6 +456,10 @@ static SrcRead src_read_frame(SGIVideoFileSource *s, SGIVideoFrame **out)
     }
     *out = sgi_video_frame_new(&s->fmt);
     sgi_y4m_frame_get(*out, buf);
+    packing = qatomic_read(&s->packing);
+    if (packing >= 0) {
+        sgi_video_frame_pack(*out, packing);
+    }
     return SRC_OK;
 }
 
@@ -585,6 +591,11 @@ static const SGIVideoFrame *src_next_frame(Object *obj)
     }
     qemu_mutex_unlock(&s->lock);
     return ret;
+}
+
+static void src_pack_ahead(Object *obj, SGIVideoPacking packing)
+{
+    qatomic_set(&SGI_VIDEO_FILE_SOURCE(obj)->packing, packing);
 }
 
 static uint64_t src_position(Object *obj)
@@ -756,6 +767,7 @@ static void src_init(Object *obj)
     s->format = g_strdup("y4m");
     s->rate = g_strdup("30000/1001");
     s->fields = g_strdup("progressive");
+    s->packing = -1;
     object_property_add_uint64_ptr(obj, "frames", &s->delivered,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "repeated", &s->repeated,
@@ -781,6 +793,7 @@ static void src_class_init(ObjectClass *oc, const void *data)
     sc->next_frame = src_next_frame;
     sc->position = src_position;
     sc->seek = src_seek;
+    sc->pack_ahead = src_pack_ahead;
 }
 
 static const TypeInfo video_file_types[] = {

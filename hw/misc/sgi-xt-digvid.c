@@ -1729,8 +1729,9 @@ static bool dm2_in_frame(DM2State *s, unsigned slot)
     g_autofree uint8_t *buf = NULL;
     size_t row;
     unsigned rows;
-    bool bottom_up;
+    bool bottom_up, packed;
 
+    sgi_video_source_pack_ahead(s->in_source, s->packing);
     if (!f) {
         SGIVideoFormat fmt;
 
@@ -1754,11 +1755,20 @@ static bool dm2_in_frame(DM2State *s, unsigned slot)
         dm2_log_short_frame(s, "input", addr - base, start, second, rows,
                             f->fmt.height);
     }
+    packed = f->packed && f->packed_as == s->packing;
+    if (packed && !bottom_up) {
+        dm2_move(s, addr, f->packed, row * rows, true);
+        return true;
+    }
     buf = g_malloc(row * MAX(rows, 1));
     for (unsigned y = 0; y < rows; y++) {
-        sgi_video_pack_row(s->packing, f,
-                           bottom_up ? f->fmt.height - 1 - y : y,
-                           buf + y * row);
+        unsigned from = bottom_up ? f->fmt.height - 1 - y : y;
+
+        if (packed) {
+            memcpy(buf + y * row, f->packed + from * row, row);
+        } else {
+            sgi_video_pack_row(s->packing, f, from, buf + y * row);
+        }
     }
     dm2_move(s, addr, buf, row * rows, true);
     return true;

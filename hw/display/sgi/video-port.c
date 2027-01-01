@@ -49,6 +49,7 @@ void sgi_video_frame_free(SGIVideoFrame *f)
 {
     if (f) {
         g_free(f->y);
+        g_free(f->packed);
         g_free(f);
     }
 }
@@ -332,6 +333,18 @@ void sgi_video_pack_row(SGIVideoPacking p, const SGIVideoFrame *f,
             }
             break;
         }
+    }
+}
+
+void sgi_video_frame_pack(SGIVideoFrame *f, SGIVideoPacking p)
+{
+    size_t row = sgi_video_packed_row_bytes(p, f->fmt.width);
+
+    g_free(f->packed);
+    f->packed = g_malloc(row * f->fmt.height);
+    f->packed_as = p;
+    for (unsigned y = 0; y < f->fmt.height; y++) {
+        sgi_video_pack_row(p, f, y, f->packed + y * row);
     }
 }
 

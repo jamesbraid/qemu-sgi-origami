@@ -19,11 +19,6 @@ typedef struct SGIVideoFormat {
     unsigned depth;             /* 8 or 10 */
 } SGIVideoFormat;
 
-typedef struct SGIVideoFrame {
-    SGIVideoFormat fmt;
-    uint16_t *y, *cb, *cr;      /* chroma planes are width / 2 by height */
-} SGIVideoFrame;
-
 /* Memory layouts of a row (see the DM2 page's Payload): CbYCrY, or RGB. */
 typedef enum SGIVideoPacking {
     SGI_PACK_8,                 /* Cb Y Cr Y, one byte each */
@@ -34,6 +29,13 @@ typedef enum SGIVideoPacking {
     SGI_PACK_444_10,            /* R, G, B, 2 bits, one 32-bit word a pixel */
     SGI_PACK_COUNT
 } SGIVideoPacking;
+
+typedef struct SGIVideoFrame {
+    SGIVideoFormat fmt;
+    uint16_t *y, *cb, *cr;      /* chroma planes are width / 2 by height */
+    uint8_t *packed;            /* its rows as @packed_as, or NULL */
+    SGIVideoPacking packed_as;
+} SGIVideoFrame;
 
 /* The largest raster a guest-set timing record may ask for. */
 #define SGI_VIDEO_MAX_WIDTH 4096
@@ -63,6 +65,8 @@ void sgi_video_unpack_row(SGIVideoPacking p, const uint8_t *src,
 /* A frame of another depth is shifted to the packing's. */
 void sgi_video_pack_row(SGIVideoPacking p, const SGIVideoFrame *f,
                         unsigned y, uint8_t *dst);
+/* Keep all rows packed with the frame, for a board that only copies them. */
+void sgi_video_frame_pack(SGIVideoFrame *f, SGIVideoPacking p);
 
 /* "YUV4MPEG2 ..." and its newline; the caller frees it. */
 char *sgi_y4m_header(const SGIVideoFormat *fmt);

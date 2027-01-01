@@ -501,6 +501,30 @@ static void test_pack_bytes(void)
     sgi_video_frame_free(f8r);
 }
 
+/* A frame packed ahead holds the rows a board would pack itself. */
+static void test_frame_pack(void)
+{
+    SGIVideoFormat fmt = { .width = 8, .height = 4, .rate_num = 30,
+                           .rate_den = 1, .depth = 8 };
+    SGIVideoFrame *f = sgi_video_frame_new(&fmt);
+
+    for (unsigned i = 0; i < 2 * fmt.width * fmt.height; i++) {
+        f->y[i] = (i * 37) & 0xff;
+    }
+    for (int p = 0; p < SGI_PACK_COUNT; p++) {
+        size_t row = sgi_video_packed_row_bytes(p, fmt.width);
+        uint8_t want[64];
+
+        sgi_video_frame_pack(f, p);
+        g_assert_cmpint(f->packed_as, ==, p);
+        for (unsigned y = 0; y < fmt.height; y++) {
+            sgi_video_pack_row(p, f, y, want);
+            g_assert_cmpmem(f->packed + y * row, row, want, row);
+        }
+    }
+    sgi_video_frame_free(f);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -513,6 +537,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-video-port/rgb-10-10-10-2", test_rgb_10_10_10_2);
     g_test_add_func("/sgi-video-port/format-clamp", test_format_clamp);
     g_test_add_func("/sgi-video-port/pack-bytes", test_pack_bytes);
+    g_test_add_func("/sgi-video-port/frame-pack", test_frame_pack);
     g_test_add_func("/sgi-video-port/packing-round-trip",
                     test_packing_round_trip);
     g_test_add_func("/sgi-video-port/y4m-parse-errors", test_y4m_parse_errors);
