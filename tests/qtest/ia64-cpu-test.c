@@ -393,6 +393,41 @@ static void test_msr1176_slice_follows_the_sapic_id(void)
     }
 }
 
+/*
+ * A 1.6 GHz family 0x20 part with a 400 MHz ITC on a 200 MHz bus reads the
+ * multiplier code PAL_B maps to 8 in MSR 1176 bits 31:28 (2 for the 9050's
+ * PAL_B 9.68, 7 for the 9140N's 1.14) and 0 in bits 26:22; other types stay 0.
+ */
+static void test_msr1176_supplies_the_itc_multiplier(void)
+{
+    static const struct { const char *type; uint64_t code; } cases[] = {
+        { "montecito-9050", 2 }, { "montvale-9140n", 7 },
+        { "montecito-9010", 0 }, { "madison-1600-3m", 0 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autofree char *args = g_strdup_printf(
+            "-machine none -cpu %s -m 16M "
+            "-accel tcg -S -device loader,addr=0x2000,cpu-num=0",
+            cases[i].type);
+        QTestState *s = qtest_init(args);
+        uint64_t at = 0x2000;
+
+        step(s, &at, adds(9, 1176, 0));
+        step(s, &at, adds(10, 4096, 0));
+        read_and_store(s, &at);
+        bundle(s, at, 1, adds(13, 0x42, 0), adds(10, 4352, 0), NOP);
+        at += 16;
+        bundle(s, at, 1, st8(10, 13), NOP, NOP);
+        bundle(s, at + 16, 0x11, NOP, NOP, branch(0));
+        run_to_marker_at(s, 0x1100);
+        g_assert_cmphex(qtest_readq(s, 0x1000) >> 28 & 0xf, ==,
+                        cases[i].code);
+        g_assert_cmphex(qtest_readq(s, 0x1000) >> 22 & 0x1f, ==, 0);
+        qtest_quit(s);
+    }
+}
+
 /* The PAL's CPU test needs MSR 1559 bits 26:22 >= 8; the model says 16. */
 static void test_msr1559_clock_ratio(void)
 {
@@ -8465,6 +8500,8 @@ int main(int argc, char **argv)
                    test_msr1559_slice_follows_the_sapic_id);
     qtest_add_func("ia64/msr1176-slice-follows-the-sapic-id",
                    test_msr1176_slice_follows_the_sapic_id);
+    qtest_add_func("ia64/msr1176-itc-multiplier",
+                   test_msr1176_supplies_the_itc_multiplier);
     qtest_add_func("ia64/msr1559-clock-ratio", test_msr1559_clock_ratio);
     qtest_add_func("ia64/madison-cache-array-log",
                    test_madison_cache_array_log);

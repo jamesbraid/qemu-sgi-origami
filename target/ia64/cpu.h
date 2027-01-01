@@ -1464,6 +1464,9 @@ struct IA64CPUClass {
     uint64_t processor_frequency_ratio;
     uint64_t bus_frequency_ratio;
     uint64_t itc_frequency_ratio;
+    /* MSR 1176 bits 31:28, the ITC multiplier code PAL reads, where known. */
+    uint8_t itc_multiplier_code;
+    bool has_itc_multiplier_code;
     uint64_t insertable_page_size_mask;
     uint64_t purgeable_page_size_mask;
     uint8_t itr_count;

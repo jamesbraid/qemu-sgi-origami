@@ -911,15 +911,19 @@ static uint64_t ia64_core_disable_read(uint64_t value)
 /*
  * Approximation: bit 17 reads 1 (r33 bits 2:1 are b20, b19) and bits 20:19
  * hold the slice for SAL_A, which swaps them back; what a part reads is
- * unknown.
+ * unknown. Bits 31:28 hold the ITC multiplier code where the class has one.
  */
 static uint64_t ia64_proc_id_read(IA64CPU *cpu, uint64_t value)
 {
+    IA64CPUClass *icc = IA64_CPU_GET_CLASS(cpu);
     uint64_t slice = (uint64_t)cpu->sapic_id >> 7 & 3;
 
     warn_report_once("ia64: MSR 1176 bits 20:17 carry the slice (an"
                      " approximation: what a part reads is unknown)");
     value &= ~(IA64_MSR_PROC_ID_B19 | IA64_MSR_PROC_ID_B20);
+    if (icc->has_itc_multiplier_code) {
+        value = deposit64(value, 28, 4, icc->itc_multiplier_code);
+    }
     return value | IA64_MSR_PROC_ID_LAYOUT |
            (slice & 1) * IA64_MSR_PROC_ID_B20 |
            (slice >> 1) * IA64_MSR_PROC_ID_B19;
