@@ -1365,6 +1365,69 @@ static void kvm_window_stores(const void *data)
     unlink(shot);
 }
 
+/* KVM queues the cache-operation stores; only the read before each exits. */
+static void kvm_cacheop_stores(const void *data)
+{
+    const Product *p = data;
+    uint8_t code[128] = {
+        0xfa,                                       /* cli */
+        0x66, 0x2e, 0x0f, 0x01, 0x16, 0x00, 0xd0,   /* lgdt %cs:0xd000 */
+        0x0f, 0x20, 0xc0, 0x66, 0x83, 0xc8, 0x01,   /* cr0 |= PE */
+        0x0f, 0x22, 0xc0,
+        0xb8, 0x08, 0x00, 0x8e, 0xd8,               /* ds = flat */
+        0x0f, 0x20, 0xc0, 0x66, 0x83, 0xe0, 0xfe,   /* cr0 &= ~PE */
+        0x0f, 0x22, 0xc0,
+        0x66, 0xbe, 0x40, 0x00, 0x00, 0xc2,         /* mov $0xc2000040,%esi */
+        0x66, 0xbf, 0x48, 0x00, 0x00, 0xc2,         /* mov $0xc2000048,%edi */
+        0x66, 0xbb, 0x07, 0x00, 0x05, 0x00,         /* mov $0x50007,%ebx */
+        0x66, 0xba, 0x60, 0x34, 0x12, 0x00,         /* mov $0x123460,%edx */
+        0x66, 0xb9, 0xe8, 0x03, 0x00, 0x00,         /* mov $1000,%ecx */
+        0x67, 0x66, 0x8b, 0x06,                     /* 1: mov (%esi),%eax */
+        0x67, 0x66, 0x89, 0x1e,                     /* mov %ebx,(%esi) */
+        0x67, 0x66, 0x89, 0x17,                     /* mov %edx,(%edi) */
+        0x66, 0x49, 0x75, 0xf0,                     /* dec %ecx; jnz 1b */
+        0x67, 0x66, 0x8b, 0x06,                     /* mov (%esi),%eax */
+        0x67, 0x66, 0x8b, 0x0f,                     /* mov (%edi),%ecx */
+        0x66, 0x67, 0xa3, 0x10, 0x06, 0x00, 0x00,   /* mov %eax,0x610 */
+        0x67, 0x66, 0x89, 0x0d, 0x14, 0x06, 0x00, 0x00, /* mov %ecx,0x614 */
+        0xb0, 0x0d, 0xa2, 0x00, 0x06, 0xf4,         /* marker, hlt */
+    };
+    static const uint8_t gdtr[] = { 0x0f, 0x00, 0x10, 0xd0, 0xff, 0xff };
+    static const uint8_t gdt[] = {
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0xff, 0xff, 0x00, 0x00, 0x00, 0x93, 0xcf, 0x00,
+    };
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/cacheop.bin", tmp_dir);
+    QTestState *qts;
+    int64_t exits;
+
+    if (!qtest_has_accel("kvm") || access("/dev/kvm", R_OK | W_OK)) {
+        qtest_prereq_missing("KVM", "no usable /dev/kvm");
+        return;
+    }
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + WAKE_BOOT_AT, code, sizeof(code));
+    memcpy(image + WAKE_BOOT_AT + 0x1000, gdtr, sizeof(gdtr));
+    memcpy(image + WAKE_BOOT_AT + 0x1010, gdt, sizeof(gdt));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    qts = qtest_initf("-machine %s " NO_NIC "-accel kvm -bios %s", p->name,
+                      path);
+    for (unsigned i = 0; i < 500 && qtest_readb(qts, 0x600) != 0x0d; i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmphex(qtest_readb(qts, 0x600), ==, 0x0d);
+    /* Three accesses a request are 3000 exits unqueued. */
+    exits = probe_mmio_exits(qts);
+    g_test_message("%" PRId64 " MMIO exits for 1000 requests", exits);
+    g_assert_cmpint(exits, <, 1500);
+    g_assert_cmphex(qtest_readl(qts, 0x610), ==, 0x40007);
+    g_assert_cmphex(qtest_readl(qts, 0x614), ==, 0x123460);
+    qtest_quit(qts);
+    unlink(path);
+}
+
 /* Boot code that stores CPUID.2's EAX..EDX at 0x600 and then a marker. */
 static void cpuid2_boot(const char *machine, const char *accel, uint32_t eax,
                         uint32_t ecx, uint32_t edx)
@@ -1757,6 +1820,7 @@ int main(int argc, char **argv)
         { "pic-in-user-space", pic_in_user_space },
         { "cpuid-fxsr", cpuid_fxsr },
         { "kvm-window-stores", kvm_window_stores },
+        { "kvm-cacheop-stores", kvm_cacheop_stores },
         { "cpuid-leaf2", cpuid_leaf2 },
         { "port61-refresh", port61_refresh_toggles },
         { "two-cmos", two_cmos },

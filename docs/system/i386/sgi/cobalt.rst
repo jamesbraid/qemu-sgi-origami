@@ -291,13 +291,15 @@ The model, each an *approximation*:
   controller delivers the timer's vector to a processor, so that kernels
   that never write the register do not take an endless stream of ticks;
 - under KVM, lets the kernel queue a write to the status register at
-  ``0x20``, and applies it ahead of the next access to any register of the
-  processor block, ahead of the timer's next expiry and before the memory map
-  changes. Under TCG a write applies at once. A period owed at the write is
+  ``0x20`` and to the cache operation registers at ``0x40`` and ``0x48``,
+  and applies them ahead of the next access to any register of the
+  processor block, ahead of the timer's next expiry, before the memory map
+  changes and before the state is saved. Under TCG a write applies at once. A period owed at the write is
   therefore replayed when the queue is applied, not at the write. A read of
   the status register applies a queued write first, so no read sees the bit
   before the write, and the HAL's read after each acknowledgement (table
-  above) finds it applied. Only that register is queued. Whether the
+  above) finds it applied. A read of ``0x40`` or ``0x48`` sees the last
+  request whole. No other register is queued. Whether the
   hardware applies a write at once is *unknown*;
 - holds the line low while the timer mask bit is set;
 - holds only bit 1 in the status register, never sets bit 0 because the

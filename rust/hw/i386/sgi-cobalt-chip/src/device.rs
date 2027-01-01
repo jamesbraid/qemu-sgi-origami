@@ -418,6 +418,9 @@ impl CobaltState {
 
     /// The vmstate fields hold the engine's entry with the others'.
     fn ic_pre_save(&self) -> Result<(), migration::Infallible> {
+        // Queued stores to the processor block belong in the saved registers.
+        // SAFETY: migration saves under the BQL.
+        unsafe { qemu_flush_coalesced_mmio_buffer() };
         let d = self.direct();
         let bit = |v: u32, on: bool| v & !(1 << ENGINE_LINE) | u32::from(on) << ENGINE_LINE;
 
@@ -802,9 +805,15 @@ impl CobaltState {
     fn post_init(&self) {
         self.init_mmio(&self.ic_mr);
         self.init_mmio(&self.cpu_mr);
-        // The tick's acknowledge is write-only, so KVM queues it for the next exit.
-        // SAFETY: `cpu_mr` is initialised and lives as long as the chip.
-        unsafe { memory_region_add_coalescing(self.cpu_mr.as_mut_ptr(), cpu_stat::OFFSET, 4) };
+        // KVM queues these stores for the block's next access, which applies them first.
+        for reg in [
+            cpu_stat::OFFSET,
+            cpu_cacheop_ctl::OFFSET,
+            cpu_cacheop_addr::OFFSET,
+        ] {
+            // SAFETY: `cpu_mr` is initialised and lives as long as the chip.
+            unsafe { memory_region_add_coalescing(self.cpu_mr.as_mut_ptr(), reg, 4) };
+        }
         self.init_mmio(&self.mc_mr);
         self.init_gpio_in(LINES as u32, CobaltState::set_line);
     }
