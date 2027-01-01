@@ -64,19 +64,30 @@ same three processors (:ref:`altix4700-catalogue`).
        by row on the :ref:`Altix 350 page <altix350>`. The Debian 7 logins
        with each are under `Linux`_.
    * - Both run at 1.6 GHz
-     - not rated
-     - The CPU model's processor ratio of 16 on a 100 MHz base.
+     - *established*
+     - Intel's Dual-Core Itanium 9000 and 9100 datasheet (314054-002), the
+       product list on its cover (chips ``devices/montecito/README.md``).
+   * - The CPU model reaches 1.6 GHz with a processor ratio of 16 on a
+       100 MHz base
+     - *approximation*
+     - It reproduces the clock. The datasheet sets the ratio from pins at
+       reset and has no table for these parts, so the real bus clock and
+       ratio are *unknown*.
    * - Each processor is one core, so the two of the blade are two cores, not
        two sockets of two
      - *approximation*
      - The MSR 1182 row of :ref:`altix350`.
-   * - ``montvale-9140n`` has a 9 MiB L3
-     - not rated
-     - The figure its entry in ``target/ia64/cpu.c`` names.
-   * - ``montecito-9050`` has 12 MiB of L3 per core, 24 MiB per chip
-     - not rated
-     - The figure Intel publishes for the part. The CPU model itself names no
-       L3 size for it.
+   * - ``montecito-9050`` has 24 MiB of L3 and ``montvale-9140n`` 18 MiB, for
+       each chip
+     - *established*
+     - The product list on the cover of the same datasheet. The model's entry
+       for the 9140N in ``target/ia64/cpu.c`` names 9 MiB of L3 and 18 MiB
+       for the package. It names no L3 size for the 9050.
+   * - That is 12 MiB for each core of the ``montecito-9050`` and 9 MiB for
+       each core of the ``montvale-9140n``
+     - *inferred*
+     - The datasheet says each core has its own L3, so the chip's total is
+       split between its two cores.
    * - Memory is 2 GiB for each node
      - *approximation*
      - SHub 2 memory discovery is not read.
@@ -96,9 +107,20 @@ same three processors (:ref:`altix4700-catalogue`).
      - *approximation*
      - The address of a real 4700's blade is *unknown*; an SGI prefix of
        ``08:00:69`` is *inferred*.
-   * - The BCM5704's PCI revision 0 and chip revision A3
-     - not rated
-     - They are the model's, not the listing's revision ``0x10``.
+   * - The BCM5704's PCI revision is ``0x00``, which is stepping A0
+     - *approximation*
+     - Table 2 of Broadcom's 57XX Host Programmer Interface Specification
+       (PG105, 01/29/08) is *established*: PCI revisions ``0x00`` to
+       ``0x03`` are steppings A0 to A3 and ``0x10`` is B0. So the model's
+       ``0x00`` is A0, and the listing's ``0x10`` is B0. Which stepping a
+       real 4700 blade carries is *unknown*; the only hint is the
+       listing (`The base I/O blade`_).
+   * - The BCM5704's chip id is ``0x2003``, which is stepping A3
+     - *approximation*
+     - The same table gives chip ids ``0x2000`` to ``0x2003`` for A0 to A3
+       and ``0x2100`` for B0 (*established*). The model's PCI revision says A0
+       and its chip id says A3, so the two do not agree. The ``tg3`` driver
+       takes the part from the chip id.
    * - The PROM's flash holds ``NoACPIIO`` set to 1
      - *approximation*
      - What a real 4700's flash holds is *unknown* (`The flash`_).
@@ -281,8 +303,11 @@ The BCM5704 is fitted when a ``-nic`` names it, and takes the first port::
 
 A second ``-nic user,model=bcm570x`` connects the second port; with one
 ``-nic``, QEMU warns that ``bcm570x.1`` has no peer (:ref:`sgi-bcm570x-5704`).
-The PCI revision (0) and chip revision (A3) are the
-model's, not the listing's revision ``0x10``.
+The model reports PCI revision ``0x00`` and chip id ``0x2003``. Table 2 of
+Broadcom's PG105 (*established*) reads them as stepping A0 and A3, and the
+listing's revision ``0x10`` as B0. The stepping of a real blade is *unknown*,
+so the model's two values are each an *approximation* (:ref:`the table above
+<altix4700-montecito>`).
 
 The PCI-X bridge, and with it USB and IDE, is not fitted.
 The 4700's PCI Express blades put a TIOCE behind the TIO in place of the
