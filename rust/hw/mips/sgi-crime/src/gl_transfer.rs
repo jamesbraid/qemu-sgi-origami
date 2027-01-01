@@ -543,6 +543,15 @@ fn normalize(o: &Output, source: u32) -> [i64; 4] {
     })
 }
 
+/// Whether a copy stores what the packer would: 8-bit components unblended,
+/// which dithering leaves alone.
+fn plain(src: &Output, dst: &Output, draw: u32, operation: u32) -> bool {
+    src.format == RGBA8888
+        && matches!(dst.format, RGBA8888 | RGB8888)
+        && operation == 3
+        && draw & DRAW_BLEND == 0
+}
+
 /// A validated command: its endpoints and the walk over source and destination.
 struct Plan {
     src: Output,
@@ -869,14 +878,30 @@ fn map_pixels<P: RamPort>(
     Ok((pixels, ids))
 }
 
-/// A drawn pixel whose source and destination are each one run of RAM.
+/// Drawn pixels of a row whose sources and destinations are each one run of
+/// RAM, under one mask.
 struct Placed {
-    /// RAM identities.
+    /// RAM identities of the first pixel.
     source: u64,
     destination: u64,
     mask: u32,
     x: u16,
     y: u16,
+    /// Pixels in the run: columns, sources and destinations all consecutive.
+    count: u16,
+}
+
+impl Placed {
+    /// Whether `next` extends this run of `from` and `to` byte pixels.
+    fn continues(&self, next: &Self, (from, to): (u32, u32)) -> bool {
+        let n = u64::from(self.count);
+
+        self.mask == next.mask
+            && self.y == next.y
+            && u32::from(self.x) + u32::from(self.count) == u32::from(next.x)
+            && self.source + n * u64::from(from) == next.source
+            && self.destination + n * u64::from(to) == next.destination
+    }
 }
 
 /// Where one endpoint's pixels lie in RAM, asking the host once a page or tile.
@@ -945,6 +970,8 @@ fn place<P: RamPort>(
         tlbs,
         page: None,
     });
+    // Outside a download a 32-bit pixel's lanes do not depend on its column.
+    let every = (!plan.download && plan.dst.bytes == 4).then(|| plan.mask(p, 0, 0));
 
     for r in 0..plan.height {
         for c in 0..g.width {
@@ -958,17 +985,24 @@ fn place<P: RamPort>(
             if !plan.visible(draw, x, y) {
                 continue;
             }
-            let mask = plan.mask(p, x, destination);
+            let mask = every.unwrap_or_else(|| plan.mask(p, x, destination));
             if mask == 0 {
                 continue;
             }
-            pixels.push(Placed {
+            let next = Placed {
                 source: sources.find(port, tiles, source, from)?,
                 destination: destinations.find(port, tiles, destination, (x, y))?,
                 mask,
                 x: x as u16,
                 y: y as u16,
-            });
+                count: 1,
+            };
+            match pixels.last_mut() {
+                Some(run) if run.continues(&next, (plan.src.bytes, plan.dst.bytes)) => {
+                    run.count += 1;
+                }
+                _ => pixels.push(next),
+            }
         }
     }
     Some(pixels)
@@ -986,20 +1020,26 @@ fn prove_unaliased(plan: &Plan, pixels: &[Placed]) -> Option<()> {
         let lanes = (0..n).fold(0u8, |bits, b| {
             bits | u8::from((pixel.mask >> (8 * (n - 1 - b))) & 255 != 0) << b
         });
+        let bytes = u64::from(n) * u64::from(pixel.count);
         let twice = if lanes == (1 << n) - 1 {
-            match drawn_run.push(pixel.destination, u64::from(n)) {
+            match drawn_run.push(pixel.destination, bytes) {
                 Some((at, len)) => drawn.insert_range(at, len)?,
                 None => false,
             }
         } else {
-            drawn.insert_bits(pixel.destination, lanes)?
+            let mut seen = false;
+
+            for i in 0..u64::from(pixel.count) {
+                seen |= drawn.insert_bits(pixel.destination + i * u64::from(n), lanes)?;
+            }
+            seen
         };
 
         if twice {
             return None;
         }
         if linear {
-            if let Some((at, len)) = held_run.push(pixel.destination, u64::from(n)) {
+            if let Some((at, len)) = held_run.push(pixel.destination, bytes) {
                 held.insert_range(at, len)?;
             }
         }
@@ -1016,7 +1056,9 @@ fn prove_unaliased(plan: &Plan, pixels: &[Placed]) -> Option<()> {
         held.insert_range(at, len)?;
     }
     for pixel in pixels {
-        if let Some((at, len)) = read_run.push(pixel.source, u64::from(plan.src.bytes)) {
+        let bytes = u64::from(plan.src.bytes) * u64::from(pixel.count);
+
+        if let Some((at, len)) = read_run.push(pixel.source, bytes) {
             if held.contains_range(at, len) {
                 return None;
             }
@@ -1039,33 +1081,42 @@ fn draw_in_place<P: RamPort>(
     let (from, to) = (plan.src.bytes as usize, plan.dst.bytes as usize);
     let (packer, mut stored) = (color::Packer::new(&plan.dst, p), Run::default());
     let mut result = Ok(());
+    let copy = plain(&plan.src, &plan.dst, p[DRAWMODE] as u32, plan.operation);
 
-    for pixel in pixels {
-        let (Some(source), Some(old)) = (
-            ram.read_pixel(pixel.source, from),
-            ram.read_pixel(pixel.destination, to),
-        ) else {
-            result = Err(Refused::Fail(READ_FAILED));
-            break;
-        };
-        let mut source = source >> plan.src.shift;
+    'runs: for run in pixels {
+        for i in 0..run.count {
+            let source_at = run.source + u64::from(i) * from as u64;
+            let destination_at = run.destination + u64::from(i) * to as u64;
+            let (Some(source), Some(old)) = (
+                ram.read_pixel(source_at, from),
+                ram.read_pixel(destination_at, to),
+            ) else {
+                result = Err(Refused::Fail(READ_FAILED));
+                break 'runs;
+            };
+            let mut source = source >> plan.src.shift;
 
-        if plan.abgr {
-            source = source.swap_bytes();
-        }
-        let packed = packer.pack(
-            &normalize(&plan.src, source),
-            old,
-            (u32::from(pixel.x), u32::from(pixel.y)),
-        );
-        let new = (old & !pixel.mask) | (rop(plan.operation, packed, old) & pixel.mask);
+            if plan.abgr {
+                source = source.swap_bytes();
+            }
+            let new = if copy {
+                (old & !run.mask) | (source & run.mask)
+            } else {
+                let packed = packer.pack(
+                    &normalize(&plan.src, source),
+                    old,
+                    (u32::from(run.x) + u32::from(i), u32::from(run.y)),
+                );
+                (old & !run.mask) | (rop(plan.operation, packed, old) & run.mask)
+            };
 
-        if !ram.write_pixel(pixel.destination, to, new) {
-            result = Err(Refused::Fail(WRITE_FAILED));
-            break;
-        }
-        if let Some((at, len)) = stored.push(pixel.destination, to as u64) {
-            port.mark(at, len);
+            if !ram.write_pixel(destination_at, to, new) {
+                result = Err(Refused::Fail(WRITE_FAILED));
+                break 'runs;
+            }
+            if let Some((at, len)) = stored.push(destination_at, to as u64) {
+                port.mark(at, len);
+            }
         }
     }
     if let Some((at, len)) = stored.take() {
@@ -1816,6 +1867,128 @@ mod tests {
 
         assert_eq!(outcome, Outcome::Fail(PLAN_ALLOCATION));
         assert!(rig.board.writes.is_empty());
+    }
+
+    /// A large upload goes as long runs, cut where RAM, a mask or the columns
+    /// break them, and stores what the byte-by-byte path stores.
+    #[test]
+    fn a_large_upload_in_runs_matches_the_byte_by_byte_one() {
+        /// A screen mask over column 200.
+        const HOLE: u64 = 200 << 48 | 201 << 16 | 2047;
+        // Each case changes the upload; the number is the runs it then makes.
+        let cases: [(fn(&mut Rig), usize); 6] = [
+            (|_| {}, 200),
+            // Page 1 elsewhere cuts two rows in the middle of a tile.
+            (|r| r.page(0, 1, 0xb0, 0), 202),
+            (
+                |r| {
+                    r.p[CLIPMODE] = 1 << 5;
+                    r.p[SCRMASK] = HOLE;
+                },
+                240,
+            ),
+            // Byte enables that leave out alpha.
+            (|r| r.p[DRAWMODE] = 3 << 21 | 0x70, 200),
+            // Dithered to five bits, where the column decides the value.
+            (
+                |r| {
+                    r.p[BUFMODE_DST] = argb1555(0);
+                    r.p[DRAWMODE] |= 1 << 8;
+                },
+                120,
+            ),
+            // Two-byte pixels take lanes by column: every other one is masked.
+            (
+                |r| {
+                    r.p[BUFMODE_DST] = argb1555(0);
+                    r.p[DRAWMODE] = 3 << 21 | 0x60;
+                },
+                12_000,
+            ),
+        ];
+        let large = |set: fn(&mut Rig)| {
+            let mut rig = Rig::new();
+
+            for page in 0..24 {
+                rig.page(0, page, 0x80 + page as u32, 0);
+            }
+            for tx in 0..5 {
+                rig.tile(0, (tx, 0), tx as u16);
+            }
+            rig.rect((0, 0), (599, 39));
+            rig.p[XFER_SRC_ADDR] = 0;
+            set(&mut rig);
+            rig
+        };
+
+        for (n, (set, runs)) in cases.into_iter().enumerate() {
+            let (mut slow, mut fast) = (large(set), large(set));
+            fast.board.direct = true;
+
+            slow.ok();
+            fast.ok();
+            assert!(fast.board.ram == slow.board.ram, "case {n}");
+            assert!(fast.board.writes.is_empty() && !fast.board.marks.is_empty());
+
+            let tlbs = Tlbs {
+                render: &fast.render,
+                linear: &fast.linear,
+                texture: &[0; 28],
+                clip: &fast.clip,
+            };
+            let plan = validate(&fast.p, None).ok().unwrap();
+            let mut tiles = Tiles::new(&mut fast.board).unwrap();
+            let placed = place(&mut fast.board, &tlbs, &fast.p, &plan, &mut tiles).unwrap();
+
+            assert_eq!(placed.len(), runs, "case {n}");
+        }
+    }
+
+    /// A plain transfer's packer returns its input. Among unblended formats the
+    /// others change it, but for five bits to five, which stays on the packer.
+    #[test]
+    fn plain_transfers_are_ones_the_packer_leaves_unchanged() {
+        let split = u64::from(2u32 << 8 | 2 << 4 | 1 << 2 | 2);
+        let modes = [
+            rgba(0),
+            rgba(0) ^ 0x30,
+            rgba(BANK_A),
+            argb1555(0),
+            split,
+            split | 1,
+        ];
+        // Every byte in every channel, then mixed words.
+        let values: Vec<u32> = (0..=255)
+            .map(|b| b * 0x0101_0101)
+            .chain((1..20_000).map(|i: u32| i.wrapping_mul(0x9e37_79b9)))
+            .collect();
+        let mut copies = 0;
+
+        for src in modes.iter().filter_map(|&m| endpoint(m as u32, true)) {
+            for dst in modes.iter().filter_map(|&m| endpoint(m as u32, false)) {
+                for draw in [0, 1u32 << 8] {
+                    let mut p = [0; WORDS];
+                    p[DRAWMODE] = u64::from(draw);
+                    let packer = color::Packer::new(&dst, &p);
+                    let unchanged = values.iter().enumerate().all(|(i, &v)| {
+                        let at = (i as u32 % 4, i as u32 / 4 % 4);
+
+                        packer.pack(&normalize(&src, v), !v, at) == v
+                    });
+
+                    if plain(&src, &dst, draw, 3) {
+                        copies += 1;
+                        assert!(unchanged, "{src:?} {dst:?} {draw:x}");
+                    } else if (src.format == ARGB1555) != (dst.format == ARGB1555) {
+                        assert!(!unchanged, "{src:?} {dst:?} {draw:x}");
+                    }
+                    assert!(!plain(&src, &dst, draw | DRAW_BLEND, 3));
+                    assert!(!plain(&src, &dst, draw, 6));
+                }
+            }
+        }
+        // Sources rgba twice, to rgba twice and rgb, dithered or not.
+        assert_eq!(copies, 12);
     }
 
     /// Random commands over few frames, so that many overlap or miss RAM: in
