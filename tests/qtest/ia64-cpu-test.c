@@ -6499,6 +6499,95 @@ static void test_probe_access_rights(void)
     g_assert_cmpuint(prog_check(p), ==, 0);
 }
 
+#define PSR_I (UINT64_C(1) << 14)
+#define PSR_PK (UINT64_C(1) << 15)
+
+/* M35 mov psr.l = r2 and M36 mov r1 = psr, each with the srlz.d it needs. */
+static void mov_to_psr_l(Prog *p, unsigned r2)
+{
+    emit(p, 'M', m42(0x2d, 0, r2));
+    emit(p, 'M', SRLZ_D);
+}
+
+static uint64_t mov_from_psr(unsigned r1)
+{
+    return (UINT64_C(1) << 37) | (UINT64_C(0x25) << 27) | ((uint64_t)r1 << 6);
+}
+
+/* dest = psr ^ bits (A1 xor: x2b 3); clobbers r21 and r22. */
+static void flipped_psr(Prog *p, unsigned dest, uint64_t bits)
+{
+    emit(p, 'M', mov_from_psr(21));
+    movi(p, 22, bits);
+    emit(p, 'M', alu_and(dest, 21, 22) | (UINT64_C(3) << 27));
+}
+
+/* 0x20003000 has protection key 5, which pkr[1] write-disables. */
+static void keyed_page(Prog *p)
+{
+    movi(p, 3, 0);
+    movi(p, 2, 1);
+    emit(p, 'M', m42(3, 3, 2));
+    movi(p, 3, 1);
+    movi(p, 2, (5 << 8) | 3);
+    emit(p, 'M', m42(3, 3, 2));
+    insert_data(p, 0x20003000, PTE_BASE(0x503000, 2, 0), 12 | (5 << 6), 2);
+}
+
+/* With psr.pk on, a load that caches the page must not let a store through. */
+static void run_key_write_after_load(bool flip_psr_i)
+{
+    Prog *p = prog_new();
+
+    install_handler(p, 0x5100);
+    data_translation_on(p, keyed_page);
+    movi(p, 12, 0x20003000);
+    movi(p, 14, 0x22);
+    flipped_psr(p, 20, PSR_PK);
+    flipped_psr(p, 23, PSR_PK | PSR_I);
+    mov_to_psr_l(p, 20);
+    emit(p, 'M', ld8(11, 12));
+    if (flip_psr_i) {
+        mov_to_psr_l(p, 23);
+    }
+    emit(p, 'M', st8(12, 14));
+    expect_fault(p, 0);
+    emit(p, 'M', ld8(11, 12));
+    store_gr(p, 11, 0, "the write-disabled store changes nothing");
+    g_assert_cmpuint(prog_check(p), ==, 0);
+}
+
+static void test_key_write_disable_survives_a_load(void)
+{
+    run_key_write_after_load(false);
+}
+
+/* Flipping psr.i alone does not flush; the cached page must still fault. */
+static void test_key_write_disable_survives_mov_psr_i(void)
+{
+    run_key_write_after_load(true);
+}
+
+/* A store cached with psr.pk 0 must fault once mov psr.l sets psr.pk. */
+static void test_mov_psr_pk_applies_to_a_cached_page(void)
+{
+    Prog *p = prog_new();
+
+    install_handler(p, 0x5100);
+    data_translation_on(p, keyed_page);
+    movi(p, 12, 0x20003000);
+    movi(p, 13, 0x11);
+    movi(p, 14, 0x22);
+    flipped_psr(p, 20, PSR_PK);
+    emit(p, 'M', st8(12, 13));
+    mov_to_psr_l(p, 20);
+    emit(p, 'M', st8(12, 14));
+    expect_fault(p, 0);
+    emit(p, 'M', ld8(11, 12));
+    store_gr(p, 11, 0x11, "the write-disabled store changes nothing");
+    g_assert_cmpuint(prog_check(p), ==, 0);
+}
+
 /* ptc.g, ptc.ga (Vol. 3 p. 3:226): as ptc.l here; reuses its sequence. */
 static void run_ptc_global(unsigned x6, uint64_t purge_va, uint64_t *mapped,
                            uint64_t *missed)
@@ -8468,6 +8557,12 @@ int main(int argc, char **argv)
     qtest_add_func("ia64/ip-hints-and-cache-flush",
                    test_ip_hints_and_cache_flush);
     qtest_add_func("ia64/probe-access-rights", test_probe_access_rights);
+    qtest_add_func("ia64/key-write-disable-survives-a-load",
+                   test_key_write_disable_survives_a_load);
+    qtest_add_func("ia64/key-write-disable-survives-mov-psr-i",
+                   test_key_write_disable_survives_mov_psr_i);
+    qtest_add_func("ia64/mov-psr-pk-applies-to-a-cached-page",
+                   test_mov_psr_pk_applies_to_a_cached_page);
     qtest_add_func("ia64/single-step-trap-reports-the-completed-slot",
                    test_single_step_trap_reports_the_completed_slot);
     qtest_add_func("ia64/ptc-g-and-ptc-ga-purge",

@@ -297,6 +297,21 @@ static int ia64_tlb_prot_for_pte(CPUIA64State *env, uint64_t pte, uint8_t perm,
     return ia64_tlb_prot_for_pte_psr(pte, perm, is_ifetch, env->psr);
 }
 
+/* Later accesses skip tlb_fill, so cache only what the key also permits. */
+static int ia64_tlb_data_prot_for_key(CPUIA64State *env, uint32_t key,
+                                      bool is_rse, int prot)
+{
+    if (ia64_key_exception_for_access(env, key, IA64_TLB_R, false, is_rse) !=
+        IA64_EXCP_NONE) {
+        prot &= ~PAGE_READ;
+    }
+    if (ia64_key_exception_for_access(env, key, IA64_TLB_W, false, is_rse) !=
+        IA64_EXCP_NONE) {
+        prot &= ~PAGE_WRITE;
+    }
+    return prot;
+}
+
 static void ia64_record_suppressed_tlb_fill(CPUIA64State *env, vaddr addr,
                                             int mmu_idx)
 {
@@ -499,6 +514,10 @@ static bool ia64_cpu_tlb_fill(CPUState *cs, vaddr addr, int size,
             if (!is_ifetch && !probe) {
                 ia64_mmu_data_access(&cpu->env, addr, size, true);
             }
+            if (!is_ifetch) {
+                prot = ia64_tlb_data_prot_for_key(&cpu->env, entry->key,
+                                                  is_rse, prot);
+            }
             ia64_tlb_set_entry_page(cs, addr, pa, entry->ps, prot, mmu_idx,
                                     ia64_pte_memory_speculation(entry->pte),
                                     (entry->pte >> 2) & 7);
@@ -546,6 +565,8 @@ static bool ia64_cpu_tlb_fill(CPUState *cs, vaddr addr, int size,
             if (!probe) {
                 ia64_mmu_data_access(&cpu->env, addr, size, true);
             }
+            prot = ia64_tlb_data_prot_for_key(
+                &cpu->env, new_entry ? new_entry->key : key, is_rse, prot);
             ia64_tlb_set_entry_page(
                 cs, addr, pa, page_size, prot, mmu_idx,
                 ia64_pte_memory_speculation(new_entry ? new_entry->pte : pte),
