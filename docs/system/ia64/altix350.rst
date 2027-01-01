@@ -938,12 +938,14 @@ the model, on a wall-clock-driven clock, can take thousands of ticks between
 those instructions (in a model run under host load). So a write of the ITC arms the
 match from the value written, not from the clock after the write; a write of
 ``cr.itm`` that the ITC has already passed arms nothing, except one
-the ITC passed by 100 ms or less, which raises the interrupt once (see the
-``cr.itm`` row of the :ref:`Altix 3000 page <altix3000>`); and a
+the ITC passed by 100 ms or less, which raises the interrupt once, as does a
+``cr.itv`` write that unmasks the timer for a match not yet raised (see the
+``cr.itm`` and ``cr.itv`` rows of the :ref:`Altix 3000 page <altix3000>`); and a
 read of ``ar.itc`` that returns a value at or past an armed match raises the
 interrupt before it returns, ends its translation block so the interrupt is
 taken before the next bundle, and disarms the match until the next write of
-``cr.itm`` or the ITC. The QEMU timer is the backstop. The hardware rule for a
+``cr.itm`` or the ITC, which the ``cr.itv`` repair honours too. The QEMU timer
+is the backstop. The hardware rule for a
 match the ITC has passed is *unknown*. Under ``-icount shift=0,sleep=off`` at
 ``-smp 1`` the stock PROM reached the EFI boot selection countdown (3 seconds
 of 10 left) when a 580 second wall limit ended the run; it did not reach the
@@ -1173,10 +1175,10 @@ rating, the evidence for and against and what would settle it.
      - ``arch/alat.c``
      - Approximation. For: the manual gives the priority (same register, first invalid, then an approximately FIFO pointer) and the PAL's tests never need the third step. Against: the manual names two advancing pointers, one for each of ports M0 and M1; the model has one because it has no ports; the advance rule is unknown.
      - The pointer rule from a test on a part.
-   * - The ITC is the virtual clock at the CPU type's ITC frequency (1.6 GHz for the Madison, a quarter of the core clock for the Montecito and Montvale types; see Guest time); a write of the ITC arms the interval timer from the value written, a read at or past an armed match raises the interrupt before it returns, and a ``cr.itm`` write the ITC has passed by more than 100 ms arms nothing, while one passed by 100 ms or less raises the interrupt once (Altix 3000 page, ``cr.itm`` row)
+   * - The ITC is the virtual clock at the CPU type's ITC frequency (1.6 GHz for the Madison, a quarter of the core clock for the Montecito and Montvale types; see Guest time); a write of the ITC arms the interval timer from the value written, a read at or past an armed match raises the interrupt before it returns, and a ``cr.itm`` write, or a ``cr.itv`` write that unmasks the timer, with the ITC past the match by more than 100 ms arms nothing, while one past it by 100 ms or less raises the interrupt once unless that match was already raised (Altix 3000 page, ``cr.itm`` and ``cr.itv`` rows)
      - ``arch/interrupt.c``, ``translate/gen-system.c``
-     - Approximation. For: the PAL programs the ITC and ``cr.itm`` 100 ticks ahead, rewinds the ITC and requires exactly one delivery (PAL_B 5.73 at ``0xffeebde0``), which silicon covers in a few cycles and a wall-clock-driven clock does not; measured from the clock after the write, the rewind armed nothing under host load and the PAL stalled in its halt at ``0xffe7f100``. A guest that delivers the interrupt on a read is indistinguishable from one that takes it a few instructions later. Against: the hardware rule for a match the ITC has passed is unknown, so an OS that deliberately writes a value less than 100 ms behind may get an interrupt silicon would not give; without ``-icount`` the guest executes far slower than the clock, so a 2.6.5 kernel logs ``Oops: timer tick before it's due``.
-     - A measured gap between the ITC read and the ``cr.itm`` write on a part, or a description of the PAL test.
+     - Approximation. For: the PAL programs the ITC and ``cr.itm`` 100 ticks ahead, rewinds the ITC and requires exactly one delivery (PAL_B 5.73 at ``0xffeebde0``), which silicon covers in a few cycles and a wall-clock-driven clock does not; measured from the clock after the write, the rewind armed nothing under host load and the PAL stalled in its halt at ``0xffe7f100``. A guest that delivers the interrupt on a read is indistinguishable from one that takes it a few instructions later. Against: the hardware rule for a match the ITC has passed is unknown, so an OS that deliberately writes a value less than 100 ms behind, or unmasks ``cr.itv`` that soon after the ITC passed an unraised match, may get an interrupt silicon would not give; without ``-icount`` the guest executes far slower than the clock, so a 2.6.5 kernel logs ``Oops: timer tick before it's due``.
+     - A measured gap between the ITC read and the ``cr.itm`` write on a part, or a description of the PAL test; for the ``cr.itv`` repair, what a part raises when ``cr.itv`` is unmasked after the ITC passed ``cr.itm``.
    * - A range tag write with state 3 puts 256 KiB of zero-filled RAM at the tag's address for one CPU, and clearing the MSR 1504 enable bits drops it with no write-back
      - ``arch/cache-array.c``
      - Approximation. For: the PROM's table builder races on shared RAM and faults with two CPUs, and with private ways both reach the shell. Against: the meaning of state 3, write-back at disable and coherence with other CPUs are unknown, and the 24 ways, created when the CPU realizes (6 MiB of lazily committed host memory per CPU), assume a 6 MiB part.
@@ -2433,8 +2435,9 @@ does.
    * - Hardware rule for a ``cr.itm`` match the ITC has already passed
      - *unknown*
      - No source. Reached: the self-test writes a past match (row above). The
-       model raises one interrupt for a match up to 100 ms behind the ITC
-       and arms nothing for an older one (:ref:`Altix 3000 page <altix3000>`);
+       model raises one interrupt for a match up to 100 ms behind the ITC, at
+       a ``cr.itm`` write or at a ``cr.itv`` write that unmasks the timer, and
+       arms nothing for an older one (:ref:`Altix 3000 page <altix3000>`);
        chips
        ``software/firmware/snprom/smp-and-timers.md`` names an
        interrupt that fires while the ITC is past ``cr.itm`` as the

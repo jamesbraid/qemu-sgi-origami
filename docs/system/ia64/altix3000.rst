@@ -734,10 +734,32 @@ unless a commit is named; its ``software/firmware/snprom/numalink-neighbours.md`
        bound is the model's choice: in a four-processor boot trace 753 of 5454 kernel
        ticks fired more than 4 ms late, 6 of them more than 100 ms. Not raised: a write
        further behind, a write at or behind an ITC the guest has already read, a rewrite
-       of the same value, and a masked ``cr.itv``. With the change, 40 of 40 Bx2 starts
-       on the same setup reached ``Brought up 8 CPUs``; at the old rate of about 1 in 12
-       that would happen 3% of the time, and it says nothing about rarer stops.
+       of the same value, and a masked ``cr.itv`` (the next row covers the unmask). With
+       the change, 40 of 40 Bx2 starts on the same setup reached ``Brought up 8 CPUs``; at
+       the old rate of about 1 in 12 that would happen 3% of the time, and it says
+       nothing about rarer stops.
      - a silicon trace of ``cr.itm`` written after the ITC passed it
+   * - A ``cr.itv`` write that unmasks the timer, with the ITC at most 100 ms past a
+       ``cr.itm`` match that has not been raised, raises the timer interrupt once
+     - *approximation*
+     - The PROM's countdown writes ``ar.itc``, then ``cr.itm`` ``0xf42400`` with ``cr.itv``
+       masked, then ``cr.itv`` ``0xef``, which unmasks it. On silicon the gap between the
+       writes is a few cycles; the model's ITC follows host time. A model trace of one
+       stopped Bx2 start (2 host CPUs for 8 vCPUs) shows CPU 0 making these writes with
+       the ITC already past ``0xf42400`` at both the ``cr.itm`` and the ``cr.itv`` write
+       (the first by 3.0 ms), nothing armed, and the countdown staying at ``7`` (QEMU
+       commit ``b1c0bbff9013``). The trace slowed the timer setup, so the unperturbed
+       1-in-60 stop is not shown to have the same ITC: the mechanism is the best
+       supported, not proven, and no run shows that the repair cures that stop. The
+       bound and the guard on a match the guest has seen the ITC pass are those of the
+       row above. Not raised: a write further behind, a write at or behind an ITC the
+       guest has already read or written, a ``cr.itv`` write that leaves the timer
+       masked or finds it unmasked, and a match already raised. A raised match stays
+       spent until ``cr.itm`` is written with another value or the ITC is written, so a
+       guest that masks and unmasks ``cr.itv`` after taking a tick gets no second one.
+       One traced Debian 7 boot on the 3300 (4 CPUs on 2 host CPUs) raised 380,553
+       matches, 1 of them with no arm before it (a repair), and none twice.
+     - a silicon trace of ``cr.itv`` unmasked after the ITC passed ``cr.itm``
    * - Bx2: four nodes and two routers in one CR-brick
      - *established*
      - chips ``platforms/sn2/altix-3700-bx2.md@133f0a24``.

@@ -160,9 +160,10 @@ keeps plain storage for the MSRs in the first item:
 
 * Values and handshakes for the PALs' waits: MSR 432 (a read takes a thread
   lock), MSR 684 (bits 11:8 read 10), MSR 755 (bit 16 reads 0), MSR 1163 (the
-  virtual clock), MSR 1166 (bit 0 reads 1), MSR 1176 (bit 17 reads 1 and bits
-  20:19 hold the slice from the SAPIC id) and MSR 1182 (bit 4 reads 1, so each
-  CPU is one core).
+  virtual clock), MSR 1166 (bit 0 reads 1), MSR 1176 (bit 17 reads 1, bits
+  20:19 hold the slice from the SAPIC id, and bits 31:28 hold the ITC
+  multiplier code: 2 on the 9050, 7 on the 9140n and 0 on the other types)
+  and MSR 1182 (bit 4 reads 1, so each CPU is one core).
 * The reserved M word ``0x108000000`` completes the array command armed in MSR
   522, or halts. The reserved B word ``0x48000000`` accepts any PAL_B
   image when ``cr.iip`` is ``0xff000000`` and acts as ``rfi`` otherwise.

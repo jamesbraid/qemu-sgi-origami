@@ -918,7 +918,8 @@ static uint64_t ia64_proc_id_read(IA64CPU *cpu, uint64_t value)
     IA64CPUClass *icc = IA64_CPU_GET_CLASS(cpu);
     uint64_t slice = (uint64_t)cpu->sapic_id >> 7 & 3;
 
-    warn_report_once("ia64: MSR 1176 bits 20:17 carry the slice (an"
+    warn_report_once("ia64: MSR 1176 bits 20:17 carry the slice and bits 31:28"
+                     " the ITC multiplier code, 0 where none is known (an"
                      " approximation: what a part reads is unknown)");
     value &= ~(IA64_MSR_PROC_ID_B19 | IA64_MSR_PROC_ID_B20);
     if (icc->has_itc_multiplier_code) {
