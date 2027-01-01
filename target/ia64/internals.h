@@ -97,6 +97,7 @@ typedef struct IA64InterruptState {
     uint64_t itc_offset;        /* ar.itc minus the virtual clock in ticks */
     uint64_t itc_last;          /* last guest-observed ar.itc reading */
     bool itm_armed;             /* a match is pending for the current cr.itm */
+    bool itm_raised;            /* match raised; cr.itm or ITC write clears */
 } IA64InterruptState;
 
 typedef struct IA64RSEState {

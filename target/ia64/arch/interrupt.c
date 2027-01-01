@@ -455,6 +455,7 @@ static void ia64_itm_fire(CPUIA64State *env)
     env->interrupt.itm_armed = false;
     timer_del(cpu->itm_timer);
     if (vector >= 0 && !ia64_itv_masked(env)) {
+        env->interrupt.itm_raised = true;
         trace_ia64_itm(CPU(cpu)->cpu_index, "fire", ia64_itc_peek(env),
                        env->cr_itm, vector);
         ia64_sapic_set_irq(CPU(cpu), vector);
@@ -501,12 +502,13 @@ void ia64_itm_update(CPUIA64State *env)
     ia64_itm_arm(env, ia64_itc_peek(env));
 }
 
-/* Longest host stall of the vCPU thread that cr.itm writes are repaired for. */
+/* Longest host stall of the vCPU thread that timer writes are repaired for. */
 #define IA64_ITM_LATE_WRITE_NS (100 * SCALE_MS)
 
 /*
  * Approximation: a host stall can leave ITC just past a match the guest wrote
- * as future; raise it once. Rewrites and older matches stay silent.
+ * as future; raise it once. Rewrites, older matches and a match already
+ * raised (until cr.itm changes or ar.itc is written) stay silent.
  */
 static void ia64_timer_write(CPUIA64State *env, unsigned int cr,
                              uint64_t value, bool repair)
@@ -518,11 +520,14 @@ static void ia64_timer_write(CPUIA64State *env, unsigned int cr,
     int64_t late;
 
     ia64_itm_settle(env);
+    if (cr == IA64_CR_ITM && value != env->cr_itm) {
+        env->interrupt.itm_raised = false;
+    }
     env->cr[cr] = value;
     ia64_itm_update(env);
     late = (int64_t)(ia64_itc_peek(env) - env->cr_itm);
-    if (repair && late > 0 && (uint64_t)late <= slack &&
-        (int64_t)(env->cr_itm - seen) > 0) {
+    if (repair && !env->interrupt.itm_raised && late > 0 &&
+        (uint64_t)late <= slack && (int64_t)(env->cr_itm - seen) > 0) {
         ia64_itm_fire(env);
     }
 }
@@ -544,6 +549,7 @@ static void ia64_itc_set(CPUIA64State *env, uint64_t value)
     env->interrupt.itc_offset = 0;
     env->interrupt.itc_offset = value - ia64_itc_ticks_now(env);
     env->interrupt.itc_last = value;
+    env->interrupt.itm_raised = false;
 }
 
 void ia64_itc_reset(CPUIA64State *env)

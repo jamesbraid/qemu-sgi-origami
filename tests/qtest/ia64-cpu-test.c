@@ -8450,6 +8450,105 @@ static void test_itv_unmasked_behind_an_itc_the_guest_read_does_not_fire(void)
     g_assert_cmpuint(elapsed, >, 30 * 1600000);
 }
 
+/* A match the host timer fired and the guest took is not raised again. */
+static void test_itv_mask_unmask_after_a_taken_match_fires_once(void)
+{
+    uint64_t elapsed;
+
+    g_assert_cmpuint(itm_itv_after_a_stall(ITM_100US, 0xff, 1, ITM_SPIN_50MS,
+                                           0x100ff, 0xff, &elapsed), ==, 1);
+}
+
+static void itm_spin(QTestState *s, uint64_t *at, uint64_t slot,
+                     uint64_t rounds)
+{
+    uint64_t loop;
+
+    load_const(s, at, 24, slot, rounds);
+    loop = *at;
+    bundle(s, loop, 0x01, adds(24, -1, 24), NOP, NOP);
+    bundle(s, loop + 16, 0x01, NOP,
+           cmp_insn('r', false, R_LTU, CT_NONE, 6, 7, 0, 24, 0), NOP);
+    bundle(s, loop + 32, 0x11, NOP, NOP, branch(-32) | 6);
+    *at += 48;
+}
+
+/*
+ * A match is taken, then the program restarts the countdown with cr.itv
+ * masked, stalls 50 ms and unmasks it. The restart rewinds ar.itc to where
+ * it was before the match, or writes a new cr.itm. Returns the interrupts.
+ */
+static uint64_t itv_unmasked_after_a_restart(bool rewind_itc)
+{
+    QTestState *s = qtest_init("-machine none -cpu madison-1600-3m "
+                               "-m 16M -accel tcg -S "
+                               "-icount shift=4,align=off,sleep=off "
+                               "-device loader,addr=0x2000,cpu-num=0");
+    uint64_t at = 0x2000;
+    uint64_t count;
+
+    qtest_writeq(s, 0x1800, 0x6018);    /* psr.i, psr.ic and the usual bits */
+    qtest_writeq(s, 0x1808, 0x2100);
+    load_const(s, &at, 9, 0x1c60, 0xff);
+    step(s, &at, to_cr(72, 9));                 /* cr.itv */
+    step(s, &at, to_cr(2, 0));                  /* cr.iva = 0 */
+    step(s, &at, adds(5, 0x1800, 0));
+    step(s, &at, ld8(11, 5));
+    step(s, &at, to_cr(16, 11));                /* cr.ipsr */
+    step(s, &at, adds(5, 0x1808, 0));
+    step(s, &at, ld8(12, 5));
+    step(s, &at, to_cr(19, 12));                /* cr.iip */
+    bundle(s, at, 0x11, NOP, NOP, RFI);
+
+    /* The handler (IVA + 0x3000): count, then end the interrupt. */
+    bundle(s, 0x3000, 1, from_cr(20, 65), adds(16, 1, 16), NOP);
+    bundle(s, 0x3010, 1, to_cr(67, 0), NOP, NOP);
+    bundle(s, 0x3020, 1, from_cr(21, 65), NOP, NOP);
+    bundle(s, 0x3030, 0x11, NOP, NOP, RFI);
+
+    at = 0x2100;
+    step(s, &at, adds(16, 0, 0));
+    step(s, &at, m_from_ar(26, 44));            /* r26 = ar.itc */
+    load_const(s, &at, 12, 0x1c40, ITM_100US);
+    step(s, &at, add(10, 26, 12));
+    step(s, &at, to_cr(1, 10));                 /* cr.itm: the first match */
+    itm_spin(s, &at, 0x1c48, ITM_SPIN_50MS);    /* it fires and is taken */
+    load_const(s, &at, 9, 0x1c68, 0x100ff);
+    step(s, &at, to_cr(72, 9));                 /* mask cr.itv */
+    if (rewind_itc) {
+        step(s, &at, m_to_ar(44, 26));          /* ar.itc back before it */
+    } else {
+        step(s, &at, m_from_ar(28, 44));
+        step(s, &at, add(10, 28, 12));
+        step(s, &at, to_cr(1, 10));             /* a new cr.itm */
+    }
+    itm_spin(s, &at, 0x1c50, ITM_SPIN_50MS);
+    load_const(s, &at, 9, 0x1c70, 0xff);
+    step(s, &at, to_cr(72, 9));                 /* unmask cr.itv */
+    itm_spin(s, &at, 0x1c58, 200);
+    step(s, &at, adds(14, 0x1000, 0));
+    step(s, &at, st8(14, 16));                  /* the interrupts taken */
+    step(s, &at, adds(14, 0x1010, 0));
+    step(s, &at, adds(15, 0x42, 0));
+    step(s, &at, st8(14, 15));
+    bundle(s, at, 0x11, NOP, NOP, branch(0));
+    run_to_marker_at(s, 0x1010);
+    count = qtest_readq(s, 0x1000);
+    qtest_quit(s);
+    return count;
+}
+
+/* Rewriting ar.itc or cr.itm makes the next match new: the repair applies. */
+static void test_itv_unmasked_after_an_itc_rewind_fires_again(void)
+{
+    g_assert_cmpuint(itv_unmasked_after_a_restart(true), ==, 2);
+}
+
+static void test_itv_unmasked_after_a_new_itm_fires_again(void)
+{
+    g_assert_cmpuint(itv_unmasked_after_a_restart(false), ==, 2);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -8686,6 +8785,12 @@ int main(int argc, char **argv)
                    test_itv_unmasked_behind_an_itc_the_guest_read_does_not_fire);
     qtest_add_func("ia64/itc-equal-to-itm-then-late-unmask-does-not-fire",
                    test_itc_equal_to_itm_then_late_unmask_does_not_fire);
+    qtest_add_func("ia64/itv-mask-unmask-after-a-taken-match-fires-once",
+                   test_itv_mask_unmask_after_a_taken_match_fires_once);
+    qtest_add_func("ia64/itv-unmasked-after-an-itc-rewind-fires-again",
+                   test_itv_unmasked_after_an_itc_rewind_fires_again);
+    qtest_add_func("ia64/itv-unmasked-after-a-new-itm-fires-again",
+                   test_itv_unmasked_after_a_new_itm_fires_again);
     qtest_add_func("ia64/alat-io-store-under-icount",
                    test_alat_io_store_under_icount);
     qtest_add_func("ia64/alat-store-fault-does-not-wedge",
