@@ -767,6 +767,7 @@ static void ia64_cpu_reset_hold(Object *obj, ResetType type)
     memset(cpu->msr, 0, sizeof(cpu->msr));
     cpu->msr1552_written = false;
     cpu->msr1212_complete = false;
+    cpu->msr522_armed = false;
     ia64_cache_array_reset(cpu);
     ia64_alat_write_abort(&cpu->env);
     memset(&cpu->env, 0, sizeof(cpu->env));

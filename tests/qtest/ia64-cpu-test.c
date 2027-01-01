@@ -3102,6 +3102,17 @@ static void test_l3_lines_read_back_on_montecito(void)
     }
 }
 
+static void test_l3_lines_do_not_survive_a_reset_on_montecito(void)
+{
+    QTestState *s = run_l3_windows("montecito-9050");
+
+    run_to_marker_at(s, 0x1100);
+    g_assert_cmphex(qtest_readq(s, 0xf00000080ULL), ==, 0x100);
+    qtest_qmp_assert_success(s, "{ 'execute': 'system_reset' }");
+    g_assert_cmphex(qtest_readq(s, 0xf00000080ULL), ==, 0);
+    qtest_quit(s);
+}
+
 /* Nothing but those two ranges is memory: Madison and the bytes just past. */
 static void l3_load_is_a_bus_error(const char *cpu, uint64_t pa)
 {
@@ -7686,6 +7697,38 @@ static void test_msr1504_leaves_the_pal520_range_on_montecito(void)
     }
 }
 
+/*
+ * A system reset drops the PAL 520 range and the L3 window lines of family
+ * 0x20; the host sees RAM again and the window reads zero.
+ */
+static void test_family20_state_does_not_survive_a_reset(void)
+{
+    static const char *const types[] = { "montecito-9050", "montvale-9140n" };
+
+    for (int i = 0; i < ARRAY_SIZE(types); i++) {
+        QTestState *s = qtest_initf("-machine none -cpu %s -m 64M -accel tcg "
+                                    "-S -device loader,addr=0x2000,cpu-num=0",
+                                    types[i]);
+        CaProgram p = { .s = s, .at = 0x2000, .slot = 0 };
+
+        qtest_writeq(s, P520_BASE, 0x77);
+        load_const(s, &p.at, 8, 0x1c10, P520_BASE);
+        ca_msr_set(&p, 616, P520_MODE_ON);
+        p520_install(&p);
+        step(s, &p.at, adds(9, 0x55, 0));
+        step(s, &p.at, st8(8, 9));
+        bundle(s, p.at, 1, adds(13, 0x42, 0), adds(6, 0x1400, 0), NOP);
+        p.at += 16;
+        bundle(s, p.at, 1, st8(6, 13), NOP, NOP);
+        bundle(s, p.at + 16, 0x11, NOP, NOP, branch(0));
+        run_to_marker_at(s, 0x1400);
+        g_assert_cmphex(qtest_readq(s, P520_BASE), ==, 0x55);
+        qtest_qmp_assert_success(s, "{ 'execute': 'system_reset' }");
+        g_assert_cmphex(qtest_readq(s, P520_BASE), ==, 0x77);
+        qtest_quit(s);
+    }
+}
+
 /* Store an own value 2000 times, sum the reads, end the range, report. */
 static void p520_private_program(QTestState *s, uint64_t at, uint64_t own,
                                  uint64_t result)
@@ -8364,6 +8407,8 @@ int main(int argc, char **argv)
                    test_m_word_halts_on_montecito_until_an_interrupt);
     qtest_add_func("ia64/m-word-does-not-halt-without-msr690-bit45",
                    test_m_word_does_not_halt_without_msr690_bit45);
+    qtest_add_func("ia64/l3-lines-do-not-survive-a-reset-on-montecito",
+                   test_l3_lines_do_not_survive_a_reset_on_montecito);
     qtest_add_func("ia64/l3-lines-read-back-on-montecito",
                    test_l3_lines_read_back_on_montecito);
     qtest_add_func("ia64/l3-windows-end-where-pal-b-stops-on-montecito",
@@ -8453,6 +8498,8 @@ int main(int argc, char **argv)
                    test_pal520_range_is_absent_on_madison);
     qtest_add_func("ia64/msr1504-leaves-the-pal520-range-on-montecito",
                    test_msr1504_leaves_the_pal520_range_on_montecito);
+    qtest_add_func("ia64/family20-state-does-not-survive-a-reset",
+                   test_family20_state_does_not_survive_a_reset);
     qtest_add_func("ia64/pal520-range-is-private-to-each-cpu-on-montecito",
                    test_pal520_range_is_private_to_each_cpu_on_montecito);
     qtest_add_func("ia64/interval-timer-round-delivers-exactly-once",
