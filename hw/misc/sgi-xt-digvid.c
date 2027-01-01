@@ -2,7 +2,9 @@
 /*
  * SGI DMediaPro DM2 (XT-DIGVID) XIO video board: the board's XIO side, with
  * a virtual Video Breakout Box (VBOB) behind its control channel. The DM3,
- * the Tezro and Onyx 350 board, is a subtype of it.
+ * the Tezro and Onyx 350 board, is a subtype of it. The XT-HDIO, the HD I/O
+ * board of the Onyx2 and Origin, has the same XG and GIF design without a VBOB;
+ * its contract and model choices are in xt-hdio.rst.
  *
  * The board is one widget on a Crossbow option port. The model has the
  * widget and XG registers, the map RAM, the FPGA programming register and
@@ -45,7 +47,8 @@
 #include "trace.h"
 
 #define TYPE_SGI_XT_DIGVID "sgi-xt-digvid"
-OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XT_DIGVID)
+#define TYPE_SGI_XG_VIDEO "sgi-xg-video"
+OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XG_VIDEO)
 
 /* "Identity" and "Window map". */
 #define DM2_WINDOW_SIZE         (16 * MiB)
@@ -110,7 +113,6 @@ OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XT_DIGVID)
 #define FPGA_STROBE             BIT(9)
 #define FPGA_COUNT              8
 #define FPGA_GIF                0
-#define GIF_LOAD_CLOCKS         (8u * 179233u)
 #define FPGA_PORT_STRIDE        0x800
 #define FPGA_SELECT_STROBE      BIT(7)
 #define FPGA_READY              BIT(7)
@@ -158,6 +160,17 @@ OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XT_DIGVID)
 #define UST_HOST_TICK_NS        80
 #define DM2_UST_TICK_NS         (12 * UST_HOST_TICK_NS)
 #define DM3_UST_TICK_NS         UST_HOST_TICK_NS
+/* XT-HDIO: raster word, DMA control mode bits and the output's pixel clock. */
+#define HDIO_RASTER_MASK        0x7ffffff
+#define HDIO_RASTER_PROGRESSIVE BIT(25)
+#define HDIO_CTL_INTERLEAVED    BIT(9)
+#define HDIO_CTL_REPEAT         BIT(10)
+#define HDIO_CTL_STORE          0xfffeffe0u
+#define HDIO_OUT_RASTER         0x802014
+#define HDIO_CLOCK_HZ           74250000
+#define HDIO_SAMPLES_25HZ       2640
+#define HDIO_MAX_RATE           120
+
 /* How often a held status entry looks at the host's VALID bit again. */
 #define RING_POLL_NS            (1 * SCALE_MS)
 
@@ -225,7 +238,7 @@ typedef struct GifReg {
  * storage masks where it gives one ("Reset and storage"). Anything not here
  * is an unimplemented offset.
  */
-static const GifReg gif_regs[] = {
+static const GifReg dm2_gif_regs[] = {
     /* "Core and the two pipes" */
     { 0x800004, FULL, GR_PLAIN },
     { 0x80000c, 0xff, GR_SELECT },
@@ -353,6 +366,98 @@ static const GifReg gif_regs[] = {
     { 0x8038f4, 0, GR_RX_RELEASE },
 };
 
+/* The XT-HDIO's file (xt-hdio.rst, "Register map"); no masks are known. */
+static const GifReg hdio_gif_regs[] = {
+    { 0x800004, FULL, GR_PLAIN },
+    { 0x80000c, 0xff, GR_SELECT },
+    { 0x800014, 0, GR_CTL_OUT },
+    { 0x80001c, START_MASK, GR_PLAIN },
+    { 0x800024, HDIO_RASTER_MASK, GR_PLAIN },
+    { 0x80002c, 0, GR_CTL_IN },
+    { 0x800034, START_MASK, GR_PLAIN },
+    { 0x80003c, HDIO_RASTER_MASK, GR_PLAIN },
+    { 0x800044, 0, GR_RING_IN },
+    { 0x80004c, 0, GR_RESET_IN },
+    { 0x800054, 0, GR_RING_OUT },
+    { 0x80005c, 0, GR_RESET_OUT },
+    { 0x800064, 0, GR_ID },
+    { 0x80006c, FULL, GR_UST },
+    /* Packer and unpacker */
+    { 0x800804, FULL, GR_PLAIN },
+    { 0x80080c, FULL, GR_PLAIN },
+    { 0x800814, FULL, GR_PLAIN },
+    { 0x800824, FULL, GR_PLAIN },
+    { 0x800844, FULL, GR_PLAIN },
+    { 0x80084c, FULL, GR_PLAIN },
+    { 0x800854, FULL, GR_PLAIN },
+    { 0x801004, FULL, GR_PLAIN },
+    { 0x80100c, FULL, GR_PLAIN },
+    { 0x80101c, FULL, GR_PLAIN },
+    { 0x801044, FULL, GR_PLAIN },
+    { 0x80104c, FULL, GR_PLAIN },
+    /* Video input */
+    { 0x801804, FULL, GR_PLAIN },
+    { 0x80180c, FULL, GR_ENABLE_IN },
+    { 0x80182c, FULL, GR_PLAIN },
+    /* Video output */
+    { 0x802004, FULL, GR_PLAIN },
+    { 0x80200c, FULL, GR_ENABLE_OUT },
+    { 0x802014, FULL, GR_PLAIN },
+    { 0x80201c, FULL, GR_PLAIN },
+    { 0x802024, FULL, GR_PLAIN },
+    { 0x80202c, FULL, GR_PLAIN },
+    { 0x802034, FULL, GR_PLAIN },
+    { 0x80203c, FULL, GR_PLAIN },
+    { 0x802044, FULL, GR_PLAIN },
+    { 0x80204c, FULL, GR_PLAIN },
+    { 0x802054, FULL, GR_PLAIN },
+    { 0x802064, FULL, GR_PLAIN },
+    { 0x80206c, FULL, GR_PLAIN },
+    { 0x802074, FULL, GR_PLAIN },
+    { 0x80207c, FULL, GR_PLAIN },
+    { 0x802084, FULL, GR_PLAIN },
+    /* Colour converters, then the daughtercard's data and index words */
+    { 0x802804, FULL, GR_PLAIN },
+    { 0x80280c, FULL, GR_PLAIN },
+    { 0x802814, FULL, GR_PLAIN },
+    { 0x80281c, 0, GR_LUT_DATA },
+    { 0x803004, FULL, GR_PLAIN },
+    { 0x80300c, FULL, GR_PLAIN },
+    { 0x803014, FULL, GR_PLAIN },
+    { 0x80301c, 0, GR_LUT_DATA },
+    { 0x803804, 0, GR_LUT_DATA },
+    { 0x80380c, FULL, GR_PLAIN },
+};
+
+/* Where one board of the family keeps what the code below reaches by name. */
+typedef struct GifLayout {
+    const GifReg *regs;
+    unsigned count;
+    /* By pipe, output first; no second start is 0. */
+    uint32_t start[PIPE_COUNT];
+    uint32_t second[PIPE_COUNT];
+    /* The length of each FPGA's image, in fpga_info order. */
+    uint32_t fpga_bytes[FPGA_COUNT];
+    uint8_t lookup[GIF_SLOTS];
+} GifLayout;
+
+static GifLayout dm2_layout = {
+    .regs = dm2_gif_regs,
+    .count = ARRAY_SIZE(dm2_gif_regs),
+    .start = { 0x80001c, 0x800044 },
+    .second = { 0x800024, 0x80004c },
+    .fpga_bytes = { 179233, 104066, 104066, 104066, 104066, 318256, 318256,
+                    35428 },
+};
+
+static GifLayout hdio_layout = {
+    .regs = hdio_gif_regs,
+    .count = ARRAY_SIZE(hdio_gif_regs),
+    .start = { 0x80001c, 0x800034 },
+    .fpga_bytes = { 126866, 104066, 104066, 104066, 104066, 218976, 218976,
+                    35428 },
+};
+
 #define CLINK_TX_FIRST          0x803804
 #define CLINK_RX_FIRST          0x803884
 
@@ -363,20 +468,20 @@ static const GifReg gif_regs[] = {
 typedef struct FpgaInfo {
     const char *name;
     uint8_t kind;
-    uint32_t bytes;
     uint8_t select;
     uint8_t done_bit;
 } FpgaInfo;
 
 static const FpgaInfo fpga_info[FPGA_COUNT] = {
-    { "GIF", 1, 179233, 0x00, 0 },
-    { "packer", 0, 104066, 0x01, 2 },
-    { "unpacker", 0, 104066, 0x02, 4 },
-    { "VIF", 0, 104066, 0x04, 10 },
-    { "HDOC", 0, 104066, 0x08, 12 },
-    { "input colour converter", 2, 318256, 0x10, 6 },
-    { "output colour converter", 2, 318256, 0x20, 8 },
-    { "CLINK", 0, 35428, 0x40, 14 },
+    { "GIF", 1, 0x00, 0 },
+    { "packer", 0, 0x01, 2 },
+    { "unpacker", 0, 0x02, 4 },
+    { "VIF", 0, 0x04, 10 },
+    { "HDOC", 0, 0x08, 12 },
+    { "input colour converter", 2, 0x10, 6 },
+    { "output colour converter", 2, 0x20, 8 },
+    /* The XT-HDIO's is its genlock daughtercard's bridge. */
+    { "CLINK", 0, 0x40, 14 },
 };
 
 typedef struct DM2Fpga {
@@ -496,6 +601,12 @@ struct DM2State {
 
     /* A DM3 only: set by sgi_dm3_claim, not by the user. */
     bool claimed;
+
+    /* An XT-HDIO only: a cable from output to input, and a clock not /1.001. */
+    bool hdio_loopback;
+    bool hdio_integer_rate;
+    bool repeat_logged;
+    bool field_source_logged;
 };
 
 struct DM2Class {
@@ -507,26 +618,49 @@ struct DM2Class {
     bool nic_prom_word;
     /* Its widget probe stores the control word at 0x800024 before any load. */
     bool prom_link_store;
+    GifLayout *layout;
+    /* An XT-HDIO: no VBOB, and the raster word describes a buffer. */
+    bool hdio;
+    /* The ring flag that names the field of an entry. */
+    uint32_t parity_flag;
 };
 
-static uint8_t gif_lookup[GIF_SLOTS];
-
-static const GifReg *gif_find(uint32_t addr)
+static bool dm2_is_hdio(DM2State *s)
 {
-    unsigned idx = gif_lookup[GIF_IDX(addr)];
-
-    /* The first word of a slot shares its index and is not a register. */
-    if (!idx || gif_regs[idx - 1].addr != addr) {
-        return NULL;
-    }
-    return &gif_regs[idx - 1];
+    return SGI_XG_VIDEO_GET_CLASS(s)->hdio;
 }
 
-static void gif_lookup_init(void)
+static const GifReg *gif_find(DM2State *s, uint32_t addr)
 {
-    for (unsigned i = 0; i < ARRAY_SIZE(gif_regs); i++) {
-        gif_lookup[GIF_IDX(gif_regs[i].addr)] = i + 1;
+    const GifLayout *l = SGI_XG_VIDEO_GET_CLASS(s)->layout;
+    unsigned idx = l->lookup[GIF_IDX(addr)];
+
+    /* The first word of a slot shares its index and is not a register. */
+    if (!idx || l->regs[idx - 1].addr != addr) {
+        return NULL;
     }
+    return &l->regs[idx - 1];
+}
+
+static void gif_lookup_init(GifLayout *l)
+{
+    for (unsigned i = 0; i < l->count; i++) {
+        l->lookup[GIF_IDX(l->regs[i].addr)] = i + 1;
+    }
+}
+
+/* The pipe's start address in its slot, and the second one of a DM2 or DM3. */
+static uint32_t dm2_start(DM2State *s, unsigned p)
+{
+    return s->gif[GIF_IDX(SGI_XG_VIDEO_GET_CLASS(s)->layout->start[p])] &
+           START_MASK;
+}
+
+static uint32_t dm2_second_start(DM2State *s, unsigned p)
+{
+    uint32_t addr = SGI_XG_VIDEO_GET_CLASS(s)->layout->second[p];
+
+    return addr ? s->gif[GIF_IDX(addr)] & START_MASK : 0;
 }
 
 /* ---- Interrupts and DMA through the fabric ---- */
@@ -625,7 +759,7 @@ static uint32_t dm2_ust_counter_at(DM2State *s, int64_t when_ns)
         return s->ust_base;
     }
     return s->ust_base + (when_ns - s->ust_zero_ns) /
-           SGI_XT_DIGVID_GET_CLASS(s)->ust_tick_ns;
+           SGI_XG_VIDEO_GET_CLASS(s)->ust_tick_ns;
 }
 
 static uint32_t dm2_ust_counter(DM2State *s)
@@ -918,6 +1052,165 @@ static int64_t dm2_field_period_ns(DM2State *s)
     return muldiv64(NANOSECONDS_PER_SECOND, r.den, r.num);
 }
 
+/* ---- The XT-HDIO's raster and timing (xt-hdio.rst, "Model") ---- */
+
+static uint32_t hdio_raster(DM2State *s, unsigned p)
+{
+    return s->gif[GIF_IDX(p == PIPE_IN ? 0x80003c : 0x800024)];
+}
+
+static bool hdio_progressive(DM2State *s, unsigned p)
+{
+    return hdio_raster(s, p) & HDIO_RASTER_PROGRESSIVE;
+}
+
+/* Whether one slot, and so one field interrupt, covers a whole frame. */
+static bool hdio_whole_frame(DM2State *s, unsigned p)
+{
+    uint32_t ctl = s->pipe[p].ctl;
+
+    return hdio_progressive(s, p) ||
+           ((ctl & HDIO_CTL_INTERLEAVED) && !(ctl & HDIO_CTL_REPEAT));
+}
+
+/* The output's frame rate: the pixel clock over the samples of its raster. */
+static void hdio_out_rate(DM2State *s, uint32_t *num, uint32_t *den)
+{
+    uint32_t v = s->gif[GIF_IDX(HDIO_OUT_RASTER)];
+    uint32_t samples = extract32(v, 0, 12) + 1;
+    uint32_t lines = extract32(v, 12, 11) + 1;
+    bool integer = s->hdio_integer_rate || samples == HDIO_SAMPLES_25HZ;
+    uint64_t n = HDIO_CLOCK_HZ * 1000ull;
+    uint64_t d = (uint64_t)samples * lines * (integer ? 1000 : 1001);
+    uint64_t a = n, b = d;
+
+    /* No raster yet, or none a format has: run as 59.94 fields a second. */
+    if (HDIO_CLOCK_HZ / (samples * lines) > HDIO_MAX_RATE) {
+        *num = 30000;
+        *den = 1001;
+        return;
+    }
+    while (b) {
+        uint64_t rest = a % b;
+
+        a = b;
+        b = rest;
+    }
+    n /= a;
+    d /= a;
+    while (n > INT32_MAX || d > INT32_MAX) {
+        n >>= 1;
+        d >>= 1;
+    }
+    *num = n;
+    *den = MAX(d, 1);
+}
+
+static int64_t hdio_period_ns(DM2State *s, unsigned p)
+{
+    SGIVideoFormat f;
+    uint32_t num, den;
+    int64_t frame;
+
+    if (p == PIPE_IN && s->in_source &&
+        sgi_video_source_signal(s->in_source, &f) && f.rate_num) {
+        num = f.rate_num;
+        den = f.rate_den;
+    } else {
+        hdio_out_rate(s, &num, &den);
+    }
+    frame = muldiv64(NANOSECONDS_PER_SECOND, den, num);
+    return hdio_whole_frame(s, p) ? frame : frame / 2;
+}
+
+/*
+ * The picture one slot holds. The line length is in words and the packing is
+ * the user's, so the width is the format width that packs to that length.
+ */
+static bool hdio_format(DM2State *s, unsigned p, SGIVideoFormat *fmt)
+{
+    static const unsigned widths[] = { 1920, 1280, 720 };
+    uint32_t raster = hdio_raster(s, p);
+    size_t line = extract32(raster, 0, 12) * 4;
+    bool weave = hdio_whole_frame(s, p) && !hdio_progressive(s, p);
+
+    for (unsigned i = 0; i < ARRAY_SIZE(widths); i++) {
+        if (ROUND_UP(sgi_video_packed_row_bytes(s->packing, widths[i]), 8) !=
+            line) {
+            continue;
+        }
+        fmt->width = widths[i];
+        fmt->height = extract32(raster, 12, 12) * (weave ? 2 : 1);
+        fmt->fields = weave ? SGI_VIDEO_TFF : SGI_VIDEO_PROGRESSIVE;
+        fmt->depth = sgi_video_packing_depth(s->packing);
+        hdio_out_rate(s, &fmt->rate_num, &fmt->rate_den);
+        if (!hdio_whole_frame(s, p)) {
+            fmt->rate_num *= 2;
+        }
+        return sgi_video_format_valid(fmt);
+    }
+    if (line) {
+        qemu_log_mask(LOG_GUEST_ERROR, TYPE_SGI_XT_HDIO ": a line of %zu "
+                      "bytes is no format's in %s; no picture\n", line,
+                      sgi_video_packing_name(s->packing));
+    }
+    return false;
+}
+
+/* A flipped buffer starts at its last line, or the last of either field. */
+static bool hdio_bottom_up(DM2State *s, unsigned p, uint32_t lines,
+                           uint32_t line)
+{
+    bool weave = hdio_whole_frame(s, p) && !hdio_progressive(s, p);
+    uint32_t start = dm2_start(s, p);
+
+    return start && (start == (lines - 1) * line ||
+                     (weave && start == (lines - 2) * line));
+}
+
+/*
+ * Where a slot's buffer ends and, when it is flipped, the length of the
+ * lines to turn over; else 0.
+ */
+static uint32_t hdio_buffer(DM2State *s, unsigned p, uint32_t *flip)
+{
+    uint32_t raster = hdio_raster(s, p);
+    uint32_t line = extract32(raster, 0, 12) * 4;
+    uint32_t lines = extract32(raster, 12, 12);
+    uint32_t start = dm2_start(s, p);
+
+    if (hdio_whole_frame(s, p) && !hdio_progressive(s, p)) {
+        lines *= 2;
+    }
+    *flip = hdio_bottom_up(s, p, lines, line) ? line : 0;
+    return MIN((*flip ? 0 : start) + lines * line, SLOT_WINDOW);
+}
+
+static void hdio_turn_over(uint8_t *buf, uint32_t len, uint32_t line)
+{
+    g_autofree uint8_t *tmp = g_malloc(line);
+
+    for (uint32_t a = 0, b = len / line; a + 1 < b; a++) {
+        b--;
+        memcpy(tmp, buf + a * line, line);
+        memcpy(buf + a * line, buf + b * line, line);
+        memcpy(buf + b * line, tmp, line);
+    }
+}
+
+static bool dm2_pipe_running(DM2State *s, unsigned p);
+
+/* The input has a signal from its source, or from the output by a cable. */
+static bool hdio_input_present(DM2State *s)
+{
+    SGIVideoFormat f;
+
+    if (s->in_source) {
+        return sgi_video_source_signal(s->in_source, &f) && f.width >= 1280;
+    }
+    return s->hdio_loopback && dm2_pipe_running(s, PIPE_OUT);
+}
+
 /*
  * The input pipe has a signal when the HD or the SD input slot (bytes 4
  * and 6 of the input-signal reply, slots 0 and 2) is present.
@@ -1031,6 +1324,9 @@ static uint8_t dm2_slot_timing(DM2State *s, unsigned slot)
 
 static bool dm2_input_present(DM2State *s)
 {
+    if (dm2_is_hdio(s)) {
+        return hdio_input_present(s);
+    }
     return dm2_slot_present(s, INPUT_SLOT_HD) ||
            dm2_slot_present(s, INPUT_SLOT_SD);
 }
@@ -1038,6 +1334,9 @@ static bool dm2_input_present(DM2State *s)
 /* Whether a cable ends at an input slot, and one starts on the output side. */
 static bool dm2_cabled_input(DM2State *s)
 {
+    if (dm2_is_hdio(s)) {
+        return s->hdio_loopback;
+    }
     for (unsigned i = 0; i < VBOB_CABLE_SLOTS; i++) {
         if (s->vbob.cable[i]) {
             return true;
@@ -1053,6 +1352,9 @@ static bool dm2_cabled_output(DM2State *s)
     unsigned side = v->output_override ? dm2_code_side(v->output_override) :
                                          v->active_side;
 
+    if (dm2_is_hdio(s)) {
+        return s->hdio_loopback;
+    }
     for (unsigned i = 0; i < VBOB_CABLE_SLOTS; i++) {
         if (v->cable[i] && dm2_cable_side(v->cable[i]) == side) {
             return true;
@@ -1095,6 +1397,9 @@ static int64_t dm2_pipe_period_ns(DM2State *s, unsigned p)
 {
     SGIVideoFormat f;
 
+    if (dm2_is_hdio(s)) {
+        return hdio_period_ns(s, p);
+    }
     if (dm2_in_format(s, p, &f)) {
         int64_t frame = muldiv64(NANOSECONDS_PER_SECOND, f.rate_den,
                                  f.rate_num);
@@ -1111,6 +1416,10 @@ static unsigned dm2_pipe_fields(DM2State *s, unsigned p)
 {
     SGIVideoFormat f;
 
+    /* The driver counts the two fields of a frame in one interrupt. */
+    if (dm2_is_hdio(s)) {
+        return 1;
+    }
     if (dm2_in_format(s, p, &f)) {
         return f.fields == SGI_VIDEO_PROGRESSIVE ? 1 : 2;
     }
@@ -1123,6 +1432,9 @@ static void dm2_pipe_update(DM2State *s, unsigned p)
 
     if (!pp->field_timer) {
         return;
+    }
+    if (p == PIPE_OUT && s->hdio_loopback) {
+        dm2_vbob_notify(s);
     }
     if (dm2_pipe_running(s, p)) {
         if (!timer_pending(pp->field_timer)) {
@@ -1143,13 +1455,12 @@ static void dm2_pipe_update(DM2State *s, unsigned p)
 
 static bool dm2_slot_start_page(DM2State *s, unsigned p, unsigned slot)
 {
-    uint32_t start = s->gif[GIF_IDX(p == PIPE_IN ? 0x800044 : 0x80001c)];
+    uint32_t start = dm2_start(s, p);
     uint32_t window = p == PIPE_IN ? 0 : SLOT_WINDOW_OUT;
     hwaddr host;
 
     /* Validate the page of the first start address; no payload moves. */
-    return dm2_translate(s, window + slot * SLOT_WINDOW + (start & START_MASK),
-                         &host);
+    return dm2_translate(s, window + slot * SLOT_WINDOW + start, &host);
 }
 
 /*
@@ -1232,17 +1543,24 @@ static bool dm2_move(DM2State *s, uint32_t addr, uint8_t *buf, uint32_t len,
 static void dm2_loop_capture(DM2State *s, unsigned slot)
 {
     uint32_t base = SLOT_WINDOW_OUT + slot * SLOT_WINDOW;
-    uint32_t addr = base + (s->gif[GIF_IDX(0x80001c)] & START_MASK);
-    uint32_t len;
+    uint32_t addr = base + dm2_start(s, PIPE_OUT);
+    uint32_t len, flip = 0, end = SLOT_WINDOW;
 
     s->loop_len = 0;
     if (!dm2_cabled_output(s)) {
         return;
     }
-    len = dm2_mapped_run(s, addr, base + SLOT_WINDOW);
+    if (dm2_is_hdio(s)) {
+        end = hdio_buffer(s, PIPE_OUT, &flip);
+        addr = flip ? base : addr;
+    }
+    len = dm2_mapped_run(s, addr, base + end);
     s->loop_frame = g_realloc(s->loop_frame, MAX(len, 1));
     if (dm2_move(s, addr, s->loop_frame, len, false)) {
         s->loop_len = len;
+        if (flip) {
+            hdio_turn_over(s->loop_frame, len, flip);
+        }
     }
 }
 
@@ -1250,14 +1568,21 @@ static void dm2_loop_capture(DM2State *s, unsigned slot)
 static void dm2_loop_deliver(DM2State *s, unsigned slot)
 {
     uint32_t base = slot * SLOT_WINDOW;
-    uint32_t addr = base + (s->gif[GIF_IDX(0x800044)] & START_MASK);
-    uint32_t len;
+    uint32_t addr = base + dm2_start(s, PIPE_IN);
+    uint32_t len, flip = 0, end = SLOT_WINDOW;
 
     if (!s->loop_len || !dm2_cabled_input(s)) {
         return;
     }
-    len = MIN(s->loop_len, dm2_mapped_run(s, addr, base + SLOT_WINDOW));
+    if (dm2_is_hdio(s)) {
+        end = hdio_buffer(s, PIPE_IN, &flip);
+        addr = flip ? base : addr;
+    }
+    len = MIN(s->loop_len, dm2_mapped_run(s, addr, base + end));
     s->loop_len = 0;
+    if (flip) {
+        hdio_turn_over(s->loop_frame, len, flip);
+    }
     dm2_move(s, addr, s->loop_frame, len, true);
 }
 
@@ -1269,6 +1594,9 @@ static bool dm2_out_format(DM2State *s, SGIVideoFormat *fmt)
     uint8_t code;
     unsigned h2 = (m[14] << 8) | m[15];
 
+    if (dm2_is_hdio(s)) {
+        return hdio_format(s, PIPE_OUT, fmt);
+    }
     if (!v->have_record[v->active_side]) {
         return false;
     }
@@ -1294,9 +1622,12 @@ static bool dm2_out_format(DM2State *s, SGIVideoFormat *fmt)
  * Flame's RGB frame is bottom-up: the two starts are its last two lines,
  * in the 525 order or the 625 one (the same rule on both pipes).
  */
-static bool dm2_bottom_up(DM2State *s, uint32_t start, uint32_t second,
-                          unsigned height, size_t row)
+static bool dm2_bottom_up(DM2State *s, unsigned p, uint32_t start,
+                          uint32_t second, unsigned height, size_t row)
 {
+    if (dm2_is_hdio(s)) {
+        return hdio_bottom_up(s, p, height, row);
+    }
     if (!(s->packing == SGI_PACK_444_8 || s->packing == SGI_PACK_444_10) ||
         height <= 2) {
         return false;
@@ -1320,8 +1651,8 @@ static void dm2_log_short_frame(DM2State *s, const char *pipe, uint32_t from,
 static void dm2_out_frame(DM2State *s, unsigned slot)
 {
     uint32_t base = SLOT_WINDOW_OUT + slot * SLOT_WINDOW;
-    uint32_t start = s->gif[GIF_IDX(0x80001c)] & START_MASK;
-    uint32_t second = s->gif[GIF_IDX(0x800024)] & START_MASK;
+    uint32_t start = dm2_start(s, PIPE_OUT);
+    uint32_t second = dm2_second_start(s, PIPE_OUT);
     uint32_t addr = base + start;
     SGIVideoFormat fmt;
     SGIVideoFrame *f;
@@ -1334,7 +1665,7 @@ static void dm2_out_frame(DM2State *s, unsigned slot)
         return;
     }
     row = sgi_video_packed_row_bytes(s->packing, fmt.width);
-    bottom_up = dm2_bottom_up(s, start, second, fmt.height, row);
+    bottom_up = dm2_bottom_up(s, PIPE_OUT, start, second, fmt.height, row);
     if (bottom_up) {
         addr = base;
     }
@@ -1391,8 +1722,8 @@ static const SGIHeadOps dm2_scanout_ops = {
 static bool dm2_in_frame(DM2State *s, unsigned slot)
 {
     uint32_t base = slot * SLOT_WINDOW;
-    uint32_t start = s->gif[GIF_IDX(0x800044)] & START_MASK;
-    uint32_t second = s->gif[GIF_IDX(0x80004c)] & START_MASK;
+    uint32_t start = dm2_start(s, PIPE_IN);
+    uint32_t second = dm2_second_start(s, PIPE_IN);
     uint32_t addr = base + start;
     const SGIVideoFrame *f = sgi_video_source_next(s->in_source);
     g_autofree uint8_t *buf = NULL;
@@ -1405,8 +1736,15 @@ static bool dm2_in_frame(DM2State *s, unsigned slot)
 
         return sgi_video_source_signal(s->in_source, &fmt);
     }
+    if (dm2_is_hdio(s) && !hdio_whole_frame(s, PIPE_IN) &&
+        !s->field_source_logged) {
+        s->field_source_logged = true;
+        qemu_log_mask(LOG_UNIMP, TYPE_SGI_XT_HDIO ": separate fields of an "
+                      "in-source are not modelled; each field is given the "
+                      "top of the next frame\n");
+    }
     row = sgi_video_packed_row_bytes(s->packing, f->fmt.width);
-    bottom_up = dm2_bottom_up(s, start, second, f->fmt.height, row);
+    bottom_up = dm2_bottom_up(s, PIPE_IN, start, second, f->fmt.height, row);
     if (bottom_up) {
         addr = base;
     }
@@ -1428,6 +1766,7 @@ static bool dm2_in_frame(DM2State *s, unsigned slot)
 
 static void dm2_field_tick(DM2State *s, unsigned p)
 {
+    DM2Class *dc = SGI_XG_VIDEO_GET_CLASS(s);
     DM2Pipe *pp = &s->pipe[p];
     uint32_t flags = RING_FLAG_FIELD;
     bool prev_parity = pp->field_ints & 1;
@@ -1436,8 +1775,8 @@ static void dm2_field_tick(DM2State *s, unsigned p)
     bool signal_lost = false;
 
     /* "Pipe start, counters and timing": 1 on a stream's first field. */
-    if (!(pp->field_ints & 1)) {
-        flags |= RING_FLAG_PARITY;
+    if (!(pp->field_ints & 1) || (dm2_is_hdio(s) && hdio_whole_frame(s, p))) {
+        flags |= dc->parity_flag;
     }
     pp->field_ints++;
     /* A buffer completes on the last field interrupt of its frame. */
@@ -1513,7 +1852,17 @@ static void dm2_ctl_write(DM2State *s, unsigned p, uint32_t value)
 {
     DM2Pipe *pp = &s->pipe[p];
 
-    pp->ctl = value & (p == PIPE_IN ? CTL_STORE_IN : CTL_STORE_OUT);
+    if (dm2_is_hdio(s)) {
+        pp->ctl = value & HDIO_CTL_STORE;
+        if ((value & HDIO_CTL_REPEAT) && !s->repeat_logged) {
+            s->repeat_logged = true;
+            qemu_log_mask(LOG_UNIMP, TYPE_SGI_XT_HDIO ": the repeat-one-field "
+                          "mode is not modelled; each field completes a "
+                          "slot\n");
+        }
+    } else {
+        pp->ctl = value & (p == PIPE_IN ? CTL_STORE_IN : CTL_STORE_OUT);
+    }
     pp->ie = value & CTL_IE;
     if (value & CTL_ABORT) {
         /*
@@ -1715,6 +2064,16 @@ static void dm2_vbob_notify(DM2State *s)
     uint8_t codes[2];
     bool present = dm2_input_present(s);
     DM2Frame f = { { 0 } };
+
+    if (dm2_is_hdio(s)) {
+        if (present != v->reported_present) {
+            v->reported_present = present;
+            dm2_ring_post(s, PIPE_IN, present ? RING_FLAG_INPUT_CHANGE :
+                          RING_FLAG_INPUT_CHANGE | RING_FLAG_INPUT_OFF);
+        }
+        dm2_pipe_update(s, PIPE_IN);
+        return;
+    }
 
     for (unsigned side = 0; side < SIDES; side++) {
         uint8_t code;
@@ -1945,11 +2304,18 @@ static void dm2_fpga_reset_pulse(DM2State *s, unsigned i)
     }
 }
 
+/* A clock a bit ("GIF load"). */
+static uint32_t gif_load_clocks(DM2State *s)
+{
+    return 8 * SGI_XG_VIDEO_GET_CLASS(s)->layout->fpga_bytes[FPGA_GIF];
+}
+
 /* "GIF load": clocks are counted from the strobe. */
 static void dm2_fpga_write(DM2State *s, uint32_t value)
 {
     uint32_t old = s->fpga_ctl;
     DM2Fpga *gif = &s->fpga[FPGA_GIF];
+    uint32_t need = gif_load_clocks(s);
 
     s->fpga_ctl = value & 0x3ff;
     if ((value & FPGA_CLOCK) && !(value & FPGA_STROBE)) {
@@ -1959,7 +2325,7 @@ static void dm2_fpga_write(DM2State *s, uint32_t value)
         if (gif->count < UINT32_MAX) {
             gif->count++;
         }
-        if (gif->count >= GIF_LOAD_CLOCKS && !gif->done) {
+        if (gif->count >= need && !gif->done) {
             gif->done = true;
             for (unsigned p = 0; p < PIPE_COUNT; p++) {
                 dm2_pipe_update(s, p);
@@ -1979,7 +2345,7 @@ static void dm2_fpga_byte(DM2State *s, unsigned blk)
                       fpga_info[blk].name);
         return;
     }
-    if (++f->count >= fpga_info[blk].bytes) {
+    if (++f->count >= SGI_XG_VIDEO_GET_CLASS(s)->layout->fpga_bytes[blk]) {
         f->done = true;
         f->loading = false;
     }
@@ -2030,7 +2396,7 @@ static uint32_t dm2_xg_read(DM2State *s, hwaddr addr, bool *known)
     case XG_MAP_ERR_ADDR:
         return s->map_err_addr;
     case XG_NIC_PROM:
-        if (!SGI_XT_DIGVID_GET_CLASS(s)->nic_prom_word) {
+        if (!SGI_XG_VIDEO_GET_CLASS(s)->nic_prom_word) {
             *known = false;
             return 0;
         }
@@ -2103,7 +2469,7 @@ static bool dm2_xg_write(DM2State *s, hwaddr addr, uint32_t value)
         s->water_marks = value & XG_WATER_MASK;
         break;
     case XG_NIC_PROM:
-        if (!SGI_XT_DIGVID_GET_CLASS(s)->nic_prom_word) {
+        if (!SGI_XG_VIDEO_GET_CLASS(s)->nic_prom_word) {
             return false;
         }
         dm2_nic_write(s, value);
@@ -2127,7 +2493,7 @@ static uint32_t dm2_gif_read(DM2State *s, uint32_t addr)
         s->fpga[blk].loading) {
         return FPGA_READY;
     }
-    r = gif_find(addr);
+    r = gif_find(s, addr);
     if (!r) {
         dm2_unimp("the GIF register file", addr, false);
         return 0;
@@ -2166,7 +2532,7 @@ static void dm2_gif_write(DM2State *s, uint32_t addr, uint32_t value)
         dm2_fpga_byte(s, blk);
         return;
     }
-    r = gif_find(addr);
+    r = gif_find(s, addr);
     if (!r) {
         dm2_unimp("the GIF register file", addr, true);
         return;
@@ -2297,7 +2663,7 @@ static void dm2_write(void *opaque, hwaddr addr, uint64_t data, unsigned size)
             dm2_unimp("the FPGA data ports", addr, true);
         }
     } else if (addr == GIF_PROM_STORE &&
-               SGI_XT_DIGVID_GET_CLASS(s)->prom_link_store) {
+               SGI_XG_VIDEO_GET_CLASS(s)->prom_link_store) {
         /* Known PROM write; before the GIF load the board need not answer. */
         if (!s->prom_store_logged) {
             s->prom_store_logged = true;
@@ -2342,12 +2708,29 @@ static const SGIXioBoardIdentity dm2_identity = {
     },
 };
 
+/* SGI's library starts no board below part suffix -002. No daughtercard. */
+static const SGIBridgeBoardRecord hdio_record = {
+    .barcode = "EMUO00",
+    .part = "030-1282-002",
+    .revision = "A",
+    .name = "HDTV1",
+};
+
+static const SGIXioBoardIdentity hdio_identity = {
+    .family = SGI_XIO_BOARD_FAMILY_DS2505,
+    .own = {
+        .child_name = "onewire-nic",
+        .record = &hdio_record,
+        .serial = SGI_SYNTHETIC_ONEWIRE_SERIAL('O', 0),
+    },
+};
+
 /* A board in each slot is a different unit: name its marked serial. */
 static void dm2_identity_record(SGIXioBoardState *board,
                                 const SGIXioBoardIdentityPart *part,
                                 SGIBridgeBoardRecord *record, uint64_t *serial)
 {
-    DM2State *s = SGI_XT_DIGVID(board);
+    DM2State *s = SGI_XG_VIDEO(board);
 
     *serial = SGI_SYNTHETIC_ONEWIRE_SERIAL('O', board->slot);
     sgi_synthetic_barcode(s->barcode, 'O', *serial);
@@ -2397,14 +2780,17 @@ static void dm2_widget_reset(void *opaque, int line, int level)
     s->vectors = 0;
     s->water_marks = 0;
     memset(s->misc, 0, sizeof(s->misc));
-    s->error_cause = 0;
-    s->map_err_addr = 0;
+    /* The XT-HDIO's error handler resets the widget, then reads the cause. */
+    if (!dm2_is_hdio(s)) {
+        s->error_cause = 0;
+        s->map_err_addr = 0;
+    }
     memset(s->map, 0, sizeof(s->map));
 }
 
 static bool dm2_build_widget(SGIXioBoardState *board, Error **errp)
 {
-    DM2State *s = SGI_XT_DIGVID(board);
+    DM2State *s = SGI_XG_VIDEO(board);
     QEMUTimerCB *field_cb[PIPE_COUNT] = { dm2_field_tick_out,
                                           dm2_field_tick_in };
     QEMUTimerCB *poll_cb[PIPE_COUNT] = { dm2_ring_poll_out,
@@ -2436,8 +2822,8 @@ static bool dm2_build_widget(SGIXioBoardState *board, Error **errp)
 
 static void dm2_unrealize(DeviceState *dev)
 {
-    DM2Class *dc = SGI_XT_DIGVID_GET_CLASS(dev);
-    DM2State *s = SGI_XT_DIGVID(dev);
+    DM2Class *dc = SGI_XG_VIDEO_GET_CLASS(dev);
+    DM2State *s = SGI_XG_VIDEO(dev);
 
     dc->parent_unrealize(dev);
     for (unsigned p = 0; p < PIPE_COUNT; p++) {
@@ -2461,8 +2847,8 @@ static void dm2_unrealize(DeviceState *dev)
  */
 static void dm2_reset_hold(Object *obj, ResetType type)
 {
-    DM2Class *dc = SGI_XT_DIGVID_GET_CLASS(obj);
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2Class *dc = SGI_XG_VIDEO_GET_CLASS(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
     DM2Vbob saved = s->vbob;
 
     if (dc->parent_phases.hold) {
@@ -2477,6 +2863,8 @@ static void dm2_reset_hold(Object *obj, ResetType type)
     s->map_err_addr = 0;
     s->nic_control = NIC_DONE;
     s->prom_store_logged = false;
+    s->repeat_logged = false;
+    s->field_source_logged = false;
     dm2_ust_set(s, 0);
     memset(s->map, 0, sizeof(s->map));
     s->fpga_ctl = 0;
@@ -2526,7 +2914,7 @@ static void dm2_prop_apply(DM2State *s)
 static void dm2_get_output_timing(Object *obj, Visitor *v, const char *name,
                                   void *opaque, Error **errp)
 {
-    uint8_t value = SGI_XT_DIGVID(obj)->vbob.output_override;
+    uint8_t value = SGI_XG_VIDEO(obj)->vbob.output_override;
 
     visit_type_uint8(v, name, &value, errp);
 }
@@ -2534,7 +2922,7 @@ static void dm2_get_output_timing(Object *obj, Visitor *v, const char *name,
 static void dm2_set_output_timing(Object *obj, Visitor *v, const char *name,
                                   void *opaque, Error **errp)
 {
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
     uint8_t value;
 
     if (!visit_type_uint8(v, name, &value, errp)) {
@@ -2552,7 +2940,7 @@ static void dm2_set_output_timing(Object *obj, Visitor *v, const char *name,
 static void dm2_get_present(Object *obj, Visitor *v, const char *name,
                          void *opaque, Error **errp)
 {
-    uint8_t value = SGI_XT_DIGVID(obj)->vbob.present;
+    uint8_t value = SGI_XG_VIDEO(obj)->vbob.present;
 
     visit_type_uint8(v, name, &value, errp);
 }
@@ -2560,7 +2948,7 @@ static void dm2_get_present(Object *obj, Visitor *v, const char *name,
 static void dm2_set_present(Object *obj, Visitor *v, const char *name,
                          void *opaque, Error **errp)
 {
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
     uint8_t value;
 
     if (!visit_type_uint8(v, name, &value, errp)) {
@@ -2574,7 +2962,7 @@ static void dm2_set_present(Object *obj, Visitor *v, const char *name,
 static void dm2_get_inputs(Object *obj, Visitor *v, const char *name,
                            void *opaque, Error **errp)
 {
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
     uint64_t value = 0;
 
     for (unsigned i = 0; i < VBOB_INPUT_SLOTS; i++) {
@@ -2586,7 +2974,7 @@ static void dm2_get_inputs(Object *obj, Visitor *v, const char *name,
 static void dm2_set_inputs(Object *obj, Visitor *v, const char *name,
                            void *opaque, Error **errp)
 {
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
     uint64_t value;
 
     if (!visit_type_uint64(v, name, &value, errp)) {
@@ -2628,7 +3016,7 @@ static int cable_find(const char *const *names, const char *name)
 
 static char *dm2_get_loopback(Object *obj, Error **errp)
 {
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
     GString *out = g_string_new("");
 
     for (unsigned i = 0; i < VBOB_CABLE_SLOTS; i++) {
@@ -2643,7 +3031,7 @@ static char *dm2_get_loopback(Object *obj, Error **errp)
 
 static void dm2_set_loopback(Object *obj, const char *value, Error **errp)
 {
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
     uint8_t cable[VBOB_CABLE_SLOTS] = { 0 };
     g_auto(GStrv) pairs = g_strsplit(value, "+", -1);
 
@@ -2674,7 +3062,7 @@ static void dm2_set_loopback(Object *obj, const char *value, Error **errp)
 
 static char *dm2_get_packing(Object *obj, Error **errp)
 {
-    return g_strdup(sgi_video_packing_name(SGI_XT_DIGVID(obj)->packing));
+    return g_strdup(sgi_video_packing_name(SGI_XG_VIDEO(obj)->packing));
 }
 
 static void dm2_set_packing(Object *obj, const char *value, Error **errp)
@@ -2686,7 +3074,7 @@ static void dm2_set_packing(Object *obj, const char *value, Error **errp)
                    "444_10; got '%s'", value);
         return;
     }
-    SGI_XT_DIGVID(obj)->packing = p;
+    SGI_XG_VIDEO(obj)->packing = p;
 }
 
 /*
@@ -2697,18 +3085,18 @@ static void dm2_set_packing(Object *obj, const char *value, Error **errp)
  */
 static bool dm2_get_gif_loaded(Object *obj, Error **errp)
 {
-    return SGI_XT_DIGVID(obj)->fpga[FPGA_GIF].done;
+    return SGI_XG_VIDEO(obj)->fpga[FPGA_GIF].done;
 }
 
 static void dm2_set_gif_loaded(Object *obj, bool value, Error **errp)
 {
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
     DM2Fpga *gif = &s->fpga[FPGA_GIF];
 
     gif->done = value;
     gif->init = value;
     gif->loading = false;
-    gif->count = value ? GIF_LOAD_CLOCKS : 0;
+    gif->count = value ? gif_load_clocks(s) : 0;
     for (unsigned p = 0; p < PIPE_COUNT; p++) {
         dm2_pipe_update(s, p);
     }
@@ -2716,7 +3104,7 @@ static void dm2_set_gif_loaded(Object *obj, bool value, Error **errp)
 
 static void dm2_instance_init(Object *obj)
 {
-    DM2State *s = SGI_XT_DIGVID(obj);
+    DM2State *s = SGI_XG_VIDEO(obj);
 
     memset(s->vbob.input_timings, TIMING_NONE, sizeof(s->vbob.input_timings));
     qdev_init_gpio_in_named(DEVICE(obj), dm2_widget_reset, "link-reset", 1);
@@ -2910,32 +3298,49 @@ static const Property dm2_properties[] = {
                      Object *),
 };
 
-static void dm2_class_init(ObjectClass *oc, const void *data)
+static void xg_video_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
     ResettableClass *rc = RESETTABLE_CLASS(oc);
-    DM2Class *dmc = SGI_XT_DIGVID_CLASS(oc);
+    DM2Class *dmc = SGI_XG_VIDEO_CLASS(oc);
     SGIXioBoardClass *bc = SGI_XIO_BOARD_CLASS(oc);
 
-    gif_lookup_init();
-    dmc->ust_tick_ns = DM2_UST_TICK_NS;
     bc->build_widget = dm2_build_widget;
     bc->identity_record = dm2_identity_record;
-    sgi_xio_board_class_set_identity(oc, &dm2_identity);
     device_class_set_parent_unrealize(dc, dm2_unrealize,
                                       &dmc->parent_unrealize);
     resettable_class_set_parent_phases(rc, NULL, dm2_reset_hold, NULL,
                                        &dmc->parent_phases);
     dc->vmsd = &vmstate_dm2;
-    dc->desc = "SGI DMediaPro DM2 (XT-DIGVID) digital video XIO board";
-    /* Fitted to an empty XIO slot it names (slot=widget-10). */
-    dc->user_creatable = true;
     device_class_set_props(dc, dm2_properties);
     object_class_property_add_bool(oc, "x-test-gif-loaded", dm2_get_gif_loaded,
                                    dm2_set_gif_loaded);
     object_class_property_set_description(oc, "x-test-gif-loaded",
         "Host-only qtest: report the GIF configured without its load; set "
         "at run time, since machine reset clears it");
+    object_class_property_add_str(oc, "x-packing", dm2_get_packing,
+                                  dm2_set_packing);
+    object_class_property_set_description(oc, "x-packing",
+        "How the output pipe's frames are packed in memory: 8 (Cb Y Cr Y "
+        "bytes), 10, 10in16l or 10in16r, 4:2:2 each, or 444_8 (R G B "
+        "bytes) or 444_10 (R, G, B and 2 bits in a 32-bit word); the "
+        "image the driver loads is not visible to the model; Flame asks for "
+        "444_8 or 444_10");
+}
+
+static void dm2_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+    DM2Class *dmc = SGI_XG_VIDEO_CLASS(oc);
+
+    gif_lookup_init(&dm2_layout);
+    dmc->layout = &dm2_layout;
+    dmc->parity_flag = RING_FLAG_PARITY;
+    dmc->ust_tick_ns = DM2_UST_TICK_NS;
+    sgi_xio_board_class_set_identity(oc, &dm2_identity);
+    dc->desc = "SGI DMediaPro DM2 (XT-DIGVID) digital video XIO board";
+    /* Fitted to an empty XIO slot it names (slot=widget-10). */
+    dc->user_creatable = true;
     object_class_property_add(oc, "x-vbob-output-timing", "uint8", NULL,
                               dm2_get_output_timing, dm2_set_output_timing,
                               NULL, NULL);
@@ -2953,14 +3358,6 @@ static void dm2_class_init(ObjectClass *oc, const void *data)
         "Coax cables fitted from an output jack to an input jack, as "
         "output:input pairs joined by +, such as sd-out1:sd-in1; the "
         "input then sees the output's timing and its frames");
-    object_class_property_add_str(oc, "x-packing", dm2_get_packing,
-                                  dm2_set_packing);
-    object_class_property_set_description(oc, "x-packing",
-        "How the output pipe's frames are packed in memory: 8 (Cb Y Cr Y "
-        "bytes), 10, 10in16l or 10in16r, 4:2:2 each, or 444_8 (R G B "
-        "bytes) or 444_10 (R, G, B and 2 bits in a 32-bit word); the "
-        "image the driver loads is not visible to the model; Flame asks for "
-        "444_8 or 444_10");
     object_class_property_add(oc, "x-vbob-present", "uint8", NULL,
                               dm2_get_present,
                               dm2_set_present, NULL, NULL);
@@ -2972,7 +3369,7 @@ static void dm2_class_init(ObjectClass *oc, const void *data)
 /* Only the machine's own placement fits a DM3: no other machine has a slot. */
 static bool dm3_build_widget(SGIXioBoardState *board, Error **errp)
 {
-    if (!SGI_XT_DIGVID(board)->claimed) {
+    if (!SGI_XG_VIDEO(board)->claimed) {
         error_setg(errp, TYPE_SGI_DM3 " fits only the widget a Tezro, Onyx 350 "
                    "or Origin 3000 X-brick gives it");
         return false;
@@ -2984,7 +3381,7 @@ static bool dm3_build_widget(SGIXioBoardState *board, Error **errp)
 void sgi_dm3_claim(Object *obj)
 {
     g_assert(object_dynamic_cast(obj, TYPE_SGI_DM3));
-    SGI_XT_DIGVID(obj)->claimed = true;
+    SGI_XG_VIDEO(obj)->claimed = true;
 }
 
 /* An empty board-part is the machine's own assembly. */
@@ -3003,23 +3400,84 @@ static void dm3_class_init(ObjectClass *oc, const void *data)
     SGIXioBoardClass *bc = SGI_XIO_BOARD_CLASS(oc);
 
     bc->build_widget = dm3_build_widget;
-    SGI_XT_DIGVID_CLASS(oc)->ust_tick_ns = DM3_UST_TICK_NS;
-    SGI_XT_DIGVID_CLASS(oc)->nic_prom_word = true;
-    SGI_XT_DIGVID_CLASS(oc)->prom_link_store = true;
+    SGI_XG_VIDEO_CLASS(oc)->ust_tick_ns = DM3_UST_TICK_NS;
+    SGI_XG_VIDEO_CLASS(oc)->nic_prom_word = true;
+    SGI_XG_VIDEO_CLASS(oc)->prom_link_store = true;
     bc->identity_record = dm3_identity_record;
     /* Set directly: the parent's class_init already added the properties. */
     bc->identity = &dm3_identity;
     dc->desc = "SGI DMediaPro DM3 (XT-DIGVID) digital video XIO board";
 }
 
+static bool hdio_get_loopback(Object *obj, Error **errp)
+{
+    return SGI_XG_VIDEO(obj)->hdio_loopback;
+}
+
+static void hdio_set_loopback(Object *obj, bool value, Error **errp)
+{
+    DM2State *s = SGI_XG_VIDEO(obj);
+
+    s->hdio_loopback = value;
+    dm2_prop_apply(s);
+}
+
+static bool hdio_get_integer_rate(Object *obj, Error **errp)
+{
+    return SGI_XG_VIDEO(obj)->hdio_integer_rate;
+}
+
+static void hdio_set_integer_rate(Object *obj, bool value, Error **errp)
+{
+    SGI_XG_VIDEO(obj)->hdio_integer_rate = value;
+}
+
+static void hdio_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+    DM2Class *dmc = SGI_XG_VIDEO_CLASS(oc);
+
+    gif_lookup_init(&hdio_layout);
+    dmc->layout = &hdio_layout;
+    dmc->hdio = true;
+    dmc->parity_flag = RING_FLAG_ONE;
+    dmc->ust_tick_ns = DM3_UST_TICK_NS;
+    dmc->nic_prom_word = true;
+    dmc->prom_link_store = true;
+    sgi_xio_board_class_set_identity(oc, &hdio_identity);
+    dc->desc = "SGI HD I/O (XT-HDIO) high-definition video XIO board";
+    dc->user_creatable = true;
+    object_class_property_add_bool(oc, "x-loopback", hdio_get_loopback,
+                                   hdio_set_loopback);
+    object_class_property_set_description(oc, "x-loopback",
+        "A cable from the output connector to the input one: the input then "
+        "sees the output's timing and its frames");
+    object_class_property_add_bool(oc, "x-integer-rate", hdio_get_integer_rate,
+                                   hdio_set_integer_rate);
+    object_class_property_set_description(oc, "x-integer-rate",
+        "Run the output's pixel clock at 74.25 MHz, for 24, 30 and 60 Hz "
+        "formats, rather than at 74.25/1.001 MHz");
+}
+
 static const TypeInfo dm2_types[] = {
     {
-        .name = TYPE_SGI_XT_DIGVID,
+        .name = TYPE_SGI_XG_VIDEO,
         .parent = TYPE_SGI_XIO_BOARD,
+        .abstract = true,
         .instance_size = sizeof(DM2State),
         .instance_init = dm2_instance_init,
         .class_size = sizeof(DM2Class),
+        .class_init = xg_video_class_init,
+    },
+    {
+        .name = TYPE_SGI_XT_DIGVID,
+        .parent = TYPE_SGI_XG_VIDEO,
         .class_init = dm2_class_init,
+    },
+    {
+        .name = TYPE_SGI_XT_HDIO,
+        .parent = TYPE_SGI_XG_VIDEO,
+        .class_init = hdio_class_init,
     },
     {
         .name = TYPE_SGI_DM3,

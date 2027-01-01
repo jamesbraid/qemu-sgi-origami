@@ -1260,6 +1260,7 @@ tests/qtest/sgi-tio-test.c
 tests/qtest/sgi-tioca-test.c
 tests/qtest/sgi-tiocp-test.c
 tests/qtest/sgi-wait.h
+tests/qtest/sgi-xt-hdio-test.c
 tests/qtest/sn-builder-fault-test.c
 tests/qtest/sn-builder-test.c
 tests/qtest/sn-node-population-test.c

@@ -32,6 +32,7 @@ slow_qtests = {
   # round trips) and killed at 180 s in merge-queue run 18987. Three times
   # the loaded figure.
   'octane-xt-digvid-test': 750,
+  'sgi-xt-hdio-test': 750,      # the same load sequence, a little shorter
   # The whole-frame cases compare and checksum 100 frames. The slowest
   # alone took 21 s, and the file overran the 60 s default, at load 140 on
   # a 224-thread workstation, 2026-11-14. The 1080 cases made the file 76 s,
@@ -847,6 +848,9 @@ sgi_qtests = \
    config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_DIVO') ?
     ['sgi-divo-board-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_SN0') and
+   config_all_devices.has_key('CONFIG_SGI_XT_DIGVID') ?
+    ['sgi-xt-hdio-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?

@@ -7,8 +7,9 @@ Video outputs as displays and files
 ====================================
 
 A board's video output is its own QEMU console, and can also be recorded to
-a file. Two boards have one: the DMediaPro DM2 (:ref:`sgi-xt-digvid`), whose
-input can be fed from a file (below), and the DG5-2's GVO option board
+a file. Three boards have one: the DMediaPro DM2 (:ref:`sgi-xt-digvid`) and
+the HD I/O board (:ref:`sgi-xt-hdio`), whose inputs can be fed from a file
+(below), and the DG5-2's GVO option board
 (:ref:`sgi-kona-gvo`), whose console is its channel's head of the pipe and
 whose frames reach a sink through a scan-out tap (below). The Octane Digital
 Video option (:ref:`sgi-galileo`) takes the file sink and a source for

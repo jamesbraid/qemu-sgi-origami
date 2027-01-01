@@ -6,8 +6,10 @@
 XT-HDIO: HD I/O video board
 ==================================
 
-Used in no machine: the catalogue fits no XT-HDIO board and the model has no
-device for it. The guide places the board in an :term:`XIO` slot of the "SGI
+Used in no machine by default. ``-device sgi-xt-hdio,slot=io2`` puts the
+board in an empty :term:`XIO` slot of an :ref:`sgi-ip27` machine, and the
+model's choices are under :ref:`sgi-xt-hdio-model`. The guide
+places the board in an XIO slot of the "SGI
 2000 and 3000 series workstations and servers and the Origin200 GIGAchannel
 server" (:src:`007-3968-003 1`, *established*), and the Origin 3000 owner's
 guide lists it among the XIO boards the X-brick supports
@@ -676,7 +678,10 @@ Raster word and start address
      - *software expectation*
 
 The start address is 0, or for a vertical flip the byte offset of the last
-line. It is below 16 MiB. The data carries no field or frame delimiters: the
+line. With Inferno 6.2.5 capturing 1920x1080 interlaced into one buffer it is
+that of line 1078, the last line but one (*software expectation*, run
+``irix-20270101T165427-08af64``); that this too turns the whole picture over
+is *inferred*. It is below 16 MiB. The data carries no field or frame delimiters: the
 board is given a line length and a field length. The driver rejects a
 progressive raster that is not interleaved (:re:`chips
 devices/xthd/dma.md#raster-and-start-address @feee5ba940e5; software
@@ -1538,16 +1543,104 @@ Open questions
    * - How the controller number is assigned.
      - A ``hinv`` listing from a second system with the board.
 
-Model limits
-============
+.. _sgi-xt-hdio-model:
 
-The model has no XT-HDIO. ``-device sgi-xt-hdio`` is not a device, no
-catalogue machine fits the board and no guest sees one. The VBOB-based
-high-definition paths of the graphics options are separate parts.
+Model
+=====
+
+``sgi-xt-hdio`` shares ``hw/misc/sgi-xt-digvid.c`` with the DM2 and the
+:doc:`dm3`, whose XG front end and GIF design it has. It presents the identity
+above with part ``030-1282-002`` revision A, loads and reports the eight FPGAs,
+translates through the map RAM, completes slots, writes the status rings and
+sends the three interrupts. Each row below is the model's choice where the
+hardware is unknown, an *approximation*.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Subject
+     - What the model does
+   * - Reset values
+     - Every register reads 0 until it is written. The configuration word reads
+       ``0x09``, as on the DM3. A widget reset clears the map RAM and the XG
+       block except the error cause and the failing entry's address, and
+       leaves the FPGAs configured.
+   * - Undefined register bits
+     - Stored and read back. The start addresses keep bits 23:3 and the raster
+       words bits 26:0.
+   * - FPGA loading
+     - DONE rises with the last byte of an image, counted from the programming
+       pulse. The lengths are those the library accepts
+       (:ref:`sgi-xt-hdio-fpga`). An image's contents are not examined.
+   * - GIF window before the load
+     - Writes are dropped and logged, the PROM's store to ``0x800024`` included.
+   * - Entries and interrupts
+     - One entry, then one interrupt, when a field ends. A buffer of
+       interleaved fields ends with the frame and has one entry, which is what
+       the driver's counting by 2 implies.
+   * - Flag bit 1
+     - Set for the first field of a frame and for a whole frame.
+   * - Slots
+     - Taken in the order they were armed; the valid bit clears when the slot
+       is done. A 0 leaves a slot armed.
+   * - Start and ring pointer words
+     - A 0 restarts the field count, or returns the ring to entry 0.
+   * - Repeat-one-field mode
+     - Not modelled, and logged once: each field completes a slot.
+   * - Time counter and ring word 0
+     - One tick in 80 ns, the DM3's rate.
+   * - Output rate
+     - The raster at ``0x802014`` over 74.25/1.001 MHz, or over 74.25 MHz when
+       a line has 2640 samples, which only the 25 and 50 Hz formats have.
+       ``x-integer-rate=on`` selects 74.25 MHz for the rest. A raster that
+       would give more than 120 frames a second, no raster included, runs at
+       30/1.001.
+   * - Lines in memory
+     - One after the other, a line length apart, for interleaved fields too. A
+       start address at the last line, or for interleaved fields also the
+       last but one, reads and writes the frame upwards, the picture's first
+       line last.
+   * - Pixel format
+     - ``x-packing`` names it, as on the DM2, since the packer and unpacker
+       images are not run. The picture's width is the format width that packs
+       to the line length. Colour converters and lookup tables do nothing.
+       Separate fields are shown and recorded as half-height pictures at the
+       field rate.
+   * - Input signal
+     - From ``in-source`` (:ref:`sgi-video-io`), or from the output with
+       ``x-loopback=on``, a cable between the connectors that copies each
+       buffer's lines; a source has priority. A source narrower than 1280
+       samples is no signal. Separate fields from a source are not modelled:
+       each field gets the top of the next source frame, so the source plays
+       at twice its speed, which is logged. A signal that comes or goes is
+       posted as flag bit 5.
+   * - Genlock
+     - No daughtercard is fitted, so the library skips it. Its data port is
+       accepted and dropped.
+   * - Error causes
+     - Only bit 13 is raised. A slot whose first page is invalid is reported
+       aborted; an invalid page after it ends the buffer there.
+
+The output is a console of the machine, and ``out-sink`` records it
+(:ref:`sgi-video-io`).
+
+With SGI's HD I/O 1.2 software, IRIX 6.5.30 on an Onyx2 attaches the board:
+``hinv`` prints ``XT-HDIO Video: controller 0, unit 0, version 0x0``, the video
+library loads the FPGAs and lists the board's five nodes. With
+``x-loopback=on`` a program that uses the library played 8-bit RGB at
+1920x1080 in the library's 59.94 Hz interlaced timing, and captured 30 frames
+that matched what it sent in every word. The library starts no board whose part suffix is below
+``-002``, which is why the model is a ``-002``.
 
 Tests
 =====
 
-``tests/qtest/sgi-board-test.c`` checks that an Onyx2 refuses
-``-device sgi-xt-hdio`` as an unknown device, so a guest that needs the board
-fails visibly instead of finding a stand-in.
+``tests/qtest/sgi-xt-hdio-test.c`` runs the board on an Origin 2000: the identity,
+each FPGA's load (to its last byte for the bridge, and for all eight in a
+thorough run), the registers whose offsets are not the DM3's, a looped-back
+interleaved transfer with both pipes' interrupts and bytes, flipped and offset
+buffers, separate fields, the field rates, a raster no format has, an invalid
+map RAM entry, and the size and rate of a recorded 720p picture. The
+code it shares with the DM2 is tested by ``octane-xt-digvid-test.c`` and
+``octane-xt-digvid-video-test.c``.
