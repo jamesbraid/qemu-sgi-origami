@@ -233,8 +233,11 @@ support it. The source analysis is the chips repository's
 11.1.6 identifies ``0xfffffff0`` as IA-32 reset code, not this native entry.
 
 The supplied image's vector branches to ``0xffff83a0``. Its prefix writes
-MSR 212 and 1225, then executes ``br.ia``. MSR 212's effect is unknown and
-MSR 1225 is kept as storage (see below). Each CPU stores MSR indices 0 to
+MSR 212 = 0 and MSR 1225 = 4, then executes ``br.ia`` (*established* as code;
+chips ``devices/montecito/README.md`` at ``cb8d48c075e5``). Every CPU type
+takes both writes, and whether a family 0x20 part implements either register is
+*unknown*. MSR 212's effect is unknown and MSR 1225 is kept as storage (see
+below). Each CPU stores MSR indices 0 to
 2047. The model stores other unknown MSR writes; unknown reads return the last
 value written, or zero. An index of 2048 or more reads zero and drops the
 write: the PAL executes a ``mov`` with index ``0xf80001`` and goes on (PAL_B
@@ -390,9 +393,14 @@ has nothing to do in a model without caches. It is *inferred* from the
 operand shape and the loop, and its hardware effect is *unknown*. Any other
 operand setting of that cell faults.
 
-MSR 1632 to 1635 are written by the firmware and read by no image. The
-model accepts those writes, traces them and keeps no value (*inferred*
-harmless; function unknown).
+MSR 1632 to 1635 are written by the firmware and read by no image. On Madison
+types the model accepts those writes, traces them and keeps no value
+(*inferred* harmless; function unknown). A scan of PAL_B 9.68 and 1.14 finds no
+constant-index access to them, and finds them in the Madison PAL_B 5.73 and
+2.25 (*established* as the scan's result; 330 computed-index accesses per image
+stay unresolved, so that the family 0x20 PAL never uses them is *inferred*). The
+Montecito-class types keep them as plain storage (chips
+``devices/montecito/README.md`` at ``cb8d48c075e5``).
 
 MSR 1212 completion
 -------------------
@@ -780,7 +788,7 @@ MSR 1552 completion
 -------------------
 
 The PAL writes a command to MSR 1552 and then polls it until bit 2 is set
-(PAL_B 5.73 at ``0xffe89ff0``). The model reports bit 2 set in every read of
+(PAL_B 5.73 at ``0xffe89ff0``). On Madison types the model reports bit 2 set in every read of
 MSR 1552 once the register has been written, as if each command completed at
 once. Nothing says what the bit means or how long a command takes, so this
 is an *approximation* and the ``ia64_msr_estimated_completion`` trace event
@@ -871,8 +879,8 @@ from those captures and the PROM's fallback; no 9050 capture was read.
 
 The model runs the ITC of the Montecito and Montvale types at a quarter of the
 core clock (400 MHz for ``montecito-9050`` and ``montvale-9140n``); the Tukwila
-types run at 400 MHz whatever their core clock. For the 9050 and the 9140N it
-also supplies what PAL reads, so that PAL and the model agree:
+types run at 400 MHz whatever their core clock. For the 9050 and the 9140N, and
+the types the MSR 1176 row below adds, it also supplies what PAL reads, so that PAL and the model agree:
 ``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 are 0 (a 200 MHz bus, the
 only bus clock the model offers); MSR 1165 bits 4:3 are 0 (D = 4); MSR 1176
 bits 31:28 are 2 on the 9050 (PAL_B 9.68, model 0) and 7 on the 9140N (1.14,
@@ -881,8 +889,8 @@ are 0; MSR 1164 bits 11:0 and bit 35 are 0 and MSR 1171 bits 5:4 are 0 at reset.
 By the chips tables PAL then returns a processor ratio of 1600/200, a bus ratio
 of 1/1 and an ITC ratio of 8/4. That is an *approximation* of the register
 contents (the hardware source of these bits, the reset straps or fuses, is
-*unknown*): no run read the ratios back. The other Montecito and Montvale
-types read 0 in MSR 1176 bits 31:28, since no source gives their codes. MSR 1171 is plain storage that the PAL writes itself
+*unknown*): no run read the ratios back. The types that row leaves out read 0
+in MSR 1176 bits 31:28: they need another bus or no source gives their code. MSR 1171 is plain storage that the PAL writes itself
 soon after reset, and PROM runs show it holding the PAL's own values (with bits
 5:4 at 2) when read later; only its reset value is the model's.
 
@@ -1135,9 +1143,9 @@ rating, the evidence for and against and what would settle it.
      - ``arch/system.c``
      - Approximation. For: the PAL's own compare constants. Against: makes the known-answer test pass by construction, and no source describes the bit or the command.
      - The real register contents.
-   * - MSR 1552 bit 2 reads set once written
+   * - On a Madison CPU type MSR 1552 bit 2 reads set once written
      - ``arch/system.c``
-     - Approximation. For: the PAL polls it after each command. Against: no source on the bit or a command's duration. Groups 4, 10, 11 also poll bit 4.
+     - Approximation. For: the PAL polls it after each command. Against: no source on the bit or a command's duration. Groups 4, 10, 11 also poll bit 4. The scan of PAL_B 9.68 and 1.14 finds no constant-index access to MSR 1552 and finds it in the Madison PAL_B 5.73 and 2.25 (*established* as the scan's result; computed-index accesses stay unresolved, so that the family 0x20 PAL never uses it is *inferred*), so the Montecito-class types keep plain storage and the write of bit 4 does not restart the cache-array replacement masks.
      - A description of the register.
    * - MSR 1559 bits 26:22 report ``itc_frequency_hz / frequency_base_hz`` (16)
      - ``arch/system.c``
@@ -1243,17 +1251,17 @@ rating, the evidence for and against and what would settle it.
      - ``arch/system.c``
      - Approximation. For: PAL_B 9.68 (``0xff9b481c`` to ``0xff9b4acc``) and 1.14 (``0xffa7ecec`` to ``0xffa7f0fc``) build ``r33`` bits 2:1 from bits 19 and 20 when bit 17 is set, and the SHub 2 SAL swaps them into ``cr.lid`` bits 24:23 when the processor-type word reads 0, so slices 0 and 1 read ``0x20000`` and ``0x120000`` and get ``cr.lid`` 0 and ``0x800000`` (established as code; chips ``devices/montecito/README.md``, section "The processor id in r33"); in the model's Debian 7 logins of both types the two processors' ``cr.lid`` read 0 and ``0x800000`` (``ia64-montecito-land-2026-12-31``). Against: what a part holds in bit 17 and in bits 20:19, and what the processor-type word reads beside one, is unknown. Madison types keep plain storage and take the slice from MSR 1559.
      - MSR 1176 and ``0x2_2011_0010`` read on a 9000-series part in an Altix 4700, or ``cr.lid`` of its second processor.
-   * - On ``montecito-9050`` MSR 1176 bits 31:28 read 2 and on ``montvale-9140n`` 7, and bits 26:22 read 0: the multiplier code PAL forms the ITC ratio from. The ITC of both runs at 400 MHz
+   * - On the 400 MT/s Montecito-class types MSR 1176 bits 31:28 read the multiplier code PAL forms the ITC ratio from, and bits 26:22 read 0: 2 on ``montecito-9010``, ``-9030``, ``-9040`` and ``-9050``, 1 on ``montecito-9015`` and 7 on ``montvale-9110n``, ``-9140n`` and ``-9150n``. The ITC of all but the 9015 runs at 400 MHz, and the 9015's at 350 MHz
      - ``arch/system.c``, ``cpu.c``
-     - Approximation. For: PAL_B 9.68 maps code 2 to 8 and 1.14 maps code 7 to 8 (*established* as code), and 200 MHz times 8 over D = 4 is the 400 MHz ITC of a 1.6 GHz part; D = 4 is *inferred* from cpuinfo captures of 9140N machines (not known to be SGI's) and weaker for the 9050; the bus clock of 200 MHz is what ``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 = 0 decode to (*established* as code; chips ``devices/montecito/README.md``, section "Frequency ratios", ``e3ed10626a57``). Against: where the bits come from on a part (reset straps or fuses) is *unknown*, no run read PAL_FREQ_RATIOS back, and the other Montecito and Montvale types read 0 in bits 31:28.
+     - Approximation. For: PAL_B 9.68 maps code 2 to 8 and code 1 to 7, and 1.14 maps code 7 to 8 (*established* as code), and 200 MHz times the multiplier over D = 4 is each of these types' modelled ITC; D = 4 is *inferred* from cpuinfo captures of 9140N machines (not known to be SGI's) and weaker for the Montecito; the bus clock of 200 MHz (400 MT/s) is what ``SH2_FSB_POWER_ON_CONFIG`` bits 63:60 = 0 decode to (*established* as code; chips ``devices/montecito/README.md``, section "Frequency ratios", ``e3ed10626a57``). The codes themselves are *inferred* from the PAL decode and Intel's published clocks, and none was read from a part; they depend on the bus as well as the part (chips ``cb8d48c075e5``, section "MSR 1176 bits 31:28 by part"). Against: where the bits come from on a part (reset straps or fuses) is *unknown*, and no run read PAL_FREQ_RATIOS back. Types left at 0: the M parts (``montvale-9130m``, ``-9140m``, ``-9150m``, ``-9152m``) hold 4 only on a 667 MT/s bus, which needs another SHub field than the model's; ``montecito-9020`` and ``montvale-9120n`` run at 1.42 GHz, where the chips page has no code (*unknown*); the 533 MT/s codes (0 on the 9000s, 5 on the 9100Ns) need the SHub field for 533 MT/s (2), which the model does not supply; the Tukwilas have no source.
      - PAL_FREQ_RATIOS or MSR 1176 read on a 9050 and a 9140N, or the codes of the other types.
    * - On a Montecito-class CPU type, while MSR 616 bit 41 is set, a range tag write (MSR 522 command ``0x8406``, MSR 521 state 3, MSR 520 lines 0 to ``0x7ff``) puts 256 KiB of zero-filled RAM at the tag's address for one CPU, and clearing MSR 616 bit 41 drops it with no write-back
      - ``arch/cache-array.c``, ``arch/system.c``
      - Approximation. For: the SAL's table builder at ``0x1000000`` swaps entries in place on every CPU, so with one shared table each CPU reads the other's swap and faults, and the PAL asks for private memory there with PAL call 520 (chips ``53286ffc8a50``, ``devices/shub/shub2-to-shell.md`` section 4d); the command, the registers and the order of the writes are what a model boot of PAL_B 9.68 wrote (observed in a trace; the model reads them from the PAL's own writes). Against: that the range is private on a part is inferred; the L3 arrays are not modelled, the tag's parity bits and the data the PAL writes are ignored, the way size is always 256 KiB, and MSR 480 bits 17, 32 and 33, which the PAL also sets, are plain storage. The writes were read from model boots by instruction pointer: PAL_B 9.68 sets bit 41 at ``0xff971b40``, writes the range at ``0xff971f00`` and clears at ``0xff9724e0``, and 1.14 at ``0xffa3cab0``, ``0xffa3ce70`` and ``0xffa3d3a0``; PAL_A 7.46's copy of the call was not seen, the 1.14 register values were checked only for bit 41 and the ``0x8406`` command, and whether a second, nested enable occurs in these boots was not checked (``ia64-montecito-r7-2026-12-31``). Madison types keep their own rule above and ignore MSR 616.
      - A description of PAL procedure 520 for the Montecito PAL, or a read of the range on a part from two CPUs.
-   * - MSR 1632 to 1635 writes are accepted and discarded
+   * - On a Madison CPU type MSR 1632 to 1635 writes are accepted and discarded
      - ``arch/system.c``
-     - Approximation. For: the firmware writes them and nothing reads them. Against: their function is unknown.
+     - Approximation. For: the firmware writes them and nothing reads them. Against: their function is unknown. The Montecito-class types keep plain storage: the scan of PAL_B 9.68 and 1.14 finds no constant-index access (*established* as the scan's result; 330 computed-index accesses per image stay unresolved, so that the family 0x20 PAL never uses them is *inferred*), and whether a family 0x20 part implements them is *unknown*.
      - A description of the registers.
    * - CPUID register 4 reports only the long-branch bit
      - ``cpu.c``
