@@ -601,14 +601,15 @@ static void rgb_at(unsigned x, unsigned y, double c[3])
     c[2] = (x * 13 + y * 2 + 90) & 255;
 }
 
-/* ITU-R BT.601, full-range RGB to limited-range Y, Cb, Cr. */
-static void bt601(const double c[3], double o[3])
+/* ITU-R BT.601, or BT.709, full-range RGB to limited-range Y, Cb, Cr. */
+static void ycc(bool hd, const double c[3], double o[3])
 {
-    double l = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    double kr = hd ? 0.2126 : 0.299, kb = hd ? 0.0722 : 0.114;
+    double l = kr * c[0] + (1 - kr - kb) * c[1] + kb * c[2];
 
     o[0] = 16 + 219 / 255.0 * l;
-    o[1] = 128 + 224 / 255.0 * 0.5 * (c[2] - l) / (1 - 0.114);
-    o[2] = 128 + 224 / 255.0 * 0.5 * (c[0] - l) / (1 - 0.299);
+    o[1] = 128 + 224 / 255.0 * 0.5 * (c[2] - l) / (1 - kb);
+    o[2] = 128 + 224 / 255.0 * 0.5 * (c[0] - l) / (1 - kr);
 }
 
 /* Sample i of a Y4M frame: a byte, or 16 bits little endian. */
@@ -640,8 +641,8 @@ enum { FORWARD, ASCENDING, DESCENDING };
  * Flame run was seen to, from offset 0 with the starts on the last two lines:
  * the first on the last-but-one line and the second on the last (ASCENDING),
  * or the other way round (DESCENDING).
- * The BT.601 conversion pinned here is a model choice (an approximation),
- * not the board's.
+ * The conversion pinned here, BT.709 at 1080 lines and BT.601 below, is a
+ * model choice (an approximation), not the board's.
  */
 static void rgb_frame(const char *packing, unsigned depth, unsigned raster,
                       unsigned order)
@@ -735,9 +736,9 @@ static void rgb_frame(const char *packing, unsigned depth, unsigned raster,
             unsigned cr = cb + rw * rh / 2;
 
             rgb_at(x, y, c);
-            bt601(c, a);
+            ycc(hd, c, a);
             rgb_at(x + 1, y, c);
-            bt601(c, b);
+            ycc(hd, c, b);
             g_assert_cmpint(abs(sample(p, y * rw + x, step) -
                                 (int)lround(a[0] * scale)), <=, tol);
             g_assert_cmpint(abs(sample(p, y * rw + x + 1, step) -
@@ -855,7 +856,7 @@ static int grey_y(unsigned g)
 {
     double c[3] = { g, g, g }, o[3];
 
-    bt601(c, o);
+    ycc(false, c, o);
     return channel(o[0]);
 }
 
@@ -1639,10 +1640,10 @@ static void write_rgb_flat_sd(const char *path)
 }
 
 /*
- * The input pipe in an RGB packing: a flat SD frame of one 4:2:2 colour
- * arrives as RGB pixels of standard BT.601, limited range, in the packing's
- * depth. That conversion is the model's choice (an approximation), the
- * inverse of the output rule.
+ * The input pipe in an RGB packing: a flat frame of one 4:2:2 colour arrives
+ * as RGB pixels, from limited-range BT.601 or above 720 pixels BT.709, in the
+ * packing's depth. That conversion is the model's choice (an approximation),
+ * the inverse of the output rule.
  */
 static void source_rgb(const char *packing, unsigned depth, unsigned w,
                        unsigned h)
@@ -1653,7 +1654,8 @@ static void source_rgb(const char *packing, unsigned depth, unsigned w,
     g_autofree char *dir = NULL;
     g_autofree char *path = NULL;
     g_autofree uint8_t *got = NULL;
-    double l, want[3];
+    double kr = w > 720 ? 0.2126 : 0.299, kb = w > 720 ? 0.0722 : 0.114;
+    double l, du, dv, want[3];
     int want_c[3];
 
     if (pooled) {
@@ -1686,10 +1688,11 @@ static void source_rgb(const char *packing, unsigned depth, unsigned w,
     capture(true);
     got = guest_read(IN_HOST, w * h * bpp);
     l = 255.0 / 219 * (126 - 16);
-    want[0] = l + 255.0 / 224 * 1.402 * (190 - 128);
-    want[1] = l - 255.0 / 224 * 0.344136 * (90 - 128) -
-              255.0 / 224 * 0.714136 * (190 - 128);
-    want[2] = l + 255.0 / 224 * 1.772 * (90 - 128);
+    du = 255.0 / 224 * 2 * (1 - kb) * (90 - 128);
+    dv = 255.0 / 224 * 2 * (1 - kr) * (190 - 128);
+    want[0] = l + dv;
+    want[1] = l - (kb * du + kr * dv) / (1 - kr - kb);
+    want[2] = l + du;
     for (int k = 0; k < 3; k++) {
         want_c[k] = channel(want[k]) * (int)scale;
     }

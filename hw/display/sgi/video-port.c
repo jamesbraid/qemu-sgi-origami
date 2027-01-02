@@ -159,9 +159,9 @@ static void rgb_load(SGIVideoPacking p, const uint8_t *src, unsigned x,
 }
 
 /*
- * RGB to 4:2:2, full-range RGB to limited-range BT.601 with chroma
- * averaged over each pixel pair (mid-sited); the converter's coefficients
- * are unknown.
+ * RGB to 4:2:2, full-range RGB to limited-range BT.601, or BT.709 above 720
+ * pixels, with chroma averaged over each pixel pair (mid-sited); the
+ * converter's coefficients are unknown.
  */
 static void unpack_row_rgb(SGIVideoPacking p, const uint8_t *src,
                            SGIVideoFrame *f, unsigned y)
@@ -169,6 +169,14 @@ static void unpack_row_rgb(SGIVideoPacking p, const uint8_t *src,
     size_t luma = (size_t)y * f->fmt.width;
     size_t chroma = (size_t)y * (f->fmt.width / 2);
     unsigned sh = f->fmt.depth - 8;
+    /* Over 256 for BT.601 and over 1024 for BT.709. */
+    static const int matrix[2][3][3] = {
+        { { 66, 129, 25 }, { -38, -74, 112 }, { 112, -94, -18 } },
+        { { 187, 629, 63 }, { -103, -347, 450 }, { 450, -409, -41 } },
+    };
+    bool hd = f->fmt.width > 720;
+    const int (*m)[3] = matrix[hd];
+    unsigned q = hd ? 10 : 8;
 
     for (unsigned i = 0; i < f->fmt.width / 2; i++) {
         int a[3], b[3], sum[3];
@@ -179,13 +187,17 @@ static void unpack_row_rgb(SGIVideoPacking p, const uint8_t *src,
             sum[k] = a[k] + b[k];
         }
         f->y[luma + 2 * i] = (16 << sh) +
-            ((66 * a[0] + 129 * a[1] + 25 * a[2] + 128) >> 8);
+            ((m[0][0] * a[0] + m[0][1] * a[1] + m[0][2] * a[2] +
+              (1 << q) / 2) >> q);
         f->y[luma + 2 * i + 1] = (16 << sh) +
-            ((66 * b[0] + 129 * b[1] + 25 * b[2] + 128) >> 8);
+            ((m[0][0] * b[0] + m[0][1] * b[1] + m[0][2] * b[2] +
+              (1 << q) / 2) >> q);
         f->cb[chroma + i] = (128 << sh) +
-            ((-38 * sum[0] - 74 * sum[1] + 112 * sum[2] + 256) >> 9);
+            ((m[1][0] * sum[0] + m[1][1] * sum[1] + m[1][2] * sum[2] +
+              (1 << q)) >> (q + 1));
         f->cr[chroma + i] = (128 << sh) +
-            ((112 * sum[0] - 94 * sum[1] - 18 * sum[2] + 256) >> 9);
+            ((m[2][0] * sum[0] + m[2][1] * sum[1] + m[2][2] * sum[2] +
+              (1 << q)) >> (q + 1));
     }
 }
 
@@ -259,8 +271,8 @@ static void rgb_store(SGIVideoPacking p, uint8_t *dst, unsigned x,
 }
 
 /*
- * 4:2:2 to RGB, the inverse of the output direction: limited-range BT.601,
- * chroma repeated over the pair. Worked at 10 bits whatever the depths.
+ * 4:2:2 to RGB, the inverse of the output direction, chroma repeated over
+ * the pair. Worked at 10 bits whatever the depths.
  */
 static void pack_row_rgb(SGIVideoPacking p, const SGIVideoFrame *f,
                          unsigned y, uint8_t *dst)
@@ -268,15 +280,18 @@ static void pack_row_rgb(SGIVideoPacking p, const SGIVideoFrame *f,
     size_t luma = (size_t)y * f->fmt.width;
     size_t chroma = (size_t)y * (f->fmt.width / 2);
     unsigned up = 10 - f->fmt.depth;
+    bool hd = f->fmt.width > 720;
+    int rv = hd ? 459 : 409, gu = hd ? 55 : 100, gv = hd ? 136 : 208;
+    int bu = hd ? 541 : 516;
 
     for (unsigned x = 0; x < f->fmt.width; x++) {
         int l = 298 * ((f->y[luma + x] << up) - 64);
         int u = (f->cb[chroma + x / 2] << up) - 512;
         int v = (f->cr[chroma + x / 2] << up) - 512;
         int c[3] = {
-            (l + 409 * v + 128) >> 8,
-            (l - 100 * u - 208 * v + 128) >> 8,
-            (l + 516 * u + 128) >> 8,
+            (l + rv * v + 128) >> 8,
+            (l - gu * u - gv * v + 128) >> 8,
+            (l + bu * u + 128) >> 8,
         };
 
         for (int k = 0; k < 3; k++) {

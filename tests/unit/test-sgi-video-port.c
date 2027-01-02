@@ -159,6 +159,28 @@ static void test_pack_rgb(void)
     sgi_video_frame_free(fr);
 }
 
+/* The same above 720 pixels, where the matrix is BT.709: pure red. */
+static void test_pack_rgb_hd(void)
+{
+    SGIVideoFormat f = fmt(1280, 1, 8);
+    SGIVideoFrame *fr = sgi_video_frame_new(&f);
+    g_autofree uint8_t *rgb = g_new0(uint8_t, 3 * 1280);
+    uint8_t out[3 * 1280];
+
+    for (unsigned i = 0; i < 1280; i++) {
+        rgb[3 * i] = 255;
+    }
+    sgi_video_unpack_row(SGI_PACK_444_8, rgb, fr, 0);
+    g_assert_cmpuint(fr->y[0], ==, 63);
+    g_assert_cmpuint(fr->cb[0], ==, 102);
+    g_assert_cmpuint(fr->cr[0], ==, 240);
+    sgi_video_pack_row(SGI_PACK_444_8, fr, 0, out);
+    for (unsigned i = 0; i < sizeof(out); i++) {
+        g_assert_cmpint(abs(out[i] - rgb[i]), <=, 3);
+    }
+    sgi_video_frame_free(fr);
+}
+
 /*
  * Samples whose RGB lies outside 0..255 clamp: super-white (Y 254) is white,
  * not a byte that wrapped to black, and a Y of 16 with Cr 16 has no red.
@@ -534,6 +556,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-video-port/unpack-rgb", test_unpack_rgb);
     g_test_add_func("/sgi-video-port/pack-rgb", test_pack_rgb);
     g_test_add_func("/sgi-video-port/pack-rgb-clamps", test_pack_rgb_clamps);
+    g_test_add_func("/sgi-video-port/pack-rgb-hd", test_pack_rgb_hd);
     g_test_add_func("/sgi-video-port/rgb-10-10-10-2", test_rgb_10_10_10_2);
     g_test_add_func("/sgi-video-port/format-clamp", test_format_clamp);
     g_test_add_func("/sgi-video-port/pack-bytes", test_pack_bytes);

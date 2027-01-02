@@ -1796,7 +1796,8 @@ pipe leaves the input pipe's armed slots and field counter untouched.
 
 For ``444_8`` and ``444_10`` the model converts each pixel's RGB components
 (bytes, or the three 10-bit fields), taken as full-range, to limited-range
-ITU-R BT.601 Y, and a pixel pair's chroma from the average of the pair's RGB
+ITU-R BT.601 Y, or BT.709 in a picture more than 720 samples wide, and a
+pixel pair's chroma from the average of the pair's RGB
 (a box filter, so chroma is mid-sited between the pair). The converter's
 coefficients, offsets, range and filter taps (its colour-space choice among
 601, 709 and 240M, and head or full range, depends on a Flame setting not
@@ -1808,9 +1809,9 @@ the video and image colour spaces and, for 4:4:4 wire sampling in a
 non-headroom colour space, the YG, UB and VR lookup tables (*software
 expectation*, :src:`dm2-video-io-flame-9.5.1 0xc0acdf0` and
 :src:`dm2-video-io-flame-9.5.1 0xc095950`, both in libDlVideoDeviceMl.so); the model reads none of them, so
-``444_8`` and ``444_10`` convert with BT.601 whatever Flame chose, and the
+``444_8`` and ``444_10`` convert by the picture's width whatever Flame chose, and the
 tables stay dropped (:ref:`colour converters <sgi-xt-digvid-converters>`). On the input path the
-model writes RGB with the inverse of the same BT.601 limited-range matrix, an
+model writes RGB with the inverse of the same limited-range matrix, an
 *approximation*; the dominance Flame sets is not read either (the first stored
 line is the earlier field, :ref:`sgi-xt-digvid-pipes`).
 
@@ -1874,7 +1875,8 @@ are *unknown*. For 4:2:2 memory against 4:2:2 video of the same standard
 the library programs the converter as the identity with the chroma
 interpolator and decimator off (*software expectation*), so the samples
 pass unchanged (*inferred*); the model copies them for the ``8``, ``10``,
-``10in16l`` and ``10in16r`` packings. The model's output luma, 66, 129
+``10in16l`` and ``10in16r`` packings. The comparison that follows is with the
+model's BT.601 matrix, for pictures up to 720 samples wide. Its output luma, 66, 129
 and 25 over 256, has each coefficient within 0.002 of the full-range
 row's, which is 0.79 of an 8-bit step at white (66 over 256 alone is 0.45
 of a step off). Its input matrix, 298, 409, 100, 208 and 516 over 256, is
@@ -3075,7 +3077,8 @@ an *approximation*; the last column says what would settle it.
        buffer, starts on its last two lines, from offset 0 with the first line
        last), else keeps its content
      - ``x-packing``: no register shows the packing (``444_8`` and
-       ``444_10`` converted with BT.601, an approximation; the ``444_10`` word
+       ``444_10`` converted with BT.601, or BT.709 above 720 samples, an
+       approximation; the ``444_10`` word
        layout and its sampling pair); the driver's
        raster block against a capture of a frame in memory; the second
        start address and the line order against a capture, which would
