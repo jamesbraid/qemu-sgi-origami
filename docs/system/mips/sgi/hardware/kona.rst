@@ -819,11 +819,23 @@ and ``0x20000`` do anything is *unknown*. A push onto a full stack calls the
 stack-overflow error setter and does not grow the stack (same address,
 *software expectation*).
 
+The pop-attributes token ``0xc8`` discards its payload word. For each group in
+the saved mask the firmware copies the values back and calls that group's
+restore routine, which resends them to the engines; a pop of an empty stack
+calls the stack-underflow error setter (:re:`kona
+software/ucode/arm1_functions.md#state-shadow-initialisation-push-and-pop
+@efbb0c01aba0; software expectation; software`).
+
 The engine completes every push with a count of 0 and no reply words, even for
 a mask whose groups the pipe would read back, and counts those pushes, an
-*approximation*. The engine keeps only the stack's depth, 16 entries, the least
-OpenGL allows, and a pop posts nothing; it neither saves nor restores any
-attribute. Each is an *approximation*.
+*approximation*. The engine's stack holds 16 entries, the least OpenGL allows,
+and a pop posts nothing. It reads the mask with OpenGL's attribute bits, which
+is *inferred*. Under ``GL_LINE_BIT`` a pop restores the line stipple enable,
+pattern and repeat, the line width and the line smooth enable, and under
+``GL_ENABLE_BIT`` the stipple and smooth enables only. It restores no other
+attribute group, an *approximation*. A pop of an empty stack sets the GL error
+to stack underflow, 0x504 (*software expectation*, :src:`kona-arm1-6.5.30
+address 0x0c03a8dc`), unless an earlier error is still held.
 
 The restart token ``0x1bc`` takes a payload word whose meaning is *unknown*. If
 the select-feedback flag is set, the firmware reloads the five words saved by
@@ -1846,7 +1858,7 @@ order. Loading refuses a stream whose engine state version differs or that
 names a Hub the machine does not have, and checks the flash size. A
 command left part-way and a buffer swap still waiting for its retrace are
 saved with the rest. Migration works only between identical builds: the engine state version
-is 8, and a snapshot loads only into the build that saved it.
+is 10, and a snapshot loads only into the build that saved it.
 
 Measurements
 ============
