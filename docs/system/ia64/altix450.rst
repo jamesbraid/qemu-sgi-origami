@@ -28,8 +28,7 @@ blade. The processor is the one exception: the 450 takes only
 ``altix450 takes no processor 'montecito-9050'`` (``tests/qtest/sgi-altix4700-test.c``).
 
 The machine's small choices are in the table below. Each row has the rating the
-page gives it, or the 4700 page when this page points there. A row marked "not
-rated" has none on either page.
+page gives it, or the 4700 page when this page points there.
 
 .. list-table::
    :header-rows: 1
@@ -48,12 +47,28 @@ rated" has none on either page.
      - *approximation*
      - The 4700 entry's rating for the memory (:ref:`the 4700 table
        <altix4700-montecito>`).
-   * - One to four compute blades of two processors each, four by default
-     - not rated
-     - Four come first in the catalogue because the machine has four when
-       nothing is asked. The Altix 450 guide allows up to four single-wide blades and
-       one double-wide blade in an IRU and gives no fixed count, so how many
-       compute blades a real system has is not settled.
+   * - An IRU holds at most four compute blades, with the base I/O blade
+     - *established*
+     - The Altix 450 System User's Guide (007-4857-001 p. 62, Figure 3-3
+       p. 64) says an IRU "houses a maximum of four single-wide blades and
+       one double-wide blade", and a system needs at least one IA base I/O
+       blade, which is the double-wide one (chips
+       ``platforms/sn2/altix-450.md``, "Blades and layout"). Four compute
+       blades is the most, and fewer where a slot holds an I/O or memory
+       blade. One system image takes at most four
+       IRUs, 76 cores and four base I/O blades (007-4857-003 Table A-1,
+       p. 155); the model builds one IRU.
+   * - The model builds one to four compute blades of two processors each,
+       four when no count is asked
+     - *approximation*
+     - The guide names no usual count, so each count and the default are the
+       model's choices (``-M altix450,nodes=N``; N of 0 or 5 is refused, and
+       ``-smp`` and ``-m`` must be 2N and 2N GiB). The guide prints two
+       smallest sizes: two cores (Chapter 3, 007-4857-001 p. 61) and four
+       (Table A-1, p. 149); one blade is two cores. The model has only the base I/O and
+       compute blades, so a count below four leaves the freed slots empty.
+       A ``blade`` or ``config`` listing from a real 450's L1 would settle
+       which blade mixes exist.
    * - The base I/O blade is in slot 0 and compute blade N in slot N + 1
      - *inferred*
      - The PROM accepts a base I/O blade in any slot, so the layout runs the
@@ -67,10 +82,52 @@ rated" has none on either page.
    * - Rack 1 and bay 1, and one L1 for each chip
      - *approximation*
      - See `The enclosure`_.
-   * - Each compute blade's console is its own serial port, in slot order
-     - not rated
-     - The PROM's first blade, in slot 1, has the EFI console. The order a
-       real IRU numbers its consoles in is not settled.
+   * - The L1 link is up first and the PROM needs it to answer
+     - *software expectation*
+     - The stock SHub 2 PROM's first L1 traffic is a display text, "Prom
+       starting...", request ``0x1005``, over the UART in the SHub's junk bus,
+       and it stops with error ``0x8d`` when its version request (``0x100b``)
+       gets no answer (chips ``devices/shub/shub2-to-shell.md`` section 7;
+       ``software/firmware/snprom/boot-sequence.md``, "L1 controller
+       dependency", read for the 350's SAL 5.04 image, which has the same
+       stages). That the text precedes every other request is *inferred*:
+       it comes from an interpreter run of that image, not from the code. The
+       model makes every L1 with the machine and answers at once. Nothing
+       documents a 450's L1 front panel or its timing against the PROM, so
+       both are *unknown*; a console capture of an IRU's power-on would settle
+       them.
+   * - The PROM prints on the system controller console, then loads EFI, which
+       comes up last
+     - *software expectation*
+     - After "Prom starting..." the PROM's text leaves as console frames on
+       the same UART, then it loads the SAL runtime, the Bios Emulator and
+       EFI and hands over to EFI (chips ``devices/shub/shub2-to-shell.md``
+       section 7; ``software/firmware/snprom/efi-shub2.md`` section 1). The
+       console is the system controller UART and needs no base I/O blade
+       (*inferred*). Where EFI's characters go on SHub 2 is *unknown* in
+       that source (its section 5); the model sends them to the same serial
+       port as the PROM's. Reading the SAL runtime's console code would
+       settle it.
+   * - EFI goes straight to ``Shell>`` when bit 10 of the debug word is set
+       and to the boot manager when it is clear
+     - *software expectation*
+     - EFI's start-up reads the debug word at ``0x2_101d_0380``, which the L1
+       supplies through request ``0x0001`` (chips
+       ``devices/shub/shub2-to-shell.md`` section 7 and
+       ``software/firmware/snprom/efi-shub2.md`` sections 2 and 4). That the
+       boot manager ends at the built-in shell is *inferred*. The model's L1 answers 0, so EFI shows its boot manager and
+       the run reaches ``Shell>`` through the built-in shell option. What a
+       real 450's L1 answers is *unknown*; its reply to request ``0x0001``
+       would settle it.
+   * - Each compute blade has a console of its own, in slot order: ``-serial``
+       N goes to the blade in slot N + 1
+     - *approximation*
+     - The sources name no console count or numbering for an IRU, so this is
+       the model's choice (the catalogue lists the first line as the PROM's
+       console and the others as system controllers). The PROM's first blade,
+       in slot 1, has the EFI console. The recorded runs gave one
+       ``-serial``, so what the other blades print was not read. A real IRU's
+       console numbering is *unknown*; the same capture would settle it.
 
 The enclosure
 -------------
