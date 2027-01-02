@@ -32,6 +32,7 @@
 #include "hw/mips/sgi/xio-board.h"
 #include "hw/misc/sgi-xio-widget.h"
 #include "hw/misc/sgi-xt-digvid.h"
+#include "hw/i2c/pcf8584.h"
 #include "hw/misc/sgi-onewire-slot.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -225,6 +226,8 @@ typedef enum {
     GR_RX,
     GR_DOORBELL,
     GR_RX_RELEASE,
+    GR_GENLOCK_DATA,
+    GR_GENLOCK_INDEX,
 } GifKind;
 
 typedef struct GifReg {
@@ -427,8 +430,8 @@ static const GifReg hdio_gif_regs[] = {
     { 0x80300c, FULL, GR_PLAIN },
     { 0x803014, FULL, GR_PLAIN },
     { 0x80301c, 0, GR_LUT_DATA },
-    { 0x803804, 0, GR_LUT_DATA },
-    { 0x80380c, FULL, GR_PLAIN },
+    { 0x803804, 0, GR_GENLOCK_DATA },
+    { 0x80380c, 0, GR_GENLOCK_INDEX },
 };
 
 /* Where one board of the family keeps what the code below reaches by name. */
@@ -557,6 +560,37 @@ typedef struct DM2Vbob {
     uint8_t rxq_count;
 } DM2Vbob;
 
+/*
+ * An XT-HDIO's genlock daughtercard (xt-hdio.rst, "The genlock
+ * daughtercard"): a register file behind an index, two of whose indexes
+ * are an I2C controller's registers.
+ */
+#define GENLOCK_PART            "030-1382-004"
+#define GENLOCK_REGS            32
+#define GENLOCK_STATUS          12
+#define GENLOCK_STATUS_PRESENT  BIT(2)
+#define GENLOCK_STATUS_LOCKED   BIT(3)
+#define GENLOCK_PHASE           13      /* and 14 */
+#define GENLOCK_I2C_DATA        128
+#define GENLOCK_I2C_CONTROL     129
+/* What the index word reads: the I2C and the phase registers are ready. */
+#define GENLOCK_READY           0x3
+#define GENLOCK_EEPROM_ADDR     0x50
+#define GENLOCK_CALIBRATION     1996    /* the library's own default */
+#define GENLOCK_CLOCK_ADDR      0x26
+
+typedef struct HdioGenlock {
+    bool fitted;
+    uint8_t index;
+    /* The first read after an index write runs the I2C bus cycle. */
+    bool fetched;
+    uint8_t latch;
+    uint8_t regs[GENLOCK_REGS];
+    PCF8584State *i2c;
+    struct HdioI2CPart *eeprom;
+    char barcode[SGI_SYNTHETIC_BARCODE_SIZE];
+} HdioGenlock;
+
 struct DM2State {
     SGIXioBoardState parent_obj;
 
@@ -610,6 +644,7 @@ struct DM2State {
     bool hdio_integer_rate;
     bool repeat_logged;
     bool field_source_logged;
+    HdioGenlock genlock;
 };
 
 struct DM2Class {
@@ -2394,14 +2429,186 @@ static void dm2_fpga_byte(DM2State *s, unsigned blk)
     }
 }
 
-/* ---- Register files ---- */
-
 static void dm2_unimp(const char *what, hwaddr addr, bool write)
 {
     qemu_log_mask(LOG_UNIMP, TYPE_SGI_XT_DIGVID ": %s of %s offset 0x%"
                   HWADDR_PRIx " is not modelled\n", write ? "write" : "read",
                   what, addr);
 }
+
+/* ---- The XT-HDIO's genlock daughtercard ---- */
+
+/* A byte to address, then bytes from there on: the card's two I2C parts. */
+#define TYPE_HDIO_I2C_PART "sgi-xt-hdio-i2c-part"
+OBJECT_DECLARE_SIMPLE_TYPE(HdioI2CPart, HDIO_I2C_PART)
+
+struct HdioI2CPart {
+    I2CSlave parent_obj;
+
+    uint8_t mem[256];
+    uint8_t pos;
+    bool addressed;
+};
+
+static int hdio_i2c_event(I2CSlave *i2c, enum i2c_event event)
+{
+    if (event == I2C_START_SEND) {
+        HDIO_I2C_PART(i2c)->addressed = false;
+    }
+    return 0;
+}
+
+static int hdio_i2c_send(I2CSlave *i2c, uint8_t data)
+{
+    HdioI2CPart *part = HDIO_I2C_PART(i2c);
+
+    if (!part->addressed) {
+        part->pos = data;
+        part->addressed = true;
+    } else {
+        part->mem[part->pos++] = data;
+    }
+    return 0;
+}
+
+static uint8_t hdio_i2c_recv(I2CSlave *i2c)
+{
+    HdioI2CPart *part = HDIO_I2C_PART(i2c);
+
+    return part->mem[part->pos++];
+}
+
+/* The memory stays: the EEPROM's has to, and the clock chip's is unknown. */
+static void hdio_i2c_reset_hold(Object *obj, ResetType type)
+{
+    HdioI2CPart *part = HDIO_I2C_PART(obj);
+
+    part->pos = 0;
+    part->addressed = false;
+}
+
+static const VMStateDescription vmstate_hdio_i2c_part = {
+    .name = TYPE_HDIO_I2C_PART,
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_I2C_SLAVE(parent_obj, HdioI2CPart),
+        VMSTATE_UINT8_ARRAY(mem, HdioI2CPart, 256),
+        VMSTATE_UINT8(pos, HdioI2CPart),
+        VMSTATE_BOOL(addressed, HdioI2CPart),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
+static void hdio_i2c_part_class_init(ObjectClass *oc, const void *data)
+{
+    I2CSlaveClass *sc = I2C_SLAVE_CLASS(oc);
+
+    sc->event = hdio_i2c_event;
+    sc->send = hdio_i2c_send;
+    sc->recv = hdio_i2c_recv;
+    RESETTABLE_CLASS(oc)->phases.hold = hdio_i2c_reset_hold;
+    DEVICE_CLASS(oc)->vmsd = &vmstate_hdio_i2c_part;
+    DEVICE_CLASS(oc)->desc = "I2C part of the HD I/O genlock daughtercard";
+}
+
+/* An EEPROM word: twelve bits, and the sum of their three digits on top. */
+static uint16_t hdio_eeprom_word(uint16_t v)
+{
+    return ((v >> 8) + (v >> 4) + v) << 12 | v;
+}
+
+/* The words at 8 point at the calibration for each of three pixel clocks. */
+static void hdio_genlock_calibrate(HdioI2CPart *part)
+{
+    for (unsigned i = 0; i < 3; i++) {
+        unsigned at = 0x40 + 0x20 * i;
+
+        stw_be_p(&part->mem[8 + 2 * i], hdio_eeprom_word(at));
+        stw_be_p(&part->mem[at], hdio_eeprom_word(GENLOCK_CALIBRATION));
+    }
+}
+
+static bool hdio_genlock_build(DM2State *s, Error **errp)
+{
+    HdioGenlock *g = &s->genlock;
+    DeviceState *i2c;
+
+    for (strList *p = SGI_XIO_BOARD(s)->other_identity_parts; p;
+         p = p->next) {
+        g->fitted |= g_str_equal(p->value, GENLOCK_PART);
+    }
+    if (!g->fitted) {
+        return true;
+    }
+    i2c = qdev_new(TYPE_PCF8584);
+    object_property_add_child(OBJECT(s), "genlock-i2c", OBJECT(i2c));
+    if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(i2c), errp)) {
+        return false;
+    }
+    g->i2c = PCF8584(i2c);
+    g->eeprom = HDIO_I2C_PART(
+        i2c_slave_create_simple(g->i2c->bus, TYPE_HDIO_I2C_PART,
+                                GENLOCK_EEPROM_ADDR));
+    hdio_genlock_calibrate(g->eeprom);
+    i2c_slave_create_simple(g->i2c->bus, TYPE_HDIO_I2C_PART,
+                            GENLOCK_CLOCK_ADDR);
+    return true;
+}
+
+static hwaddr hdio_genlock_i2c_reg(HdioGenlock *g)
+{
+    return (g->index - GENLOCK_I2C_DATA) * PCF8584_A0_STRIDE;
+}
+
+static uint8_t hdio_genlock_read(DM2State *s)
+{
+    HdioGenlock *g = &s->genlock;
+
+    switch (g->index) {
+    case GENLOCK_I2C_DATA:
+    case GENLOCK_I2C_CONTROL:
+        if (!g->fetched) {
+            g->latch = pcf8584_read_register(g->i2c, hdio_genlock_i2c_reg(g),
+                                             1);
+            g->fetched = true;
+        }
+        return g->latch;
+    case GENLOCK_STATUS:
+        return GENLOCK_STATUS_PRESENT | GENLOCK_STATUS_LOCKED;
+    case GENLOCK_PHASE:
+    case GENLOCK_PHASE + 1:
+        return 0;
+    default:
+        if (g->index >= GENLOCK_REGS) {
+            dm2_unimp("genlock daughtercard index", g->index, false);
+            return 0;
+        }
+        return g->regs[g->index];
+    }
+}
+
+static void hdio_genlock_write(DM2State *s, uint8_t value)
+{
+    HdioGenlock *g = &s->genlock;
+
+    g->fetched = false;
+    switch (g->index) {
+    case GENLOCK_I2C_DATA:
+    case GENLOCK_I2C_CONTROL:
+        pcf8584_write_register(g->i2c, hdio_genlock_i2c_reg(g), value, 1);
+        break;
+    default:
+        if (g->index >= GENLOCK_REGS) {
+            dm2_unimp("genlock daughtercard index", g->index, true);
+            break;
+        }
+        g->regs[g->index] = value;
+        break;
+    }
+}
+
+/* ---- Register files ---- */
 
 static uint32_t dm2_xg_read(DM2State *s, hwaddr addr, bool *known)
 {
@@ -2546,6 +2753,10 @@ static uint32_t dm2_gif_read(DM2State *s, uint32_t addr)
         return GIF_ID_VALUE;
     case GR_UST:
         return dm2_ust_counter(s);
+    case GR_GENLOCK_DATA:
+        return s->genlock.fitted ? hdio_genlock_read(s) : 0;
+    case GR_GENLOCK_INDEX:
+        return s->genlock.fitted ? GENLOCK_READY : 0;
     case GR_CTL_OUT:
         return dm2_ctl_read(s, PIPE_OUT);
     case GR_CTL_IN:
@@ -2629,6 +2840,15 @@ static void dm2_gif_write(DM2State *s, uint32_t addr, uint32_t value)
         break;
     case GR_LUT_DATA:
         /* "Lookup tables": the writes are accepted and dropped. */
+        break;
+    case GR_GENLOCK_DATA:
+        if (s->genlock.fitted) {
+            hdio_genlock_write(s, value);
+        }
+        break;
+    case GR_GENLOCK_INDEX:
+        s->genlock.index = value;
+        s->genlock.fetched = false;
         break;
     case GR_RX:
         qemu_log_mask(LOG_GUEST_ERROR, TYPE_SGI_XT_DIGVID ": write of 0x%x "
@@ -2751,12 +2971,29 @@ static const SGIXioBoardIdentity dm2_identity = {
     },
 };
 
-/* SGI's library starts no board below part suffix -002. No daughtercard. */
+/* SGI's library starts no board below part suffix -002. */
 static const SGIBridgeBoardRecord hdio_record = {
     .barcode = "EMUO00",
     .part = "030-1282-002",
     .revision = "A",
     .name = "HDTV1",
+};
+
+/* The library calls a daughtercard below -004 out of date. */
+static const SGIBridgeBoardRecord hdio_genlock_record = {
+    .barcode = "EMUD00",
+    .part = GENLOCK_PART,
+    .revision = "A",
+    .name = "HDTV_GENLOCK",
+};
+
+static const SGIXioBoardIdentityPart hdio_others[] = {
+    {
+        .child_name = "onewire-genlock",
+        .record = &hdio_genlock_record,
+        .serial = SGI_SYNTHETIC_ONEWIRE_SERIAL('D', 0),
+        .fitted = true,
+    },
 };
 
 static const SGIXioBoardIdentity hdio_identity = {
@@ -2766,6 +3003,8 @@ static const SGIXioBoardIdentity hdio_identity = {
         .record = &hdio_record,
         .serial = SGI_SYNTHETIC_ONEWIRE_SERIAL('O', 0),
     },
+    .others = hdio_others,
+    .num_others = ARRAY_SIZE(hdio_others),
 };
 
 /* A board in each slot is a different unit: name its marked serial. */
@@ -2778,6 +3017,23 @@ static void dm2_identity_record(SGIXioBoardState *board,
     *serial = SGI_SYNTHETIC_ONEWIRE_SERIAL('O', board->slot);
     sgi_synthetic_barcode(s->barcode, 'O', *serial);
     record->barcode = s->barcode;
+}
+
+static void hdio_identity_record(SGIXioBoardState *board,
+                                 const SGIXioBoardIdentityPart *part,
+                                 SGIBridgeBoardRecord *record,
+                                 uint64_t *serial)
+{
+    HdioGenlock *g = &SGI_XG_VIDEO(board)->genlock;
+
+    if (part != &hdio_others[0]) {
+        dm2_identity_record(board, part, record, serial);
+        return;
+    }
+    *serial = SGI_SYNTHETIC_ONEWIRE_SERIAL('D', board->slot);
+    sgi_synthetic_barcode(g->barcode, 'D', *serial);
+    memcpy(g->eeprom->mem, g->barcode, 6);
+    record->barcode = g->barcode;
 }
 
 static const SGIBridgeBoardRecord dm3_record = {
@@ -2863,6 +3119,12 @@ static bool dm2_build_widget(SGIXioBoardState *board, Error **errp)
     return true;
 }
 
+static bool hdio_build_widget(SGIXioBoardState *board, Error **errp)
+{
+    return dm2_build_widget(board, errp) &&
+           hdio_genlock_build(SGI_XG_VIDEO(board), errp);
+}
+
 static void dm2_unrealize(DeviceState *dev)
 {
     DM2Class *dc = SGI_XG_VIDEO_GET_CLASS(dev);
@@ -2913,6 +3175,9 @@ static void dm2_reset_hold(Object *obj, ResetType type)
     s->fpga_ctl = 0;
     memset(s->fpga, 0, sizeof(s->fpga));
     memset(s->gif, 0, sizeof(s->gif));
+    s->genlock.index = s->genlock.latch = 0;
+    s->genlock.fetched = false;
+    memset(s->genlock.regs, 0, sizeof(s->genlock.regs));
     for (unsigned p = 0; p < PIPE_COUNT; p++) {
         DM2Pipe *pp = &s->pipe[p];
         QEMUTimer *field = pp->field_timer, *poll = pp->poll_timer;
@@ -3296,6 +3561,25 @@ static const VMStateDescription vmstate_dm2_input = {
     },
 };
 
+static bool hdio_genlock_needed(void *opaque)
+{
+    return ((DM2State *)opaque)->genlock.fitted;
+}
+
+static const VMStateDescription vmstate_hdio_genlock = {
+    .name = TYPE_SGI_XT_DIGVID "/genlock",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = hdio_genlock_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(genlock.index, DM2State),
+        VMSTATE_BOOL(genlock.fetched, DM2State),
+        VMSTATE_UINT8(genlock.latch, DM2State),
+        VMSTATE_UINT8_ARRAY(genlock.regs, DM2State, GENLOCK_REGS),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static const VMStateDescription vmstate_dm2 = {
     .name = TYPE_SGI_XT_DIGVID,
     .version_id = 1,
@@ -3328,6 +3612,7 @@ static const VMStateDescription vmstate_dm2 = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_dm2_input,
+        &vmstate_hdio_genlock,
         NULL
     },
 };
@@ -3488,6 +3773,8 @@ static void hdio_class_init(ObjectClass *oc, const void *data)
     dmc->nic_prom_word = true;
     dmc->prom_link_store = true;
     sgi_xio_board_class_set_identity(oc, &hdio_identity);
+    SGI_XIO_BOARD_CLASS(oc)->identity_record = hdio_identity_record;
+    SGI_XIO_BOARD_CLASS(oc)->build_widget = hdio_build_widget;
     dc->desc = "SGI HD I/O (XT-HDIO) high-definition video XIO board";
     dc->user_creatable = true;
     object_class_property_add_bool(oc, "x-loopback", hdio_get_loopback,
@@ -3527,6 +3814,12 @@ static const TypeInfo dm2_types[] = {
         .parent = TYPE_SGI_XT_DIGVID,
         .instance_init = dm3_instance_init,
         .class_init = dm3_class_init,
+    },
+    {
+        .name = TYPE_HDIO_I2C_PART,
+        .parent = TYPE_I2C_SLAVE,
+        .instance_size = sizeof(HdioI2CPart),
+        .class_init = hdio_i2c_part_class_init,
     },
 };
 

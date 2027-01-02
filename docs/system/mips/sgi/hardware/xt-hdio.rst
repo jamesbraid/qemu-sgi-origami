@@ -534,8 +534,7 @@ table says otherwise (:re:`chips devices/xthd/registers.md#registers
      - *software expectation*
    * - ``0x803804``, ``0x80380c``
      - Genlock daughtercard only: data (8 bits) and index of an indirect
-       register file. The index is stored before each data access. The parts
-       behind it are unknown.
+       register file (:ref:`sgi-xt-hdio-genlock`).
      - *software expectation*
 
 .. _sgi-xt-hdio-dma:
@@ -1404,6 +1403,73 @@ outputs, and a 625-line reference allows the 1080i 50 Hz, 1080p 25 Hz and
 *established*). The guide gives no block that implements this beyond the
 genlock daughtercard of the block diagram.
 
+.. _sgi-xt-hdio-genlock:
+
+The genlock daughtercard
+------------------------
+
+Every row is what the HD I/O 1.2 video library, or where said its calibration
+tool, does with the card. Nothing
+was read from a board, and the library reads only some registers, so what the
+others hold is *unknown*.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 56 20
+
+   * - Item
+     - What the library does
+     - Rating
+   * - Use
+     - Without the card the library refuses genlock as the output's sync, and
+       refuses the board's E-E control. With it, any register, I2C or EEPROM
+       value is accepted: only a failed driver call stops the node set-up.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#1-what-makes-the-library-accept-the-card @5e06a8adcc05; software expectation; software`)
+   * - One-wire part
+     - ``Part:030-1382-004`` and ``Name:HDTV_GENLOCK``. Suffix 1 is a card
+       without the EEPROM.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#1-what-makes-the-library-accept-the-card @5e06a8adcc05; software expectation; software`)
+   * - Index ``0x80380c``
+     - A write selects the register ``0x803804`` reaches. A read is a status:
+       bit 0 is 1 when index 128 or 129 can be read, bit 1 when index 13 can.
+       The library writes the index, reads the data word once and drops it,
+       polls the status, and then reads the data.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#3-the-indirect-register-file @5e06a8adcc05; software expectation; software`)
+   * - Initialisation
+     - Writes indexes 1 and 2 (``0x000a``), 3 and 4 (1), 5 and 6 (1), 19
+       (``0x28``) and 20 and 21 (2), low byte first, then sets bit 3 of
+       index 0.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#4-genlock-initialisation-in-order @5e06a8adcc05; software expectation; software`)
+   * - Indexes 128 and 129
+     - Data and control of an I2C controller, set up with ``0x80``, ``0x55``,
+       ``0xa0``, ``0x14`` and ``0xc1`` as a PCF8584 is. It is ready when bit 7
+       of 129 reads 0 and the bus free when bit 0 reads 1. That the card's
+       part is a PCF8584 is *inferred*.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#5-i2c-through-the-controller @5e06a8adcc05; software expectation; software`)
+   * - I2C address ``0x50``
+     - An EEPROM of big-endian words: twelve bits of value, and above them
+       the sum of their three digits modulo 16. The words at 8, 10 and 12 are
+       the addresses of the calibration for 74.18, 74.25 and 27 MHz. The
+       library takes 1996 (``0xf7cc``) when a word is not valid. Bytes 0 to 5
+       are the card's serial number, which only the calibration tool reads.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#6-eeprom-contents @5e06a8adcc05; software expectation; software`)
+   * - I2C address ``0x26``
+     - A clock chip that takes nine bytes from register 0, the last
+       ``0x5a``. That it is an ICS1523 is *inferred*.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#5-i2c-through-the-controller @5e06a8adcc05; software expectation; software`)
+   * - Genlock sync
+     - Writes indexes 7 to 12 and 15 to 18, and the pixel clock in index 0
+       bits 1:0: 0 for 74.18 MHz and 1 for 74.25 MHz.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#7-the-genlock-sync-path @5e06a8adcc05; software expectation; software`)
+   * - Indexes 13 and 14
+     - The signed phase difference. Above 32 the library prints a warning.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#3-the-indirect-register-file @5e06a8adcc05; software expectation; software`)
+   * - Index 12, read
+     - Bit 2 is a reference present and bit 3 locked. Only the calibration
+       tool reads them: the library learns of a lost lock from the status
+       ring.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#8-lock-and-reference-as-software-learns-of-them @5e06a8adcc05; software expectation; software`)
+
 Connectors
 ==========
 
@@ -1511,9 +1577,10 @@ Open questions
    * - Video register values, colour converter and lookup table arithmetic and
        timing formulas.
      - A reading of the video library.
-   * - The parts behind the daughtercard's indirect registers.
-     - A reading of the library's genlock routines against the parts' data
-       sheets.
+   * - What the daughtercard's indexes 1 to 11 and 15 to 21 and index 0 bits
+       7:2 do, its reset values, a real card's EEPROM, and what makes the
+       board report sync lost or gained.
+     - Reads of a card, or the parts' data sheets once the parts are known.
    * - What the FPGA images do to pixel byte order.
      - A known pattern through loopback on a board.
    * - Whether the widget reset unconfigures the FPGAs, and whether it is safe
@@ -1616,8 +1683,18 @@ hardware is unknown, an *approximation*.
        at twice its speed, which is logged. A signal that comes or goes is
        posted as flag bit 5.
    * - Genlock
-     - No daughtercard is fitted, so the library skips it. Its data port is
-       accepted and dropped.
+     - The daughtercard is fitted, a ``030-1382-004`` revision A, unless
+       ``other-identity-parts`` is an empty list. It answers whether or not
+       its FPGA is loaded. Indexes 0 to 31 read back what is written, except
+       13 and 14, always 0, and 12, a reference always present and locked.
+       Higher ones are dropped and logged, except 128 and 129, which are the
+       model's PCF8584: the first read after a write to either port runs the
+       bus cycle, and later ones repeat its result. The index word always
+       reads 3. The EEPROM has its three calibrations, all 1996, at
+       ``0x40``, ``0x60`` and ``0x80`` and the one-wire record's serial
+       number at 0, and the part at ``0x26`` stores its registers, through a
+       reset too. Limitation: no reference signal is modelled. The output
+       runs at its own rate whatever the sync, and never loses lock.
    * - Error causes
      - Only bit 13 is raised. A slot whose first page is invalid is reported
        aborted; an invalid page after it ends the buffer there.
@@ -1625,7 +1702,8 @@ hardware is unknown, an *approximation*.
 The output is a console of the machine, and ``out-sink`` records it
 (:ref:`sgi-video-io`).
 
-With SGI's HD I/O 1.2 software, IRIX 6.5.30 on an Onyx2 attaches the board:
+With SGI's HD I/O 1.2 software, and before the model had the daughtercard,
+IRIX 6.5.30 on an Onyx2 attached the board:
 ``hinv`` prints ``XT-HDIO Video: controller 0, unit 0, version 0x0``, the video
 library loads the FPGAs and lists the board's five nodes. With
 ``x-loopback=on`` a program that uses the library played 8-bit RGB at
@@ -1638,7 +1716,8 @@ Tests
 
 ``tests/qtest/sgi-xt-hdio-test.c`` runs the board on an Origin 2000: the identity,
 each FPGA's load (to its last byte for the bridge, and for all eight in a
-thorough run), the registers whose offsets are not the DM3's, a looped-back
+thorough run), the daughtercard's one-wire part, registers and I2C parts, and
+a board without it, the registers whose offsets are not the DM3's, a looped-back
 interleaved transfer with both pipes' interrupts and bytes, flipped and offset
 buffers, separate fields, the field rates, a raster no format has, an invalid
 map RAM entry, and the size and rate of a recorded 720p picture. The

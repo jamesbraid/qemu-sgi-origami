@@ -102,11 +102,9 @@ static void clear_pending(unsigned vector)
     g_assert_true(qtest_memwrite_cpu(qts, 0, HUB_LOCAL + 0x90, b, sizeof(b)));
 }
 
-static void start(const char *extra)
+static void start_args(const char *args)
 {
-    qts = qtest_initf("-M origin2000 -display none %s "
-                      "-device sgi-xt-hdio,id=hdio,slot=io2%s",
-                      *extra == ',' ? "" : extra, *extra == ',' ? extra : "");
+    qts = qtest_initf("-M origin2000 -display none %s", args);
     for (widget = 8; widget < 16; widget++) {
         /* A graphics pipe has the same part and subsystem 0. */
         if (((rd(XG_ID) >> 12) & 0xffff) == 0xc102 &&
@@ -115,6 +113,15 @@ static void start(const char *extra)
         }
     }
     g_assert_not_reached();
+}
+
+static void start(const char *extra)
+{
+    g_autofree char *args = g_strdup_printf(
+        "%s -device sgi-xt-hdio,id=hdio,slot=io2%s",
+        *extra == ',' ? "" : extra, *extra == ',' ? extra : "");
+
+    start_args(args);
 }
 
 /* Skip the two million stores of the GIF's own load. */
@@ -189,24 +196,182 @@ static void nic_write(uint8_t byte)
     }
 }
 
-/* "The identity a board must present". */
+/* One walk of the ROM search, taking the 1 branch at bit @turn. */
+static uint64_t nic_search(int turn)
+{
+    uint64_t rom = 0;
+
+    g_assert_false(nic_slot(520, 65));
+    nic_write(0xf0);
+    for (int bit = 0; bit < 64; bit++) {
+        bool one = nic_slot(6, 13), zero = nic_slot(6, 13);
+        bool take = one == zero ? bit == turn : one;
+
+        g_assert_false(one && zero);
+        if (take) {
+            rom |= UINT64_C(1) << bit;
+            nic_slot(6, 13);
+        } else {
+            nic_slot(80, 30);
+        }
+    }
+    return rom;
+}
+
+static void nic_record(uint64_t rom, uint8_t rec[64])
+{
+    static const uint8_t read_from_0[] = { 0xf0, 0, 0 };
+
+    memset(rec, 0, 64);
+    g_assert_false(nic_slot(520, 65));
+    nic_write(0x55);
+    for (unsigned i = 0; i < 8; i++) {
+        nic_write(rom >> (8 * i));
+    }
+    for (unsigned i = 0; i < sizeof(read_from_0); i++) {
+        nic_write(read_from_0[i]);
+    }
+    for (unsigned i = 0; i < 64 * 8; i++) {
+        rec[i / 8] |= nic_slot(6, 13) << (i % 8);
+    }
+}
+
+/* "The identity a board must present": the board and its daughtercard. */
 static void test_identity(void)
 {
-    static const uint8_t read_from_0[] = { 0xcc, 0xf0, 0, 0 };
-    uint8_t rec[64] = { 0 };
+    uint64_t rom[2];
+    uint8_t rec[64];
+    unsigned main_part;
 
     start("");
     g_assert_cmpuint((rd(XG_ID) >> 1) & 0x7ff, ==, 0x2aa);
     g_assert_cmphex(rd(XG_ERROR), ==, 0);
-    g_assert_false(nic_slot(520, 65));
-    for (unsigned i = 0; i < sizeof(read_from_0); i++) {
-        nic_write(read_from_0[i]);
+    rom[0] = rom[1] = nic_search(-1);
+    for (int bit = 0; bit < 64 && rom[1] == rom[0]; bit++) {
+        rom[1] = nic_search(bit);
     }
-    for (unsigned i = 0; i < sizeof(rec) * 8; i++) {
-        rec[i / 8] |= nic_slot(6, 13) << (i % 8);
-    }
+    g_assert_cmphex(rom[0], !=, rom[1]);
+    nic_record(rom[0], rec);
+    main_part = memcmp(rec + 21, "030-1282-", 9) ? 1 : 0;
+    nic_record(rom[main_part], rec);
     g_assert_cmpmem(rec + 21, 9, "030-1282-", 9);
     g_assert_cmpmem(rec + 48, 5, "HDTV1", 5);
+    nic_record(rom[!main_part], rec);
+    g_assert_cmpmem(rec + 21, 9, "030-1382-", 9);
+    g_assert_cmpmem(rec + 35, 3, "004", 3);
+    g_assert_cmpmem(rec + 48, 12, "HDTV_GENLOCK", 12);
+    qtest_quit(qts);
+}
+
+#define GENLOCK_DATA    0x803804
+#define GENLOCK_INDEX   0x80380c
+
+static uint8_t genlock_rd(uint8_t index)
+{
+    wr(GENLOCK_INDEX, index);
+    rd(GENLOCK_DATA);           /* the first read only starts the cycle */
+    g_assert_cmphex(rd(GENLOCK_INDEX) & 1, ==, 1);
+    return rd(GENLOCK_DATA);
+}
+
+static void genlock_wr(uint8_t index, uint8_t value)
+{
+    wr(GENLOCK_INDEX, index);
+    wr(GENLOCK_DATA, value);
+}
+
+/* A byte is done when bit 7 falls. */
+static void i2c_done(void)
+{
+    g_assert_cmphex(genlock_rd(129) & 0x80, ==, 0);
+}
+
+static uint16_t i2c_word(uint8_t part, uint8_t at)
+{
+    uint8_t hi, lo;
+
+    g_assert_cmphex(genlock_rd(129) & 1, ==, 1);        /* bus free */
+    genlock_wr(128, part << 1);
+    genlock_wr(129, 0xc5);
+    i2c_done();
+    genlock_wr(128, at);
+    i2c_done();
+    genlock_wr(129, 0xc3);
+    genlock_wr(128, part << 1 | 1);
+    genlock_wr(129, 0xc5);
+    i2c_done();
+    genlock_rd(128);            /* the address byte */
+    i2c_done();
+    genlock_wr(129, 0x40);      /* no acknowledge after the next one */
+    hi = genlock_rd(128);
+    i2c_done();
+    genlock_wr(129, 0xc3);
+    lo = genlock_rd(128);
+    return hi << 8 | lo;
+}
+
+/* "The genlock daughtercard". */
+static void test_genlock(void)
+{
+    static const uint8_t set_up[][2] = {
+        { 129, 0x80 }, { 128, 0x55 }, { 129, 0xa0 }, { 128, 0x14 },
+        { 129, 0xc1 },
+    };
+
+    start("");
+    bring_up();
+    genlock_wr(1, 0x0a);
+    genlock_wr(19, 0x28);
+    g_assert_cmphex(genlock_rd(1), ==, 0x0a);
+    g_assert_cmphex(genlock_rd(19), ==, 0x28);
+    /* The phase difference is 0, and index 12 has a locked reference. */
+    for (unsigned i = 12; i < 15; i++) {
+        genlock_wr(i, 0xa0);
+    }
+    wr(GENLOCK_INDEX, 13);
+    g_assert_cmphex(rd(GENLOCK_INDEX) & 2, ==, 2);
+    g_assert_cmphex(rd(GENLOCK_DATA), ==, 0);
+    g_assert_cmphex(genlock_rd(14), ==, 0);
+    g_assert_cmphex(genlock_rd(12) & 0xc, ==, 0xc);
+
+    for (unsigned i = 0; i < ARRAY_SIZE(set_up); i++) {
+        genlock_wr(set_up[i][0], set_up[i][1]);
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        uint8_t at = 0x40 + 0x20 * i;
+
+        g_assert_cmphex(i2c_word(0x50, 8 + 2 * i), ==, at << 8 | at);
+        g_assert_cmphex(i2c_word(0x50, at), ==, 0xf7cc);
+    }
+    /* The clock chip takes its nine registers. */
+    genlock_wr(128, 0x26 << 1);
+    genlock_wr(129, 0xc5);
+    i2c_done();
+    for (unsigned i = 0; i < 10; i++) {
+        genlock_wr(128, i);
+        i2c_done();
+        g_assert_cmphex(genlock_rd(129) & 8, ==, 0);    /* acknowledged */
+    }
+    genlock_wr(129, 0xc3);
+    g_assert_cmphex(i2c_word(0x26, 7), ==, 0x0809);
+    qtest_quit(qts);
+}
+
+/* Without the card: one part on the wire, and its registers read 0. */
+static void test_no_genlock(void)
+{
+    uint64_t rom;
+
+    start_args("-device '{\"driver\":\"sgi-xt-hdio\",\"id\":\"hdio\","
+               "\"slot\":\"io2\",\"other-identity-parts\":[]}'");
+    bring_up();
+    rom = nic_search(-1);
+    for (int bit = 0; bit < 64; bit++) {
+        g_assert_cmphex(nic_search(bit), ==, rom);
+    }
+    genlock_wr(1, 0x0a);
+    g_assert_cmphex(rd(GENLOCK_INDEX), ==, 0);
+    g_assert_cmphex(rd(GENLOCK_DATA), ==, 0);
     qtest_quit(qts);
 }
 
@@ -660,6 +825,8 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("sgi-xt-hdio/identity", test_identity);
     qtest_add_func("sgi-xt-hdio/fpga-load", test_fpga_load);
+    qtest_add_func("sgi-xt-hdio/genlock", test_genlock);
+    qtest_add_func("sgi-xt-hdio/no-genlock", test_no_genlock);
     qtest_add_func("sgi-xt-hdio/registers", test_registers);
     qtest_add_func("sgi-xt-hdio/loopback", test_loopback);
     qtest_add_func("sgi-xt-hdio/fields", test_fields);

@@ -423,6 +423,7 @@ config SGI_DIVO
 config SGI_XT_DIGVID
     bool
     select ONEWIRE
+    select PCF8584
     select SGI_DISPLAY
     select SGI_BRIDGE
     select SGI_XIO_BOARD
