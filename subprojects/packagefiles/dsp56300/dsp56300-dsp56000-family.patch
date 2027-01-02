@@ -1,0 +1,2542 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/bin/emu.rs b/crates/emu/src/bin/emu.rs
+--- a/crates/emu/src/bin/emu.rs
++++ b/crates/emu/src/bin/emu.rs
+@@ -208,6 +208,7 @@
+                 offset: 0,
+             },
+         }],
++        addr_cut: 0,
+     };
+ 
+     let mut dsp = DspState::new(map);
+diff --git a/crates/emu/src/core.rs b/crates/emu/src/core.rs
+--- a/crates/emu/src/core.rs
++++ b/crates/emu/src/core.rs
+@@ -58,9 +58,130 @@
+     pub x_regions: Vec<MemoryRegion>,
+     pub y_regions: Vec<MemoryRegion>,
+     pub p_regions: Vec<MemoryRegion>,
++    /// Address bits the part does not have: every access drops them, while
++    /// the registers keep them (a DSP56000-family bus is 16 bits wide).
++    pub addr_cut: u32,
++}
++
++/// Registers a block is built for: SR's mode bits, M0-M7 and N0-N7.
++pub const ASSUMED_REGS: usize = 17;
++/// The SR bits compiled code tests: scaling, saturation, rounding.
++pub const SR_MODE: u32 = (1 << sr::S0) | (1 << sr::S1) | (1 << sr::SM) | (1 << sr::RM);
++
++/// Register values a block was built for, and which of them it relies on.
++#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
++pub struct Assumed {
++    pub used: u32,
++    pub vals: [u32; ASSUMED_REGS],
++}
++
++impl Assumed {
++    /// What `regs` hold now, with nothing relied on yet.
++    pub fn current(regs: &[u32; reg::COUNT]) -> Self {
++        let mut vals = [0; ASSUMED_REGS];
++        vals[0] = regs[reg::SR] & SR_MODE;
++        vals[1..9].copy_from_slice(&regs[reg::M0..reg::M0 + 8]);
++        vals[9..].copy_from_slice(&regs[reg::N0..reg::N0 + 8]);
++        Assumed { used: 0, vals }
++    }
++
++    /// The registers it relies on that hold something else, a bit each.
++    #[inline(always)]
++    pub fn broken(&self, regs: &[u32; reg::COUNT]) -> u32 {
++        let mut left = self.used;
++        let mut bad = 0;
++        while left != 0 {
++            let i = left.trailing_zeros() as usize;
++            left &= left - 1;
++            let now = match i {
++                0 => regs[reg::SR] & SR_MODE,
++                1..=8 => regs[reg::M0 + i - 1],
++                _ => regs[reg::N0 + i - 9],
++            };
++            bad |= ((now != self.vals[i]) as u32) << i;
++        }
++        bad
++    }
++}
++
++/// For a 16-bit address space: each 256-word page's RAM, as the pointer
++/// that `addr * 4` is added to, or 0 where an access takes the region walk.
++pub struct RamPages {
++    pub read: [[usize; 256]; 2],
++    /// Without the pages that hold compiled code: a store there marks it.
++    pub write: [[usize; 256]; 2],
++    /// For each page of P, the pages of X (0) and Y (1) with the same RAM.
++    shown: Vec<Vec<(usize, usize)>>,
++}
++
++impl RamPages {
++    pub fn new(map: &MemoryMap) -> Self {
++        let mut pages = RamPages {
++            read: [[0; 256]; 2],
++            write: [[0; 256]; 2],
++            shown: vec![Vec::new(); 256],
++        };
++        for (i, space) in [MemSpace::X, MemSpace::Y].into_iter().enumerate() {
++            for page in 0..256u32 {
++                let (lo, hi) = (page << 8, (page + 1) << 8);
++                let Some(r) = map.lookup(space, lo) else { continue };
++                let RegionKind::Buffer { base, offset } = r.kind else {
++                    continue;
++                };
++                if r.end < hi {
++                    continue;
++                }
++                let at = |a: u32| base as usize + (a - r.start + offset) as usize * 4;
++                let ptr = at(lo).wrapping_sub(lo as usize * 4);
++                pages.read[i][page as usize] = ptr;
++                pages.write[i][page as usize] = ptr;
++                for p in &map.p_regions {
++                    let RegionKind::Buffer { base, offset } = p.kind else {
++                        continue;
++                    };
++                    let start = base as usize + offset as usize * 4;
++                    let end = start + (p.end - p.start) as usize * 4;
++                    let (from, to) = (at(lo).max(start), (at(hi - 1) + 4).min(end));
++                    if from < to {
++                        let word = |b: usize| p.start as usize + (b - start) / 4;
++                        for code in word(from) >> 8..=word(to - 4) >> 8 {
++                            pages.shown[code].push((i, page as usize));
++                        }
++                    }
++                }
++            }
++        }
++        pages
++    }
++
++    /// Code at P `[start, end)` is compiled: stores there must mark it now.
++    pub fn hold_code(&mut self, start: u32, end: u32) {
++        for code in start >> 8..=(end - 1) >> 8 {
++            for (i, page) in self.shown.get_mut(code as usize).map(std::mem::take).unwrap_or_default() {
++                self.write[i][page] = 0;
++            }
++        }
++    }
+ }
+ 
+ impl MemoryMap {
++    /// Whether `space` has RAM besides its first region, in 16-bit addresses.
++    pub fn wants_pages(&self, space: MemSpace) -> bool {
++        self.addr_cut & 0xFF_0000 == 0xFF_0000
++            && space != MemSpace::P
++            && self
++                .regions(space)
++                .iter()
++                .skip(1)
++                .any(|r| matches!(r.kind, RegionKind::Buffer { .. }))
++    }
++
++    /// The address the memory sees for `addr`.
++    #[inline(always)]
++    pub fn cut(&self, addr: u32) -> u32 {
++        addr & !self.addr_cut
++    }
++
+     /// Return the region list for a given space.
+     pub fn regions(&self, space: MemSpace) -> &[MemoryRegion] {
+         match space {
+@@ -80,6 +201,7 @@
+     /// Read a 24-bit word from P-space at the given address.
+     /// Handles both Buffer and Callback regions. Returns 0 if out of range.
+     pub fn read_pram(&self, addr: u32) -> u32 {
++        let addr = self.cut(addr);
+         for region in &self.p_regions {
+             if addr >= region.start && addr < region.end {
+                 let raw = match region.kind {
+@@ -100,6 +222,7 @@
+     /// The P address whose word is the same buffer element as `addr` in
+     /// `space`, when an X or Y buffer region shares memory with P.
+     pub fn p_alias(&self, space: MemSpace, addr: u32) -> Option<u32> {
++        let addr = self.cut(addr);
+         let r = self.lookup(space, addr)?;
+         let RegionKind::Buffer { base, offset } = r.kind else {
+             return None;
+@@ -150,6 +273,7 @@
+                     offset: 0,
+                 },
+             }],
++            addr_cut: 0,
+         }
+     }
+ }
+@@ -286,6 +410,8 @@
+     pub vector_addr: u32,
+     pub saved_pc: u32,
+     pub ipl: [i8; interrupt::COUNT],
++    /// Rank within a priority level, lowest first, then the lower index.
++    pub order: [u8; interrupt::COUNT],
+     pub ipl_to_raise: u8,
+     /// Remaining shadow word budget of the pending core fault (stream
+     /// words that may still execute before delivery; see
+@@ -335,6 +461,7 @@
+             vector_addr: 0xFFFF,
+             saved_pc: 0xFFFF,
+             ipl,
++            order: [u8::MAX; interrupt::COUNT],
+             ipl_to_raise: 0,
+             fault_budget: INVALID_FAULT_BUDGET,
+             parked_countdown: 0,
+@@ -406,7 +533,7 @@
+     }
+ 
+     /// The core takes source `i`: an edge source is consumed.
+-    fn take(&mut self, i: usize) {
++    pub(crate) fn take(&mut self, i: usize) {
+         if self.level_bits[i / 64] & (1u64 << (i % 64)) == 0 {
+             self.clear_pending(i);
+         }
+@@ -579,6 +706,14 @@
+     pub opaque: *mut std::ffi::c_void,
+ }
+ 
++/// Called when the program runs RESET, which resets the peripherals. The
++/// rules of a memory callback apply.
++#[derive(Clone, Copy)]
++pub struct ResetHook {
++    pub func: unsafe extern "C" fn(*mut std::ffi::c_void),
++    pub opaque: *mut std::ffi::c_void,
++}
++
+ /// Where an embedder reaches the state of a run in progress.
+ ///
+ /// `run()` and a step hold `&mut DspState` while compiled code, a memory
+@@ -621,6 +756,8 @@
+     pub pc: u32,
+     /// PC advance after instruction execution (word count added to PC)
+     pub pc_advance: u32,
++    /// The last instruction was an RTS, on a DSP56000-family part.
++    pub returned: bool,
+     /// Where a dynamic-address store lands when its address misses the
+     /// space's RAM: the emitter selects between the RAM element and this
+     /// word so the store itself is unconditional (`write_mem_dyn`). Never
+@@ -644,6 +781,7 @@
+     pub cycle_budget: i32,
+     /// Asked for more budget when `run()` spends it, before it returns.
+     pub refill: Option<Refill>,
++    pub reset_hook: Option<ResetHook>,
+     /// Why the last `run()` returned, and for `Idle` the cycles of one pass.
+     pub exit_reason: RunExit,
+     pub idle_period: u32,
+@@ -730,6 +868,8 @@
+     /// The last short backward branch: its target, and the registers and
+     /// stack top as they were there.
+     pub(crate) idle: Option<u32>,
++    /// Where the last idle poll was found, on a DSP56000-family part.
++    pub(crate) poll_head: Option<u32>,
+     pub(crate) idle_regs: [u32; reg::COUNT],
+     pub(crate) idle_top: [u32; 2],
+     pub(crate) idle_mark: u32,
+@@ -758,6 +898,7 @@
+         Self {
+             pc: 0,
+             pc_advance: 0,
++            returned: false,
+             mem_write_sink: 0,
+             cycle_count: 0,
+             registers,
+@@ -766,6 +907,7 @@
+             pc_on_rep: false,
+             cycle_budget: 0,
+             refill: None,
++            reset_hook: None,
+             exit_reason: RunExit::Budget,
+             idle_period: 0,
+             idle_skip: true,
+@@ -796,6 +938,7 @@
+             warned_bits: 0,
+             unimpl_reported: 0,
+             idle: None,
++            poll_head: None,
+             idle_regs: [0; reg::COUNT],
+             idle_top: [0; 2],
+             idle_mark: 0,
+@@ -935,6 +1078,16 @@
+         }
+     }
+ 
++    /// Whether PC came to LA+1 in a way that ends a pass of a DO loop: past
++    /// the instruction at LA, not by a branch. On a DSP56000-family part the
++    /// return of a call that ends the loop counts too.
++    pub(crate) fn pass_ended(&mut self) -> bool {
++        let returned = std::mem::take(&mut self.returned);
++        (self.registers[reg::SR] & (1 << sr::LF)) != 0
++            && (self.pc_advance != 0 || returned)
++            && self.pc == mask_pc(self.registers[reg::LA] + 1)
++    }
++
+     /// Post-execution PC update: handles REP iteration, PC advancement,
+     /// and DO loop end-of-loop checks.
+     pub fn advance_pc(&mut self) {
+@@ -975,10 +1128,7 @@
+         // branch that lands on LA+1 does not. Hardware-verified: BRKcc jumps
+         // to LA+1 with the loop state left live, and the loop neither
+         // re-enters nor decrements LC.
+-        if (self.registers[reg::SR] & (1 << sr::LF)) != 0
+-            && self.pc_advance != 0
+-            && self.pc == mask_pc(self.registers[reg::LA] + 1)
+-        {
++        if self.pass_ended() {
+             self.registers[reg::LC] = self.registers[reg::LC].wrapping_sub(1) & REG_MASKS[reg::LC];
+             if self.registers[reg::LC] == 0 && (self.registers[reg::SR] & (1 << sr::FV)) == 0 {
+                 // End of loop: pop saved PC+SR, restore LF+FV, pop saved LA+LC
+@@ -1033,11 +1183,41 @@
+     }
+ 
+     /// A vector word, which may lie in a callback region of P.
+-    fn read_vector(&mut self, addr: u32) -> u32 {
++    pub(crate) fn read_vector(&mut self, addr: u32) -> u32 {
+         let state = self.publish_state();
+         unsafe { read_memory_raw(state, MemSpace::P, addr) }
+     }
+ 
++    /// The highest-priority request SR lets through.
++    pub(crate) fn arbitrate(&self) -> Option<usize> {
++        let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i8;
++        let mut index: Option<usize> = None;
++        let mut ipl_to_raise: i8 = -1;
++
++        for i in self.interrupts.pending_iter() {
++            // Level 3 always wins (non-maskable)
++            if self.interrupts.ipl[i] == 3 {
++                index = Some(i);
++                break;
++            }
++            // Skip masked interrupts
++            if self.interrupts.ipl[i] < ipl_sr {
++                continue;
++            }
++            // Pick highest IPL, then the embedder's order
++            if self.interrupts.ipl[i] > ipl_to_raise
++                || (self.interrupts.ipl[i] == ipl_to_raise
++                    && index.is_some_and(|b| {
++                        self.interrupts.order[i] < self.interrupts.order[b]
++                    }))
++            {
++                index = Some(i);
++                ipl_to_raise = self.interrupts.ipl[i];
++            }
++        }
++        index
++    }
++
+     #[inline(never)]
+     pub(crate) fn process_pending_interrupts_slow(&mut self) {
+         // REP is not interruptible
+@@ -1148,29 +1328,7 @@
+             return;
+         }
+ 
+-        // Arbitrate: find highest-priority unmasked interrupt
+-        let ipl_sr = ((self.registers[reg::SR] >> sr::I0) & 0x3) as i8;
+-        let mut index: Option<usize> = None;
+-        let mut ipl_to_raise: i8 = -1;
+-
+-        for i in self.interrupts.pending_iter() {
+-            // Level 3 always wins (non-maskable)
+-            if self.interrupts.ipl[i] == 3 {
+-                index = Some(i);
+-                break;
+-            }
+-            // Skip masked interrupts
+-            if self.interrupts.ipl[i] < ipl_sr {
+-                continue;
+-            }
+-            // Pick highest IPL
+-            if self.interrupts.ipl[i] > ipl_to_raise {
+-                index = Some(i);
+-                ipl_to_raise = self.interrupts.ipl[i];
+-            }
+-        }
+-
+-        let Some(idx) = index else {
++        let Some(idx) = self.arbitrate() else {
+             self.interrupts.quiet_bits = self.interrupts.pending_bits;
+             self.interrupts.quiet_ipl = self
+                 .interrupts
+@@ -1333,6 +1491,7 @@
+ 
+     /// Read a 24-bit word from the specified memory space.
+     pub fn read_memory(&self, space: MemSpace, addr: u32) -> u32 {
++        let addr = self.map.cut(addr);
+         let regions = match space {
+             MemSpace::X => &self.map.x_regions,
+             MemSpace::Y => &self.map.y_regions,
+@@ -1362,10 +1521,23 @@
+         v.reverse_bits() >> 8
+     }
+ 
++    /// Mn as address calculations take it. A part whose bus is cut has 16-bit
++    /// Mn: the bits above are not there, and $C000 up is linear.
++    fn mn(&self, numreg: usize) -> u32 {
++        let m = self.registers[reg::M0 + numreg] & REG_MASKS[reg::M0];
++        if self.map.addr_cut == 0 {
++            m
++        } else if m & 0xFFFF >= 0xC000 {
++            REG_MASKS[reg::M0]
++        } else {
++            m & 0xFFFF
++        }
++    }
++
+     /// Update address register Rn based on M register mode.
+     pub fn update_rn(&mut self, numreg: usize, modifier: i32) {
+         let r_mask = REG_MASKS[reg::R0];
+-        let m_reg = self.registers[reg::M0 + numreg] & REG_MASKS[reg::M0];
++        let m_reg = self.mn(numreg);
+         if m_reg == REG_MASKS[reg::M0] {
+             // Linear addressing (M = $FFFFFF)
+             let value = (self.registers[reg::R0 + numreg] as i32).wrapping_add(modifier);
+@@ -1418,10 +1590,18 @@
+     /// Modulo address update.
+     fn update_rn_modulo(&mut self, numreg: usize, mut modifier: i32) {
+         let r_mask = REG_MASKS[reg::R0];
+-        let modulo = (self.registers[reg::M0 + numreg] & REG_MASKS[reg::M0]).wrapping_add(1);
++        let modulo = self.mn(numreg).wrapping_add(1);
+         let orig_modifier = modifier;
+         let (bufsize, bufmask) = Self::modulo_buffer(modulo);
+ 
++        // Whole blocks, up or down: the same place in another buffer.
++        let size = modifier.unsigned_abs();
++        if size >= bufsize && size & (bufsize - 1) == 0 {
++            let r = self.registers[reg::R0 + numreg];
++            self.registers[reg::R0 + numreg] = r.wrapping_add(modifier as u32) & r_mask;
++            return;
++        }
++
+         let lobound = self.registers[reg::R0 + numreg] & bufmask;
+         let hibound = lobound.wrapping_add(modulo).wrapping_sub(1) & r_mask;
+ 
+@@ -1461,6 +1641,7 @@
+ 
+     /// Write a 24-bit word to the specified memory space.
+     pub fn write_memory(&mut self, space: MemSpace, addr: u32, value: u32) {
++        let addr = self.map.cut(addr);
+         let value = value & 0x00FF_FFFF;
+         let regions = match space {
+             MemSpace::X => &self.map.x_regions,
+@@ -1614,6 +1795,17 @@
+     state.registers[reg::SSL] = state.stack[1][idx];
+ }
+ 
++/// The RESET instruction. Called from JIT-compiled code.
++///
++/// # Safety
++/// `state` must be a valid pointer to a `DspState`.
++pub unsafe extern "C" fn jit_peripheral_reset(state: *mut DspState) {
++    // No borrow is live while the embedder's function runs.
++    if let Some(hook) = unsafe { (*state).reset_hook } {
++        unsafe { (hook.func)(hook.opaque) };
++    }
++}
++
+ /// Read memory. Called from JIT-compiled code for runtime-computed addresses.
+ ///
+ /// # Safety
+@@ -1628,6 +1820,7 @@
+ /// # Safety
+ /// `state` must be a valid pointer to a `DspState`.
+ pub unsafe fn read_memory_raw(state: *const DspState, space: MemSpace, addr: u32) -> u32 {
++    let addr = unsafe { &*state }.map.cut(addr);
+     let Some(r) = unsafe { &*state }.map.lookup(space, addr).copied() else {
+         return 0;
+     };
+@@ -1648,6 +1841,7 @@
+ /// # Safety
+ /// `state` must be a valid pointer to a `DspState`.
+ pub unsafe fn write_memory_raw(state: *const DspState, space: MemSpace, addr: u32, value: u32) {
++    let addr = unsafe { &*state }.map.cut(addr);
+     let Some(r) = unsafe { &*state }.map.lookup(space, addr).copied() else {
+         return;
+     };
+@@ -1673,6 +1867,7 @@
+     address: u32,
+     value: u32,
+ ) {
++    let address = unsafe { &*state }.map.cut(address);
+     // Each borrow ends before a callback can run (see `read_memory_raw`).
+     if space == MemSpace::P {
+         let masked = value & 0x00FF_FFFF;
+diff --git a/crates/emu/src/emit/agu.rs b/crates/emu/src/emit/agu.rs
+--- a/crates/emu/src/emit/agu.rs
++++ b/crates/emu/src/emit/agu.rs
+@@ -17,7 +17,10 @@
+                 // (Rn)-Nn : return Rn, then update Rn with -Nn modifier
+                 let rn = self.load_reg(reg::R0 + numreg);
+                 let nn = self.load_nn_signed(numreg);
+-                let neg_nn = self.builder.ins().ineg(nn);
++                let neg_nn = match self.const_of(nn) {
++                    Some(k) => self.builder.ins().iconst(types::I32, -(k as i32) as i64),
++                    None => self.builder.ins().ineg(nn),
++                };
+                 self.emit_update_rn(numreg, neg_nn);
+                 (rn, false)
+             }
+@@ -49,19 +52,19 @@
+             }
+             5 => {
+                 // (Rn+Nn) : transient address, no side-effect.
+-                self.pending_cycles += 1;
++                self.set_cycles(1);
+                 let nn = self.load_nn_signed(numreg);
+                 (self.emit_rn_plus(numreg, nn), false)
+             }
+             6 => {
+                 // Absolute (RRR=0) or immediate (RRR=4): value from next program word
+-                self.pending_cycles += 1;
++                self.set_cycles(1);
+                 let val = self.builder.ins().iconst(types::I32, next_word as i64);
+                 (val, numreg != 0) // RRR!=0 means immediate value
+             }
+             7 => {
+                 // -(Rn) : update Rn with -1 modifier, then return Rn
+-                self.pending_cycles += 1;
++                self.set_cycles(1);
+                 let neg_one = self.builder.ins().iconst(types::I32, -1i32 as i64);
+                 self.emit_update_rn(numreg, neg_one);
+                 let new_rn = self.load_reg(reg::R0 + numreg);
+@@ -86,6 +89,11 @@
+     /// Without sign extension, $FFFFDF is interpreted as +16,777,183,
+     /// causing modulo wrapping to produce wildly wrong addresses.
+     fn load_nn_signed(&mut self, numreg: usize) -> Value {
++        if let Some(n) = self.assumed_n(numreg) {
++            let sh = if self.sc { 16 } else { 8 };
++            let n = ((n << sh) as i32) >> sh;
++            return self.builder.ins().iconst(types::I32, n as i64);
++        }
+         let nn = self.load_reg(reg::N0 + numreg);
+         // Under SC the sign bit is bit 15 (manual 4.2).
+         let c8 = self
+@@ -116,12 +124,60 @@
+         }
+     }
+ 
++    /// `emit_rn_next` when the block knows Mn and it is linear, or plain
++    /// modulo with a modifier known to be smaller than the modulus.
++    fn emit_rn_known(&mut self, numreg: usize, modifier: Value) -> Option<Value> {
++        let r_mask = REG_MASKS[reg::R0];
++        let k = self.const_of(modifier).map(|k| k as i32);
++        let mn = self.assumed_m(numreg)? & REG_MASKS[reg::M0];
++        let mn = match mn & 0xFFFF {
++            _ if self.map.addr_cut == 0 => mn,
++            0xC000.. => r_mask,
++            low => low,
++        };
++        let linear = mn == REG_MASKS[reg::M0];
++        let modulo = (1..=0x7F_FFFF).contains(&mn) && mn & 0xC000 != 0x8000;
++        if !linear && !(modulo && k.is_some_and(|k| k.unsigned_abs() <= mn)) {
++            return None;
++        }
++        let rn = self.load_reg(reg::R0 + numreg);
++        let sum = match k {
++            Some(0) => return Some(rn),
++            Some(k) => self.builder.ins().iadd_imm_s(rn, k as i64),
++            None => self.builder.ins().iadd(rn, modifier),
++        };
++        if linear {
++            return Some(self.builder.ins().band_imm_u(sum, r_mask as i64));
++        }
++        let modulus = mn as i64 + 1;
++        let low = (1u32 << (32 - mn.leading_zeros())) - 1;
++        let base = self.builder.ins().band_imm_u(rn, (r_mask & !low) as i64);
++        let (past, wrapped) = if k.unwrap() > 0 {
++            let last = self.builder.ins().iadd_imm_s(base, mn as i64);
++            (
++                self.builder.ins().icmp(IntCC::SignedGreaterThan, sum, last),
++                self.builder.ins().iadd_imm_s(sum, -modulus),
++            )
++        } else {
++            (
++                self.builder.ins().icmp(IntCC::SignedLessThan, sum, base),
++                self.builder.ins().iadd_imm_s(sum, modulus),
++            )
++        };
++        let next = self.builder.ins().select(past, wrapped, sum);
++        Some(self.builder.ins().band_imm_u(next, r_mask as i64))
++    }
++
+     /// Rn after `modifier` under Mn, as `DspState::update_rn`, leaving Rn as
+     /// it is. Bit-reverse, multiple wrap and large modifiers call out, cold.
+     fn emit_rn_next(&mut self, numreg: usize, modifier: Value) -> Value {
+         let r_idx = reg::R0 + numreg;
+         let m_idx = reg::M0 + numreg;
+-        let mn = self.load_reg(m_idx);
++        if let Some(next) = self.emit_rn_known(numreg, modifier) {
++            return next;
++        }
++        let mn_reg = self.load_reg(m_idx);
++        let mn = self.cut_mn(mn_reg);
+         let rn = self.load_reg(r_idx);
+         let k = self.const_of(modifier);
+         let r_mask = REG_MASKS[reg::R0] as i64;
+@@ -147,7 +203,8 @@
+         );
+ 
+         // Plain modulo (bit 31 of the mode) with a modifier no larger than
+-        // the modulus; a constant modifier of magnitude 1 always is.
++        // the modulus, or smaller if negative; a constant modifier of
++        // magnitude 1 always is.
+         self.builder.switch_to_block(probe_blk);
+         self.builder.seal_block(probe_blk);
+         let mode = self.builder.use_var(self.promoted.agu[numreg]);
+@@ -159,6 +216,13 @@
+                 .ins()
+                 .icmp(IntCC::SignedLessThanOrEqual, modifier, modulus);
+             ok = self.builder.ins().band(ok, small);
++            // A step back of whole blocks does not wrap either: cold.
++            let back = self.builder.ins().ineg(modulus);
++            let small = self
++                .builder
++                .ins()
++                .icmp(IntCC::SignedGreaterThan, modifier, back);
++            ok = self.builder.ins().band(ok, small);
+         }
+         self.builder.ins().brif(ok, modulo_blk, &[], slow_blk, &[]);
+ 
+@@ -217,7 +281,7 @@
+         self.builder.switch_to_block(slow_blk);
+         self.builder.seal_block(slow_blk);
+         self.store_u32(Self::reg_offset(r_idx), rn);
+-        self.store_u32(Self::reg_offset(m_idx), mn);
++        self.store_u32(Self::reg_offset(m_idx), mn_reg);
+         let fn_ptr = self
+             .builder
+             .ins()
+diff --git a/crates/emu/src/emit/alu.rs b/crates/emu/src/emit/alu.rs
+--- a/crates/emu/src/emit/alu.rs
++++ b/crates/emu/src/emit/alu.rs
+@@ -416,6 +416,10 @@
+         // Add rounding constant, then apply convergent rounding, then truncate
+         // lower bits.
+         let acc = self.load_acc(d);
++        if let Some(result) = self.emit_rnd_known(acc) {
++            let result = self.emit_saturate_sm_rnd(result);
++            return self.finish_alu_rnd(d, acc, result);
++        }
+         // Reads only S0/S1/RM - deferral-transparent SR read
+         let sr_val = self.load_sr_transparent();
+         let s0_mask = self.builder.ins().iconst(types::I32, 1i64 << sr::S0);
+@@ -500,7 +504,30 @@
+         let result = self.builder.ins().select(is_s0, result_s0, result_def);
+         let result = self.builder.ins().select(is_s1, result_s1, result);
+         let result = self.emit_saturate_sm_rnd(result);
++        self.finish_alu_rnd(d, acc, result);
++    }
++
++    /// `val` rounded as `jit_rnd56`, when the block knows the scaling mode
++    /// and the kind of rounding.
++    fn emit_rnd_known(&mut self, val: Value) -> Option<Value> {
++        let s = self.assumed_scaling()?;
++        let convergent = self.assumed_sr()? & (1 << sr::RM) == 0;
++        // The bit that becomes the lowest one kept is `unit`; half of it is added.
++        let unit = [24i64, 25, 23][s as usize];
++        let sum = self.builder.ins().iadd_imm_s(val, 1 << (unit - 1));
++        let keep = 0x00FF_FFFF_FFFF_FFFFi64 & !((1 << unit) - 1);
++        let kept = self.builder.ins().band_imm_u(sum, keep);
++        if !convergent {
++            return Some(kept);
++        }
++        // Halfway, which leaves nothing below `unit`: the lowest bit goes.
++        let below = self.builder.ins().band_imm_u(sum, (1 << unit) - 1);
++        let tie = self.builder.ins().icmp_imm_u(IntCC::Equal, below, 0);
++        let even = self.builder.ins().band_imm_u(kept, !(1i64 << unit));
++        Some(self.builder.ins().select(tie, even, kept))
++    }
+ 
++    fn finish_alu_rnd(&mut self, d: Accumulator, acc: Value, result: Value) {
+         self.store_acc(d, result);
+         // V = overflow from rounding addition.  The rounding constant is always
+         // positive, so only positive-to-negative overflow is possible (adding a
+@@ -644,6 +671,9 @@
+     /// Implements convergent rounding per DSP56300 spec.
+     /// jit_rnd56 reads SR (S0/S1 bits) but is otherwise pure.
+     pub(super) fn emit_rnd56(&mut self, val: Value) -> Value {
++        if let Some(result) = self.emit_rnd_known(val) {
++            return result;
++        }
+         self.flush_sr();
+         let fn_ptr = self
+             .builder
+diff --git a/crates/emu/src/emit/control.rs b/crates/emu/src/emit/control.rs
+--- a/crates/emu/src/emit/control.rs
++++ b/crates/emu/src/emit/control.rs
+@@ -123,6 +123,10 @@
+         let budget = 3u32.saturating_sub(self.cur_decode_len.max(1));
+         let (ssh, _ssl) = self.stack_pop(budget);
+         self.store_pc(ssh);
++        if self.map.addr_cut != 0 {
++            let one = self.builder.ins().iconst(types::I8, 1);
++            self.store_bool(OFF_RETURNED, one);
++        }
+     }
+ 
+     pub(super) fn emit_rti(&mut self) {
+@@ -559,6 +563,21 @@
+     }
+ 
+     pub(super) fn emit_reset(&mut self) {
++        // The hook resets devices, so it counts as a call out and a store.
++        self.note_call_out();
++        self.note_write_out(MemSpace::X);
++        self.stored = true;
++        self.emit_store_block_cycles();
++        let fn_ptr = self.builder.ins().iconst(
++            self.ptr_ty,
++            crate::core::jit_peripheral_reset as *const () as usize as i64,
++        );
++        let mut sig = Signature::new(HOST_CALL_CONV);
++        sig.params.push(AbiParam::new(self.ptr_ty));
++        let sig_ref = self.builder.import_signature(sig);
++        self.builder
++            .ins()
++            .call_indirect(sig_ref, fn_ptr, &[self.state_ptr]);
+         self.set_inst_len(1);
+         self.set_cycles(7);
+     }
+diff --git a/crates/emu/src/emit/flags.rs b/crates/emu/src/emit/flags.rs
+--- a/crates/emu/src/emit/flags.rs
++++ b/crates/emu/src/emit/flags.rs
+@@ -346,6 +346,10 @@
+         // Safe to re-enter: `flush_pending_flags` has already taken the
+         // pending computation, so this load will not recurse into it.
+         let sr = self.load_reg(reg::SR);
++        if let Some(s) = self.assumed_scaling() {
++            let new_sr = self.emit_eunz(sr, acc_val, s);
++            return self.finish_update_nz(new_sr);
++        }
+         let scaled = self.builder.ins().band_imm_u(sr, 3i64 << sr::S0);
+         let fast_blk = self.builder.create_block();
+         let slow_blk = self.builder.create_block();
+@@ -356,33 +360,7 @@
+ 
+         self.builder.switch_to_block(fast_blk);
+         self.builder.seal_block(fast_blk);
+-        // E: bits 55..47 not all equal. U: bits 47 and 46 equal.
+-        let top = self.builder.ins().ushr_imm_u(acc_val, 46);
+-        let top = self.builder.ins().ireduce(types::I32, top);
+-        let e9 = self.builder.ins().ushr_imm_u(top, 1);
+-        let e9 = self.builder.ins().iadd_imm_s(e9, 1);
+-        let e9 = self.builder.ins().band_imm_u(e9, 0x1FF);
+-        let e = self.builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, e9, 2);
+-        let u2 = self.builder.ins().iadd_imm_s(top, 1);
+-        let u2 = self.builder.ins().band_imm_u(u2, 3);
+-        let u = self.builder.ins().icmp_imm_u(IntCC::UnsignedLessThan, u2, 2);
+-        let n = self.builder.ins().ushr_imm_u(top, 9);
+-        let n = self.builder.ins().band_imm_u(n, 1);
+-        let low = self.builder.ins().ishl_imm_u(acc_val, 8);
+-        let z = self.builder.ins().icmp_imm_u(IntCC::Equal, low, 0);
+-        let e = self.builder.ins().uextend(types::I32, e);
+-        let u = self.builder.ins().uextend(types::I32, u);
+-        let z = self.builder.ins().uextend(types::I32, z);
+-        let e = self.builder.ins().ishl_imm_u(e, sr::E as i64);
+-        let u = self.builder.ins().ishl_imm_u(u, sr::U as i64);
+-        let n = self.builder.ins().ishl_imm_u(n, sr::N as i64);
+-        let z = self.builder.ins().ishl_imm_u(z, sr::Z as i64);
+-        let eunz = (1i64 << sr::E) | (1 << sr::U) | (1 << sr::N) | (1 << sr::Z);
+-        let new_sr = self.builder.ins().band_imm_u(sr, !eunz & 0xFF_FFFF);
+-        let new_sr = self.builder.ins().bor(new_sr, e);
+-        let new_sr = self.builder.ins().bor(new_sr, u);
+-        let new_sr = self.builder.ins().bor(new_sr, n);
+-        let new_sr = self.builder.ins().bor(new_sr, z);
++        let new_sr = self.emit_eunz(sr, acc_val, 0);
+         self.builder
+             .ins()
+             .jump(merge_blk, &[BlockArg::Value(new_sr)]);
+@@ -408,6 +386,43 @@
+         self.builder.switch_to_block(merge_blk);
+         self.builder.seal_block(merge_blk);
+         let new_sr = self.builder.block_params(merge_blk)[0];
++        self.finish_update_nz(new_sr);
++    }
++
++    /// `jit_update_nz` in scaling mode `s` (SR.S1:S0, not 3).
++    fn emit_eunz(&mut self, sr: Value, acc_val: Value, s: u32) -> Value {
++        // Scaling down moves the bits E and U look at up by one, up down.
++        let by = [0i64, 1, -1][s as usize];
++        // E: bits 55..47 not all equal. U: bits 47 and 46 equal.
++        let top = self.builder.ins().ushr_imm_u(acc_val, 46 + by);
++        let top = self.builder.ins().ireduce(types::I32, top);
++        let e9 = self.builder.ins().ushr_imm_u(top, 1);
++        let e9 = self.builder.ins().iadd_imm_s(e9, 1);
++        let e9 = self.builder.ins().band_imm_u(e9, (1 << (9 - by)) - 1);
++        let e = self.builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, e9, 2);
++        let u2 = self.builder.ins().iadd_imm_s(top, 1);
++        let u2 = self.builder.ins().band_imm_u(u2, 3);
++        let u = self.builder.ins().icmp_imm_u(IntCC::UnsignedLessThan, u2, 2);
++        let n = self.builder.ins().ushr_imm_u(top, 9 - by);
++        let n = self.builder.ins().band_imm_u(n, 1);
++        let low = self.builder.ins().ishl_imm_u(acc_val, 8);
++        let z = self.builder.ins().icmp_imm_u(IntCC::Equal, low, 0);
++        let e = self.builder.ins().uextend(types::I32, e);
++        let u = self.builder.ins().uextend(types::I32, u);
++        let z = self.builder.ins().uextend(types::I32, z);
++        let e = self.builder.ins().ishl_imm_u(e, sr::E as i64);
++        let u = self.builder.ins().ishl_imm_u(u, sr::U as i64);
++        let n = self.builder.ins().ishl_imm_u(n, sr::N as i64);
++        let z = self.builder.ins().ishl_imm_u(z, sr::Z as i64);
++        let eunz = (1i64 << sr::E) | (1 << sr::U) | (1 << sr::N) | (1 << sr::Z);
++        let new_sr = self.builder.ins().band_imm_u(sr, !eunz & 0xFF_FFFF);
++        let new_sr = self.builder.ins().bor(new_sr, e);
++        let new_sr = self.builder.ins().bor(new_sr, u);
++        let new_sr = self.builder.ins().bor(new_sr, n);
++        self.builder.ins().bor(new_sr, z)
++    }
++
++    fn finish_update_nz(&mut self, new_sr: Value) {
+         self.store_reg(reg::SR, new_sr);
+         // The helper rewrites all four E/U/N/Z bits from acc_val, so from
+         // here on this straight-line path SR's quarter is architecturally
+@@ -479,6 +494,11 @@
+         // sticky L/V (two back-to-back SM adds where only the first
+         // saturates, with no SR read in between). No pending computation
+         // writes SM, so the unflushed SR is current for it.
++        if self.assumed_sr().is_some_and(|m| m & (1 << sr::SM) == 0) {
++            let zero = self.builder.ins().iconst(types::I32, 0);
++            self.builder.def_var(self.sm_needs_sat_var, zero);
++            return result;
++        }
+         let sr = self.load_sr_mode();
+         let sm = self.builder.ins().band_imm_u(sr, 1i64 << sr::SM);
+         let sat_blk = self.builder.create_block();
+@@ -534,6 +554,9 @@
+     /// SM-mode RND and MACR probes (see ARCHITECTURE-NOTES.md).
+     pub(super) fn emit_saturate_sm_rnd(&mut self, result: Value) -> Value {
+         let sat = self.emit_saturate_sm(result);
++        if self.assumed_sr().is_some_and(|m| m & (1 << sr::SM) == 0) {
++            return sat;
++        }
+         let needs_sat = self.builder.use_var(self.sm_needs_sat_var);
+         // The marker variable is I32; an I64 zero here is a type error the
+         // Cranelift verifier rejects in debug builds.
+diff --git a/crates/emu/src/emit/loops.rs b/crates/emu/src/emit/loops.rs
+--- a/crates/emu/src/emit/loops.rs
++++ b/crates/emu/src/emit/loops.rs
+@@ -481,6 +481,7 @@
+         // 1. Emit REP setup: save TEMP, compute LC
+         let old_lc = self.load_reg(reg::LC);
+         self.store_reg(reg::TEMP, old_lc);
++        self.begin_cost(rep_pc);
+         self.set_cycles(5); // REP overhead
+ 
+         let lc_val = self.emit_rep_lc_value(rep_inst);
+@@ -686,6 +687,7 @@
+         // 1. DO setup: push stack, set LA/LC/LF.
+         let overhead_cycles: i64 = 5; // all DO/DOR variants: Table A-1
+         self.set_inst_len(2);
++        self.begin_cost(do_pc);
+         self.set_cycles(overhead_cycles);
+ 
+         let lc_val = self.emit_do_lc_value(do_inst);
+@@ -790,6 +792,7 @@
+                 // instruction would evaluate it.
+                 self.cur_inst_pc = body_pc;
+                 self.cur_decode_len = inst_len;
++                self.begin_cost(body_pc);
+                 let taken = self.emit_skip_predicate(&inst);
+                 let merge_blk = self.builder.create_block();
+                 let fall_blk = self.builder.create_block();
+diff --git a/crates/emu/src/emit/mem.rs b/crates/emu/src/emit/mem.rs
+--- a/crates/emu/src/emit/mem.rs
++++ b/crates/emu/src/emit/mem.rs
+@@ -138,6 +138,16 @@
+             .call_indirect(sig_ref, fn_val, &[opaque_val, addr, val]);
+     }
+ 
++    /// The address the memory sees for `addr` (see `MemoryMap::addr_cut`).
++    fn cut_addr(&mut self, addr: Value) -> Value {
++        if self.map.addr_cut == 0 {
++            return addr;
++        }
++        self.builder
++            .ins()
++            .band_imm_u(addr, !self.map.addr_cut as i64)
++    }
++
+     /// A dynamic access whose address is a compile-time constant in a
+     /// callback region is an interaction like a constant one.
+     fn note_const_callback(&mut self, space: MemSpace, addr: Value) {
+@@ -151,7 +161,7 @@
+         let InstructionData::UnaryImm { imm, .. } = self.builder.func.dfg.insts[inst] else {
+             return;
+         };
+-        let a = imm.bits() as u32 & 0xFF_FFFF;
++        let a = self.map.cut(imm.bits() as u32 & 0xFF_FFFF);
+         if let Some(region) = self.map.lookup(space, a)
+             && matches!(region.kind, RegionKind::Callback { .. })
+             && self.callback_pcs.last() != Some(&self.cur_inst_pc)
+@@ -162,6 +172,7 @@
+ 
+     /// Read from a memory space at a constant address (compile-time map lookup).
+     pub(super) fn read_mem(&mut self, space: MemSpace, addr: u32) -> Value {
++        let addr = self.map.cut(addr);
+         let raw = if let Some(region) = self.map.lookup(space, addr) {
+             match region.kind {
+                 RegionKind::Buffer { base, offset } => {
+@@ -182,11 +193,15 @@
+ 
+     /// Write to a memory space at a constant address (compile-time map lookup).
+     pub(super) fn write_mem(&mut self, space: MemSpace, addr: u32, val: Value) {
++        let addr = self.map.cut(addr);
+         self.stored = true;
+         if space != MemSpace::P && self.map.p_alias(space, addr).is_some() {
+-            // The helper marks the code cache.
+-            let masked = self.mask24(val);
++            // The page table tells whether the helper has to mark code.
+             let addr_val = self.builder.ins().iconst(types::I32, addr as i64);
++            if self.pages.is_some() && self.map.wants_pages(space) {
++                return self.write_mem_dyn(space, addr_val, val);
++            }
++            let masked = self.mask24(val);
+             return self.emit_write_mem_helper(space, addr_val, masked);
+         }
+         if let Some(region) = self.map.lookup(space, addr) {
+@@ -221,6 +236,37 @@
+         }
+     }
+ 
++    /// With a page table (`RamPages`), branch on whether `addr` is RAM: the
++    /// block for RAM, the cold one for the rest, and the word's address, which
++    /// is only good in the first.
++    fn emit_page_test(
++        &mut self,
++        space: MemSpace,
++        addr: Value,
++        write: bool,
++    ) -> Option<(Block, Block, Value)> {
++        let pages = self.pages.filter(|_| self.map.wants_pages(space))?;
++        let table = if write { &pages.write } else { &pages.read };
++        let table = table[(space != MemSpace::X) as usize].as_ptr();
++        let base = self.builder.ins().iconst(self.ptr_ty, table as usize as i64);
++        let page = self.builder.ins().ushr_imm_u(addr, 8);
++        let page = self.builder.ins().uextend(types::I64, page);
++        let at = self.builder.ins().ishl_imm_u(page, 3);
++        let at = self.builder.ins().iadd(base, at);
++        let ram = self
++            .builder
++            .ins()
++            .load(types::I64, MemFlagsData::trusted(), at, 0);
++        let index = self.builder.ins().uextend(types::I64, addr);
++        let index = self.builder.ins().ishl_imm_u(index, 2);
++        let ptr = self.builder.ins().iadd(ram, index);
++        let hit_blk = self.builder.create_block();
++        let slow_blk = self.builder.create_block();
++        self.builder.set_cold_block(slow_blk);
++        self.builder.ins().brif(ram, hit_blk, &[], slow_blk, &[]);
++        Some((hit_blk, slow_blk, ptr))
++    }
++
+     /// Bounds test against `end` plus an index that is in range whether
+     /// or not the address is: a power-of-two size masks, anything else
+     /// selects. Returns (in_range, clamped index).
+@@ -305,6 +351,27 @@
+     /// stores to that same block.
+     pub(super) fn read_mem_dyn(&mut self, space: MemSpace, addr: Value) -> Value {
+         self.note_const_callback(space, addr);
++        let addr = self.cut_addr(addr);
++        if let Some((hit_blk, slow_blk, ptr)) = self.emit_page_test(space, addr, false) {
++            let merge_blk = self.builder.create_block();
++            self.builder.append_block_param(merge_blk, types::I32);
++            self.builder.switch_to_block(hit_blk);
++            self.builder.seal_block(hit_blk);
++            self.read_ram = true;
++            let hit = self
++                .builder
++                .ins()
++                .load(types::I32, MemFlagsData::trusted(), ptr, 0);
++            self.builder.ins().jump(merge_blk, &[BlockArg::Value(hit)]);
++            self.builder.switch_to_block(slow_blk);
++            self.builder.seal_block(slow_blk);
++            let miss = self.emit_read_mem_helper(space, addr);
++            self.builder.ins().jump(merge_blk, &[BlockArg::Value(miss)]);
++            self.builder.switch_to_block(merge_blk);
++            self.builder.seal_block(merge_blk);
++            let raw = self.builder.block_params(merge_blk)[0];
++            return self.mask24(raw);
++        }
+         let regions = self.map.regions(space);
+         let Some((base, offset, end)) = Self::ram_region(regions) else {
+             let raw = self.emit_read_mem_helper(space, addr);
+@@ -349,12 +416,29 @@
+     /// writes keep the helper form for their dirty tracking.
+     pub(super) fn write_mem_dyn(&mut self, space: MemSpace, addr: Value, val: Value) {
+         self.note_const_callback(space, addr);
++        let addr = self.cut_addr(addr);
+         self.stored = true;
+         if space == MemSpace::P {
+             return self.write_mem_dyn_p(addr, val);
+         }
+-        let regions = self.map.regions(space);
+         let masked = self.mask24(val);
++        if let Some((hit_blk, slow_blk, ptr)) = self.emit_page_test(space, addr, true) {
++            let merge_blk = self.builder.create_block();
++            self.builder.switch_to_block(slow_blk);
++            self.builder.seal_block(slow_blk);
++            self.emit_write_mem_helper(space, addr, masked);
++            self.builder.ins().jump(merge_blk, &[]);
++            self.builder.switch_to_block(hit_blk);
++            self.builder.seal_block(hit_blk);
++            self.builder
++                .ins()
++                .store(MemFlagsData::trusted(), masked, ptr, 0);
++            self.builder.ins().jump(merge_blk, &[]);
++            self.builder.switch_to_block(merge_blk);
++            self.builder.seal_block(merge_blk);
++            return;
++        }
++        let regions = self.map.regions(space);
+         let ram = Self::ram_region(regions).filter(|_| self.map.p_alias(space, 0).is_none());
+         let Some((base, offset, end)) = ram else {
+             // No RAM fast path, or the RAM is also P and the helper marks code.
+diff --git a/crates/emu/src/emit/mod.rs b/crates/emu/src/emit/mod.rs
+--- a/crates/emu/src/emit/mod.rs
++++ b/crates/emu/src/emit/mod.rs
+@@ -25,7 +25,8 @@
+ const HOST_CALL_CONV: CallConv = CallConv::SystemV;
+ 
+ use crate::core::{
+-    DspState, InterruptState, MemSpace, MemoryMap, PowerState, RegionKind, interrupt,
++    ASSUMED_REGS, Assumed, DspState, InterruptState, MemSpace, MemoryMap, PowerState, RamPages,
++    RegionKind, interrupt,
+     jit_read_accu24, jit_read_ssh, jit_rnd56, jit_update_rn, jit_write_mem, jit_write_sp,
+     jit_write_ssh, jit_write_ssh_tos, jit_write_ssl, reg, sr,
+ };
+@@ -61,6 +62,7 @@
+ const OFF_PC_ON_REP: i32 = offset_of!(DspState, pc_on_rep) as i32;
+ const OFF_REP_RESUME: i32 = offset_of!(DspState, rep_resume) as i32;
+ const OFF_PC_ADVANCE: i32 = offset_of!(DspState, pc_advance) as i32;
++const OFF_RETURNED: i32 = offset_of!(DspState, returned) as i32;
+ const OFF_MEM_WRITE_SINK: i32 = offset_of!(DspState, mem_write_sink) as i32;
+ const OFF_INTERRUPT_STATE: i32 = offset_of!(DspState, interrupts.state) as i32;
+ 
+@@ -385,6 +387,8 @@
+     /// Cycle count accumulated at compile time, flushed to `total_cycles`
+     /// Cranelift variable at return points and loop boundaries.
+     pending_cycles: i64,
++    /// On a DSP56000-family part, what the current instruction still costs.
++    family_cost: Option<i64>,
+     /// Everything `flush_pending_cycles` has moved into `total_cycles`.
+     cycles_flushed: i64,
+     /// `pending_cycles + cycles_flushed` when the current instruction began.
+@@ -467,6 +471,13 @@
+     loop_quantum: i32,
+     /// SR.SC when compilation started; the block ends where SC may change.
+     sc: bool,
++    /// Values the block is built for (`Assumed`), None once written or not
++    /// to be relied on; the ones used, and those a loop body then wrote.
++    assume: [Option<u32>; ASSUMED_REGS],
++    assume_used: u32,
++    assume_conflict: u32,
++    /// The RAM of a 16-bit map by page, if the engine has it.
++    pages: Option<&'a RamPages>,
+     /// The instruction being emitted wrote SR (`ends_block` must agree).
+     sr_written: bool,
+     /// Some instruction in the block stores to memory.
+@@ -573,6 +584,7 @@
+             promoted,
+             map,
+             pending_cycles: 0,
++            family_cost: None,
+             cycles_flushed: 0,
+             inst_cycles: 0,
+             inline_loops: 0,
+@@ -595,6 +607,10 @@
+             fault_arm_sites: 0,
+             loop_quantum: loops::INLINE_LOOP_QUANTUM,
+             sc: false,
++            assume: [None; ASSUMED_REGS],
++            assume_used: 0,
++            assume_conflict: 0,
++            pages: None,
+             sr_written: false,
+             stored: false,
+             read_ram: false,
+@@ -653,6 +669,57 @@
+         self.sc = sc;
+     }
+ 
++    /// Build the block for the values in `now`, except for the registers in
++    /// `skip`. The caller runs it only while `assumed()` holds.
++    pub fn set_assumed(&mut self, now: &Assumed, skip: u32) {
++        for (i, &v) in now.vals.iter().enumerate() {
++            self.assume[i] = (skip & (1 << i) == 0).then_some(v);
++        }
++    }
++
++    pub fn set_pages(&mut self, pages: Option<&'a RamPages>) {
++        self.pages = pages;
++    }
++
++    fn assumed_val(&mut self, i: usize) -> Option<u32> {
++        let v = self.assume[i]?;
++        self.assume_used |= 1 << i;
++        Some(v)
++    }
++
++    /// SR's mode bits, if the block is built for them.
++    pub(super) fn assumed_sr(&mut self) -> Option<u32> {
++        self.assumed_val(0)
++    }
++
++    /// SR.S1:S0 if known and one of the three scaling modes there are.
++    pub(super) fn assumed_scaling(&mut self) -> Option<u32> {
++        let s = (self.assumed_sr()? >> sr::S0) & 3;
++        (s != 3).then_some(s)
++    }
++
++    pub(super) fn assumed_m(&mut self, n: usize) -> Option<u32> {
++        self.assumed_val(1 + n)
++    }
++
++    pub(super) fn assumed_n(&mut self, n: usize) -> Option<u32> {
++        self.assumed_val(9 + n)
++    }
++
++    /// The block writes register `idx`: from here on it holds what it holds.
++    /// In a loop, code before this runs again after it.
++    pub(super) fn note_assumed_write(&mut self, idx: usize) {
++        let i = match idx {
++            _ if (reg::M0..reg::M0 + 8).contains(&idx) => 1 + idx - reg::M0,
++            _ if (reg::N0..reg::N0 + 8).contains(&idx) => 9 + idx - reg::N0,
++            _ => return,
++        };
++        self.assume[i] = None;
++        if self.scope_stack.len() > 1 {
++            self.assume_conflict |= self.assume_used & (1 << i);
++        }
++    }
++
+     /// Override the inline-loop preemption quantum for this block. Set from
+     /// the engine before emission; see `JitEngine::set_inline_loop_quantum`.
+     pub fn set_loop_quantum(&mut self, cycles: i32) {
+@@ -797,6 +864,7 @@
+     /// Emit IR for a single decoded instruction.
+     pub fn emit_instruction(&mut self, inst: &Instruction, pc: u32, next_word: u32) {
+         self.inst_cycles = self.pending_cycles + self.cycles_flushed;
++        self.begin_cost(pc);
+         self.cur_inst_pc = pc;
+         self.cur_decode_len = decode::instruction_length(inst);
+         match inst {
+@@ -1596,7 +1664,9 @@
+ 
+     /// Emit a return instruction and finalize the function.
+     /// Pops the entry scope and emits deferred loads in the entry pre-block.
+-    pub fn finalize_and_return(mut self, frontend_config: TargetFrontendConfig) {
++    /// Returns the `Assumed` registers relied on, and those a loop then
++    /// changed: with any of these the block must be built again without them.
++    pub fn finalize_and_return(mut self, frontend_config: TargetFrontendConfig) -> (u32, u32) {
+         // Flush any deferred flag computation before writing registers to memory.
+         self.flush_pending_flags();
+         // Finalize the current (instructions) block.
+@@ -1623,7 +1693,9 @@
+         }
+         self.builder.ins().jump(self.instructions_block, &[]);
+         self.builder.seal_block(self.instructions_block);
++        let assumed = (self.assume_used, self.assume_conflict);
+         self.builder.finalize(frontend_config);
++        assumed
+     }
+ 
+     /// Returns true if the instruction is a block terminator (branches,
+@@ -1999,6 +2071,7 @@
+                     // branch instruction would evaluate it.
+                     self.cur_inst_pc = pc;
+                     self.cur_decode_len = inst_len;
++                    self.begin_cost(pc);
+                     let taken = self.emit_skip_predicate(&inst);
+                     let merge_blk = self.builder.create_block();
+                     let fall_blk = self.builder.create_block();
+@@ -2040,6 +2113,9 @@
+                     break;
+                 }
+                 self.called_out = false;
++                if Self::writes_sr(&target) {
++                    self.assume[0] = None;
++                }
+                 self.emit_rep_inline(&inst, pc);
+                 self.loop_end = self.pending_cycles + self.cycles_flushed;
+                 // REP consumes itself (1 word) + the repeated instruction
+@@ -2201,9 +2277,16 @@
+         let v = self.builder.ins().iconst(types::I32, len as i64);
+         self.builder.def_var(self.inst_len, v);
+     }
+-    /// Add instruction cycle cost to the block's running total.
++    /// Add instruction cycle cost to the block's running total. The first
++    /// call for an instruction adds all of a DSP56000-family cost.
+     fn set_cycles(&mut self, n: i64) {
+-        self.pending_cycles += n;
++        self.pending_cycles += self.family_cost.as_mut().map_or(n, std::mem::take);
++    }
++
++    fn begin_cost(&mut self, pc: u32) {
++        self.family_cost = (self.map.addr_cut != 0)
++            .then(|| dsp56000_cycles(self.map.read_pram(pc)))
++            .flatten();
+     }
+ 
+     /// Flush compile-time accumulated cycles into the Cranelift `total_cycles`
+@@ -2663,3 +2746,47 @@
+         self.merge_conditional(&cond_state);
+     }
+ }
++
++/// Instruction cycles (two clocks) of a DSP56000-family part without wait
++/// states: DSP56000 Family Manual, tables A-6 to A-13. None: not listed.
++fn dsp56000_cycles(op: u32) -> Option<i64> {
++    let mode = (op >> 8) & 0x3F;
++    let extra = (matches!(mode >> 3, 5 | 7) || mode == 0x30 || mode == 0x34) as i64;
++    let ea = if (op >> 14) & 3 == 1 { extra } else { 0 };
++    Some(match op >> 16 {
++        0x10..=0x1F => 1 + extra,
++        0x40..=0x7F if op & 0x4000 != 0 => 1 + extra,
++        0x20.. => 1,
++        0x08 | 0x09 if op & 0x4000 == 0 => 1 + extra,
++        0x08 | 0x09 => match (op >> 6) & 3 {
++            0 => 1 + !(4..16).contains(&mode) as i64,
++            1 => 3 + extra,
++            _ if mode == 0x34 => 2,
++            _ => 2 + extra,
++        },
++        0x0A | 0x0B => match ((op >> 14) & 3, op & 0x80 != 0, op & 0x40 != 0) {
++            (3, true, _) => 2 + extra,
++            (3, false, true) => 2,
++            (3, false, false) => 3,
++            (_, true, _) => 3 + ea,
++            (_, false, _) => 2 + ea,
++        },
++        0x0C | 0x0D if op & 0xF000 == 0 => 2,
++        0x0E | 0x0F => 2,
++        0x04 if op & 0xE0 == 0xA0 => 1,
++        0x04 if op & 0xE000 == 0x4000 => 2,
++        0x05 => 1 + ea,
++        0x06 if op & 0x20 != 0 => 2 + ea,
++        0x06 => 3 + ea,
++        0x07 => 3 + ea,
++        0x00 if matches!(op & 0xFC, 0xB8 | 0xF8) => 1,
++        0x00 => match op {
++            0x000000 | 0x00008C => 1,
++            0x000004 | 0x00000C | 0x000084 => 2,
++            0x000006 => 4,
++            _ => return None,
++        },
++        0x01 if op & 0xFFF8F7 == 0x01D815 => 1,
++        _ => return None,
++    })
++}
+diff --git a/crates/emu/src/emit/regs.rs b/crates/emu/src/emit/regs.rs
+--- a/crates/emu/src/emit/regs.rs
++++ b/crates/emu/src/emit/regs.rs
+@@ -135,6 +135,7 @@
+                 self.builder.def_var(self.sm_needs_sat_var, zero);
+             }
+         }
++        self.note_assumed_write(idx);
+         let mask = REG_MASKS[idx];
+         let v = if mask != 0xFFFFFFFF && !self.masked_within(val, mask) {
+             let m = self.builder.ins().iconst(types::I32, mask as i64);
+@@ -250,9 +251,27 @@
+         }
+     }
+ 
++    /// Mn as address calculations take it, as `DspState::mn`.
++    pub(super) fn cut_mn(&mut self, mn: Value) -> Value {
++        if self.map.addr_cut == 0 {
++            return mn;
++        }
++        let low = self.builder.ins().band_imm_u(mn, 0xFFFF);
++        let is_linear =
++            self.builder
++                .ins()
++                .icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, low, 0xC000);
++        let linear = self
++            .builder
++            .ins()
++            .iconst(types::I32, REG_MASKS[reg::M0] as i64);
++        self.builder.ins().select(is_linear, linear, low)
++    }
++
+     /// Mn's buffer mask (smallest power of two holding M + 1), bit 31 set for
+     /// plain modulo: M in 1..=$7FFFFF, not the multiple wrap form.
+     fn agu_mode(&mut self, mn: Value) -> Value {
++        let mn = self.cut_mn(mn);
+         let m_minus_1 = self.builder.ins().iadd_imm_s(mn, -1);
+         let in_range = self
+             .builder
+@@ -666,6 +685,10 @@
+         let acc = if idx == reg::A { Accumulator::A } else { Accumulator::B };
+         let packed = self.load_acc(acc);
+         let sr = self.load_sr_mode();
++        if let Some(s) = self.assumed_scaling() {
++            let (raw, sr_new) = self.emit_limit(packed, sr, s);
++            return self.finish_read_accu24(raw, sr_new);
++        }
+         let scaled = self
+             .builder
+             .ins()
+@@ -680,52 +703,67 @@
+ 
+         self.builder.switch_to_block(fast_blk);
+         self.builder.seal_block(fast_blk);
+-        let top = self.builder.ins().ushr_imm_u(packed, 47);
++        let (raw, sr_fast) = self.emit_limit(packed, sr, 0);
++        self.builder
++            .ins()
++            .jump(merge_blk, &[BlockArg::Value(raw), BlockArg::Value(sr_fast)]);
++
++        self.builder.switch_to_block(slow_blk);
++        self.builder.seal_block(slow_blk);
++        let (raw_slow, sr_slow) = self.emit_call_read_accu24(acc, sr);
++        self.builder.ins().jump(
++            merge_blk,
++            &[BlockArg::Value(raw_slow), BlockArg::Value(sr_slow)],
++        );
++
++        self.builder.switch_to_block(merge_blk);
++        self.builder.seal_block(merge_blk);
++        let raw = self.builder.block_params(merge_blk)[0];
++        let sr_new = self.builder.block_params(merge_blk)[1];
++        self.finish_read_accu24(raw, sr_new)
++    }
++
++    /// `jit_read_accu24` on a packed accumulator in scaling mode `s` (SR.S1:S0,
++    /// not 3): its return value and the new SR.
++    fn emit_limit(&mut self, packed: Value, sr: Value, s: u32) -> (Value, Value) {
++        // Scaling down moves every bit looked at up by one, scaling up down.
++        let by = [0i64, 1, -1][s as usize];
++        let width = 9 - by;
++        let ones = (1i64 << width) - 1;
++        let top = self.builder.ins().ushr_imm_u(packed, 47 + by);
+         let top = self.builder.ins().ireduce(types::I32, top);
+-        let top = self.builder.ins().band_imm_u(top, 0x1FF);
++        let top = self.builder.ins().band_imm_u(top, ones);
+         let top1 = self.builder.ins().iadd_imm_s(top, 1);
+-        let top1 = self.builder.ins().band_imm_u(top1, 0x1FF);
++        let top1 = self.builder.ins().band_imm_u(top1, ones);
+         let no_limit = self
+             .builder
+             .ins()
+             .icmp_imm_u(IntCC::UnsignedLessThan, top1, 2);
+-        let a1 = self.builder.ins().ushr_imm_u(packed, 24);
++        let a1 = self.builder.ins().ushr_imm_u(packed, 24 + by);
+         let a1 = self.builder.ins().ireduce(types::I32, a1);
+         let a1 = self.builder.ins().band_imm_u(a1, 0xFF_FFFF);
+-        let neg = self.builder.ins().ushr_imm_u(top, 8);
++        let neg = self.builder.ins().ushr_imm_u(top, width - 1);
+         let pos_rail = self.builder.ins().iconst(types::I32, 0x7F_FFFF);
+         let rail = self.builder.ins().iadd(pos_rail, neg);
+         let value = self.builder.ins().select(no_limit, a1, rail);
+         let no_limit = self.builder.ins().uextend(types::I32, no_limit);
+         let raw = self.builder.ins().ishl_imm_u(no_limit, 24);
+         let raw = self.builder.ins().bor(raw, value);
+-        // L when limited, S when bits 46 and 45 differ.
++        // L when limited, S when bits 46 and 45 (moved likewise) differ.
+         let limited = self.builder.ins().bxor_imm_u(no_limit, 1);
+         let l_bit = self.builder.ins().ishl_imm_u(limited, sr::L as i64);
+-        let s_pair = self.builder.ins().ushr_imm_u(packed, 45);
++        let s_pair = self.builder.ins().ushr_imm_u(packed, 45 + by);
+         let s_pair = self.builder.ins().ireduce(types::I32, s_pair);
+         let s_hi = self.builder.ins().ushr_imm_u(s_pair, 1);
+         let s_bit = self.builder.ins().bxor(s_pair, s_hi);
+         let s_bit = self.builder.ins().band_imm_u(s_bit, 1);
+         let s_bit = self.builder.ins().ishl_imm_u(s_bit, sr::S as i64);
+-        let sr_fast = self.builder.ins().bor(sr, l_bit);
+-        let sr_fast = self.builder.ins().bor(sr_fast, s_bit);
+-        self.builder
+-            .ins()
+-            .jump(merge_blk, &[BlockArg::Value(raw), BlockArg::Value(sr_fast)]);
+-
+-        self.builder.switch_to_block(slow_blk);
+-        self.builder.seal_block(slow_blk);
+-        let (raw_slow, sr_slow) = self.emit_call_read_accu24(acc, sr);
+-        self.builder.ins().jump(
+-            merge_blk,
+-            &[BlockArg::Value(raw_slow), BlockArg::Value(sr_slow)],
+-        );
++        let sr_new = self.builder.ins().bor(sr, l_bit);
++        let sr_new = self.builder.ins().bor(sr_new, s_bit);
++        (raw, sr_new)
++    }
+ 
+-        self.builder.switch_to_block(merge_blk);
+-        self.builder.seal_block(merge_blk);
+-        let raw = self.builder.block_params(merge_blk)[0];
+-        let sr_new = self.builder.block_params(merge_blk)[1];
++    fn finish_read_accu24(&mut self, raw: Value, sr_new: Value) -> (Value, Value) {
+         // Not store_reg: that would discard the pending flags.
+         self.builder.def_var(self.promoted.vars[reg::SR].unwrap(), sr_new);
+         self.promoted.valid[reg::SR] = true;
+diff --git a/crates/emu/src/emit/tests.rs b/crates/emu/src/emit/tests.rs
+--- a/crates/emu/src/emit/tests.rs
++++ b/crates/emu/src/emit/tests.rs
+@@ -245,3 +245,30 @@
+         assert_eq!(s.registers, want, "acc {b} {v:014x} sr {sr_val:06x}");
+     }
+ }
++
++/// Clocks from the DSP56000 Family Manual's timing tables, two to a cycle.
++#[test]
++fn test_dsp56000_cycles() {
++    for (op, clocks) in [
++        (0x000000, 2), // NOP
++        (0x0C0040, 4), // JMP $40
++        (0x0AF080, 6), // JMP $xxxx
++        (0x0BF080, 6), // JSR $xxxx
++        (0x0EA1C0, 4), // JEQ
++        (0x00000C, 4), // RTS
++        (0x0B0387, 6), // JSCLR #7,X:$3
++        (0x0AAE87, 6), // JCLR #7,X:$FFEE
++        (0x0AC806, 6), // JCLR #6,A0
++        (0x0A0327, 4), // BSET #7,X:$3
++        (0x062080, 6), // DO #$20
++        (0x0620A0, 4), // REP #$20
++        (0x077084, 8), // MOVEM X0,P:$xxxx
++        (0x084F2F, 2), // MOVEP X:$FFEF,B
++        (0x08F4A2, 4), // MOVEP #$xxxxxx,X:$FFE2
++        (0x5EF000, 4), // MOVE Y:$xxxx,A
++        (0x56F400, 4), // MOVE #$xxxxxx,A
++        (0x205900, 2), // MOVE (R1)+
++    ] {
++        assert_eq!(dsp56000_cycles(op), Some(clocks / 2), "{op:06x}");
++    }
++}
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -13,7 +13,10 @@
+ use cranelift_jit::{JITBuilder, JITModule};
+ use cranelift_module::Module;
+ 
+-use crate::core::{DspState, InterruptState, MemoryMap, PowerState, REG_MASKS, RunExit, reg, sr};
++use crate::core::{
++    ASSUMED_REGS, Assumed, DspState, InterruptState, MemSpace, MemoryMap, PowerState, REG_MASKS,
++    RamPages, RunExit, reg, sr,
++};
+ use crate::emit::Emitter;
+ use dsp56300_core::{Instruction, decode, mask_pc};
+ 
+@@ -40,6 +43,8 @@
+     generation: u32,
+     /// Compiled for SR.SC set; the run loop evicts it when SC differs.
+     sc: bool,
++    /// The register values it was built for; evicted likewise.
++    assumed: Assumed,
+     /// The block ended on the instruction cap, not on a terminator or a DO
+     /// boundary. Its successor dispatch exists only because of the cap.
+     ends_open: bool,
+@@ -418,6 +423,10 @@
+     /// Translations kept past invalidation, keyed by the code itself.
+     /// Key: (start_pc, stop_pc, SR.SC) -> candidates (the words translated, function).
+     translations: HashMap<(u32, u32, bool), Vec<Translation>>,
++    /// By PC, how often each assumed register turned out to have changed.
++    broken: HashMap<u32, [u8; ASSUMED_REGS]>,
++    /// `RamPages` of the map, for maps that use it. Compiled code points here.
++    pages: Option<Box<RamPages>>,
+     /// Total candidates held, so the cache can be bounded.
+     translation_count: usize,
+     /// Inline-loop preemption quantum baked into the blocks this engine
+@@ -483,7 +492,11 @@
+ /// A retained translation: the words it was compiled from, the function,
+ /// and whether the block ended at the instruction cap rather than at a
+ /// terminator.
+-type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool, Option<u32>, Option<u32>, bool, bool);
++type Translation = (Box<[u32]>, CompiledFn, bool, bool, bool, Option<u32>, Option<u32>, bool, bool, Assumed);
++
++/// Blocks at one PC that failed on the same register before the engine stops
++/// building that PC's blocks for its value.
++const MAX_BROKEN: u8 = 8;
+ 
+ /// Whether PRAM still holds `words` starting at `start_pc`. Two translations
+ /// of a range are interchangeable exactly when its words are unchanged, so
+@@ -526,6 +539,8 @@
+             pram_size,
+             block_profile: None,
+             translations: HashMap::new(),
++            broken: HashMap::new(),
++            pages: None,
+             translation_count: 0,
+             loop_quantum: crate::emit::INLINE_LOOP_QUANTUM,
+             split_mask: false,
+@@ -590,7 +605,7 @@
+         start_pc: u32,
+     ) -> (unsafe fn(*mut DspState) -> i32, u32) {
+         self.compile_sc = state.sc_mode();
+-        let block = self.compile_block(start_pc, u32::MAX, 0, &state.map, None);
++        let block = self.compile_block(start_pc, u32::MAX, 0, &state.map, None, None);
+         (block.func, block.end_pc)
+     }
+ 
+@@ -623,14 +638,14 @@
+     #[doc(hidden)]
+     pub fn block_cycle_bound(&mut self, state: &DspState, start_pc: u32) -> Option<u32> {
+         self.compile_sc = state.sc_mode();
+-        self.compile_block(start_pc, u32::MAX, 0, &state.map, None).max_cycles
++        self.compile_block(start_pc, u32::MAX, 0, &state.map, None, None).max_cycles
+     }
+ 
+     /// The tail bound `compile_block` records for the block at `start_pc`.
+     #[doc(hidden)]
+     pub fn block_tail_bound(&mut self, state: &DspState, start_pc: u32) -> Option<u32> {
+         self.compile_sc = state.sc_mode();
+-        self.compile_block(start_pc, u32::MAX, 0, &state.map, None).tail_cycles
++        self.compile_block(start_pc, u32::MAX, 0, &state.map, None, None).tail_cycles
+     }
+ 
+     /// Instruction cap for the blocks this engine compiles; the bench
+@@ -706,10 +721,12 @@
+         // is about to be freed.
+         self.translations.clear();
+         self.translation_count = 0;
++        self.broken.clear();
+         self.stats.retained = 0;
+         if let Some(old) = self.module.replace(Self::new_module()) {
+             unsafe { old.free_memory() };
+         }
++        self.pages = None;
+     }
+ 
+     /// Invalidate block cache only, keeping the instruction cache and
+@@ -1084,13 +1101,20 @@
+         generation: u32,
+         sc: bool,
+         map: &MemoryMap,
++        regs: &[u32; reg::COUNT],
+     ) -> CompiledBlock {
+         self.compile_sc = sc;
++        let skip = self.broken.get(&start_pc).map_or(0, |n| {
++            (0..ASSUMED_REGS).fold(0, |m, i| m | (((n[i] >= MAX_BROKEN) as u32) << i))
++        });
+         if let Some(candidates) = self.translations.get(&(start_pc, stop_pc, sc)) {
+-            for (words, func, ends_open, no_stores, reads_ram, max_cycles, tail_cycles, first_callback, later_callback) in
++            for (words, func, ends_open, no_stores, reads_ram, max_cycles, tail_cycles, first_callback, later_callback, assumed) in
+                 candidates
+             {
+-                if pram_matches(map, start_pc, words) {
++                if assumed.used & skip == 0
++                    && assumed.broken(regs) == 0
++                    && pram_matches(map, start_pc, words)
++                {
+                     self.stats.cache_hits += 1;
+                     return CompiledBlock {
+                         func: *func,
+@@ -1104,13 +1128,16 @@
+                         tail_cycles: *tail_cycles,
+                         first_callback: *first_callback,
+                         later_callback: *later_callback,
++                        assumed: *assumed,
+                     };
+                 }
+             }
+         }
+ 
+         let t0 = std::time::Instant::now();
+-        let block = self.compile_block(start_pc, stop_pc, generation, map, self.join_at(start_pc));
++        let now = Assumed::current(regs);
++        let join = self.join_at(start_pc);
++        let block = self.compile_block(start_pc, stop_pc, generation, map, join, Some((&now, skip)));
+         let dt = t0.elapsed().as_nanos() as u64;
+         self.stats.compiles += 1;
+         self.stats.compile_ns += dt;
+@@ -1133,6 +1160,7 @@
+                 block.tail_cycles,
+                 block.first_callback,
+                 block.later_callback,
++                block.assumed,
+             ));
+         self.translation_count += 1;
+         self.stats.retained = self.translation_count as u64;
+@@ -1167,7 +1195,13 @@
+         generation: u32,
+         map: &MemoryMap,
+         join: Option<u32>,
++        build_for: Option<(&Assumed, u32)>,
+     ) -> CompiledBlock {
++        if self.pages.is_none() && [MemSpace::X, MemSpace::Y].iter().any(|&s| map.wants_pages(s)) {
++            self.pages = Some(Box::new(RamPages::new(map)));
++        }
++        let mut skip = build_for.map_or(0, |(_, skip)| skip);
++        let mut used;
+         let mut end_pc;
+         let mut ends_open;
+         let mut no_stores;
+@@ -1195,6 +1229,10 @@
+             emitter.set_split_mask(self.split_mask);
+             emitter.set_sc(self.compile_sc);
+             emitter.set_split_before(split);
++            emitter.set_pages(self.pages.as_deref());
++            if let Some((now, _)) = build_for {
++                emitter.set_assumed(now, skip);
++            }
+             (end_pc, ends_open) = emitter.emit_block(start_pc, self.max_block_len, stop_pc);
+             no_stores = !emitter.stored();
+             reads_ram = emitter.read_ram();
+@@ -1205,16 +1243,21 @@
+             // outside, so it starts a block: compile again, cut before the
+             // first such instruction that is not the block's first.
+             let cut = emitter.callback_pcs.iter().copied().find(|&p| p > start_pc);
++            let conflict;
+             let frontend_config = self.module.as_ref().unwrap().isa().frontend_config();
+-            emitter.finalize_and_return(frontend_config);
+-            if cut.is_some() && cut != split {
++            (used, conflict) = emitter.finalize_and_return(frontend_config);
++            if (cut.is_some() && cut != split) || conflict != 0 {
+                 self.ctx.clear();
+-                split = cut;
++                skip |= conflict;
++                split = cut.or(split);
+                 continue;
+             }
+             break;
+         }
+         self.stats.emit_ns += t_emit.elapsed().as_nanos() as u64;
++        if let Some(pages) = self.pages.as_mut() {
++            pages.hold_code(start_pc, end_pc.max(start_pc + 1));
++        }
+ 
+         let label = format!("dsp_block_{:04x}_{:04x}", start_pc, end_pc);
+         let func = self.finalize_function(&label);
+@@ -1230,6 +1273,21 @@
+             tail_cycles,
+             first_callback,
+             later_callback,
++            assumed: Assumed {
++                used,
++                vals: build_for.map_or([0; ASSUMED_REGS], |(now, _)| now.vals),
++            },
++        }
++    }
++
++    /// The block at `pc` relied on registers (a bit each) that have changed.
++    #[cold]
++    fn note_broken(&mut self, pc: u32, bits: u32) {
++        let counts = self.broken.entry(pc).or_default();
++        for (i, n) in counts.iter_mut().enumerate() {
++            if bits & (1 << i) != 0 {
++                *n = n.saturating_add(1);
++            }
+         }
+     }
+ 
+@@ -1507,6 +1565,7 @@
+             tail_cycles: Some(0),
+             first_callback: false,
+             later_callback: true,
++            assumed: Assumed::default(),
+         }
+     }
+ 
+@@ -1530,11 +1589,49 @@
+     #[inline(always)]
+     fn take_interrupts(&mut self, jit: &mut JitEngine) {
+         if !self.interrupts_idle() {
++            if self.map.addr_cut != 0 && self.run_fast_vector(jit) {
++                return;
++            }
+             self.publish(jit);
+             self.process_pending_interrupts_slow();
+         }
+     }
+ 
++    /// Run a fast interrupt of MOVEPs, NOPs and address updates (a MOVE of
++    /// only an (Rn)+ or the like) whole, on a DSP56000-family
++    /// part: nothing in it can see the steps of the interrupt pipeline.
++    /// False when what is due is something else.
++    fn run_fast_vector(&mut self, jit: &mut JitEngine) -> bool {
++        if self.interrupts.state != InterruptState::None
++            || self.loop_rep
++            || self.power_state != PowerState::Normal
++        {
++            return false;
++        }
++        let Some(idx) = self.arbitrate() else { return false };
++        self.publish(jit);
++        let vba = self.registers[reg::VBA] & 0xFFFF00;
++        let vector = vba | crate::core::interrupt::vector_addr(idx) as u32;
++        let words = [self.read_vector(vector), self.read_vector(vector + 1)];
++        if words.iter().any(|&w| w != 0 && w & 0xFE0000 != 0x080000 && w & 0xFFE0FF != 0x204000) {
++            return false;
++        }
++        let first = jit.get_or_compile_instruction(vector, words[0], words[1], self.sc_mode(), &self.map);
++        let second = jit.get_or_compile_instruction(vector + 1, words[1], 0, self.sc_mode(), &self.map);
++        if first.1 != 1 || second.1 != 1 {
++            return false;
++        }
++        self.interrupts.take(idx);
++        self.interrupts_taken[idx >> 6] |= 1 << (idx & 63);
++        self.idle = None;
++        for (func, _) in [first, second] {
++            let consumed = unsafe { func(self.publish(jit)) };
++            self.cycle_count += consumed as u32;
++            self.cycle_budget -= consumed;
++        }
++        true
++    }
++
+     /// The cycle count at the gate, from the embedder's clock: it and the
+     /// base change only between budgets.
+     fn gate_place(&mut self) {
+@@ -1621,6 +1718,15 @@
+             self.idle = None; // the host may have changed memory since the last run
+         }
+         self.exit_requested = false;
++        // Not take_interrupts(): one already in the pipeline moves on only
++        // with an instruction.
++        if self.map.addr_cut != 0
++            && self.power_state == PowerState::Normal
++            && self.cycle_budget > 0
++            && !self.interrupts_idle()
++        {
++            self.run_fast_vector(jit);
++        }
+         // A request raised between runs is arbitrated after the next
+         // instruction, as the core does, rather than after a whole block.
+         if self.interrupts.state == InterruptState::None && self.cycle_budget > 0 {
+@@ -1639,6 +1745,21 @@
+             }
+         }
+ 
++        // Where a poll went idle before, one pass from here shows whether it
++        // still does: the pass reads all the loop waits on.
++        if self.idle.is_none()
++            && self.idle_skip
++            && self.poll_head == Some(self.pc)
++            && self.interrupts.state == InterruptState::None
++        {
++            self.idle = self.poll_head;
++            self.idle_mark = self.cycle_count;
++            self.idle_ram = false;
++            self.idle_stored = false;
++            self.idle_regs = self.registers;
++            self.idle_top = self.stack_top();
++        }
++
+         while self.cycle_budget > 0 && !self.halt_requested {
+             // Past the gate only where the source stays masked: what it
+             // missed there is taken where the run resumes, as before.
+@@ -1756,9 +1877,12 @@
+             // Evict if dirty or if a DO loop boundary falls within the block.
+             // When stop_pc <= pc, the loop boundary is behind us (e.g. subroutine
+             // called from inside a DO loop) and doesn't affect this block.
++            let mut broken = 0;
+             let mut cached = if let Some(slot) = jit.cache.get_mut(pc as usize) {
+                 if let Some(block) = slot {
+-                    let needs_evict = (stop_pc > pc && stop_pc < block.end_pc)
++                    broken = block.assumed.broken(&self.registers);
++                    let needs_evict = broken != 0
++                        || (stop_pc > pc && stop_pc < block.end_pc)
+                         || block.sc != self.sc_mode()
+                         || (block.generation != self.pram_dirty.generation
+                             && self.pram_dirty.is_range_dirty(pc, block.end_pc));
+@@ -1772,6 +1896,9 @@
+             } else {
+                 None
+             };
++            if broken != 0 {
++                jit.note_broken(pc, broken);
++            }
+ 
+             // Time the compile path apart from the steady-state lookup: a
+             // program that pages overlays rebuilds tens of thousands of
+@@ -1805,6 +1932,7 @@
+                     self.pram_dirty.generation,
+                     self.sc_mode(),
+                     &self.map,
++                    &self.registers,
+                 );
+                 // The dirty bits are shared by every block covering these
+                 // words, so they can only be cleared once no cached block
+@@ -1863,6 +1991,10 @@
+                     None => self.loop_limit = lim - block.tail_cycles.unwrap_or(0) as i32,
+                     Some(_) => {}
+                 }
++            } else if self.map.addr_cut != 0 && block.max_cycles.is_none() {
++                // A DO loop takes interrupts between its instructions: end the
++                // pass that spends the budget, not whole quanta later.
++                self.loop_limit = self.cycle_budget - block.tail_cycles.unwrap_or(0) as i32;
+             }
+             jit.stats.block_entries += 1;
+             // Order matters: the REP and inlined-DO paths break at stop_pc
+@@ -1912,10 +2044,7 @@
+             // Only sequential fall-through from LA triggers the loop-back
+             // (pc_advance != 0); a branch landing on LA+1 does not. Matches
+             // hardware BRKcc, which jumps to LA+1 leaving the loop state live.
+-            if (self.registers[reg::SR] & (1 << sr::LF)) != 0
+-                && self.pc_advance != 0
+-                && self.pc == mask_pc(self.registers[reg::LA] + 1)
+-            {
++            if self.pass_ended() {
+                 self.registers[reg::LC] =
+                     self.registers[reg::LC].wrapping_sub(1) & REG_MASKS[reg::LC];
+                 if self.registers[reg::LC] == 0 && (self.registers[reg::SR] & (1 << sr::FV)) == 0 {
+@@ -1968,6 +2097,9 @@
+                         }
+                         self.cycle_budget = 0;
+                         self.exit_reason = RunExit::Idle;
++                        if self.map.addr_cut != 0 {
++                            self.poll_head = self.idle;
++                        }
+                         break;
+                     }
+                     self.idle = Some(self.pc);
+@@ -2523,6 +2655,44 @@
+         );
+     }
+ 
++    /// X:$100-$1FF is P:$100-$1FF on a 16-bit bus: a store there is inline
++    /// until code is compiled from the page, and then it still marks the code.
++    #[test]
++    fn test_store_into_shared_page_sees_code() {
++        use crate::core::{MemoryRegion, RegionKind};
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[0x00] = 0x446100; // move x0,x:(r1)
++        pram[0x01] = 0x0C0100; // jmp $100
++        pram[0x10] = 0x446000; // move x0,x:(r0)
++        pram[0x11] = 0x0C0100; // jmp $100
++        pram[0x100] = 0x000008; // inc a
++        pram[0x101] = 0x0C0010; // jmp $10
++        let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++        map.addr_cut = 0xFF_0000;
++        map.x_regions = vec![
++            MemoryRegion {
++                start: 0,
++                end: 0x100,
++                kind: RegionKind::Buffer { base: xram.as_mut_ptr(), offset: 0 },
++            },
++            MemoryRegion {
++                start: 0x100,
++                end: 0x200,
++                kind: RegionKind::Buffer { base: pram.as_mut_ptr(), offset: 0x100 },
++            },
++        ];
++        let mut s = DspState::new(map);
++        s.registers[reg::R0] = 0x100;
++        s.registers[reg::R0 + 1] = 0x1F0;
++        s.registers[reg::X0] = 0x00000A; // dec a
++        s.run(&mut jit, 400);
++        assert_eq!(pram[0x1F0], 0x00000A);
++        assert_eq!(s.registers[reg::A2], 0xFF, "the DEC stored over the INC never ran");
++    }
++
+     /// Polls x:$ffffc5 bit 0 with `prog` at P:0 for a 1M-cycle run while
+     /// the bit stays clear, then sets it. Returns the reads and A0.
+     fn run_idle_poll(prog: &[u32]) -> (u32, u32) {
+diff --git a/crates/emu/tests/blockdiff.rs b/crates/emu/tests/blockdiff.rs
+--- a/crates/emu/tests/blockdiff.rs
++++ b/crates/emu/tests/blockdiff.rs
+@@ -23,6 +23,8 @@
+ const PRAM: usize = 0x100;
+ const RAM: u32 = 0x100;
+ const EXT: u32 = 0x40_0000;
++/// Where the second RAM is on a 16-bit bus.
++const EXT16: u32 = 0x4000;
+ const WAIT: u32 = 0x000087;
+ 
+ struct Rng(u64);
+@@ -78,7 +80,8 @@
+     MemoryRegion { start, end, kind }
+ }
+ 
+-fn space(id: usize, ram: &mut [u32], ext: &mut [u32]) -> Vec<MemoryRegion> {
++fn space(id: usize, ram: &mut [u32], ext: &mut [u32], bus16: bool) -> Vec<MemoryRegion> {
++    let (at, end) = if bus16 { (EXT16, 0x1_0000) } else { (EXT, 0x100_0000) };
+     let cb = RegionKind::Callback {
+         opaque: id as *mut std::ffi::c_void,
+         read_fn: cb_read,
+@@ -90,9 +93,9 @@
+     };
+     vec![
+         region(0, RAM, buf(ram)),
+-        region(RAM, EXT, cb),
+-        region(EXT, EXT + RAM, buf(ext)),
+-        region(EXT + RAM, 0x100_0000, cb),
++        region(RAM, at, cb),
++        region(at, at + RAM, buf(ext)),
++        region(at + RAM, end, cb),
+     ]
+ }
+ 
+@@ -207,7 +210,7 @@
+     for (hi, mid) in [(reg::A2, reg::A1), (reg::B2, reg::B1)] {
+         match rng.n(4) {
+             0 => {
+-                regs[hi] = 0x7F + rng.n(2) * 0x81;
++                regs[hi] = 0x7F + rng.n(2);
+                 regs[mid] = 0xFF_0000 | rng.n(0x1_0000);
+             }
+             1 => {
+@@ -254,27 +257,29 @@
+     case: &([u32; reg::COUNT], Vec<u32>, Vec<u32>, Vec<u32>),
+     blocks: bool,
+ ) -> Option<Outcome> {
+-    execute_with(case, blocks, None)
++    execute_with(case, blocks, None, false, &[])
+ }
+ 
+ fn execute_limited(
+     case: &([u32; reg::COUNT], Vec<u32>, Vec<u32>, Vec<u32>),
+     limit: i32,
+ ) -> Option<Outcome> {
+-    execute_with(case, true, Some(limit))
++    execute_with(case, true, Some(limit), false, &[])
+ }
+ 
+ fn execute_with(
+     case: &([u32; reg::COUNT], Vec<u32>, Vec<u32>, Vec<u32>),
+     blocks: bool,
+     limit: Option<i32>,
++    bus16: bool,
++    again: &[[u32; reg::COUNT]],
+ ) -> Option<Outcome> {
+     let (regs, p, x, y) = case;
+     let (mut p, mut x, mut y) = (p.clone(), x.clone(), y.clone());
+     let (mut ex, mut ey) = (vec![0u32; RAM as usize], vec![0u32; RAM as usize]);
+     let map = MemoryMap {
+-        x_regions: space(1, &mut x, &mut ex),
+-        y_regions: space(2, &mut y, &mut ey),
++        x_regions: space(1, &mut x, &mut ex, bus16),
++        y_regions: space(2, &mut y, &mut ey, bus16),
+         p_regions: vec![region(
+             0,
+             PRAM as u32,
+@@ -283,6 +288,7 @@
+                 offset: 0,
+             },
+         )],
++        addr_cut: if bus16 { 0xFF_0000 } else { 0 },
+     };
+     let mut s = DspState::new(map);
+     s.registers = *regs;
+@@ -304,25 +310,33 @@
+             s.exit_requested = false;
+         }
+     };
+-    if blocks {
+-        let mut guard = 0;
+-        while s.power_state == PowerState::Normal {
+-            s.run(&mut jit, 10_000);
+-            halted(&mut s);
+-            guard += 1;
+-            if guard > 1000 {
+-                return None;
+-            }
++    for pass in 0..=again.len() {
++        if pass > 0 {
++            s.registers = again[pass - 1];
++            s.pc = 0;
++            s.power_state = PowerState::Normal;
+         }
+-    } else {
+-        while s.pc != end {
+-            s.execute_one(&mut jit);
+-            halted(&mut s);
+-            if s.cycle_count > 100_000 {
+-                return None;
++        if blocks {
++            let mut guard = 0;
++            while s.power_state == PowerState::Normal {
++                s.run(&mut jit, 10_000);
++                halted(&mut s);
++                guard += 1;
++                if guard > 1000 {
++                    return None;
++                }
++            }
++        } else {
++            let start = s.cycle_count;
++            while s.pc != end {
++                s.execute_one(&mut jit);
++                halted(&mut s);
++                if s.cycle_count - start > 100_000 {
++                    return None;
++                }
+             }
++            s.execute_one(&mut jit); // the WAIT, as run() executes it
+         }
+-        s.execute_one(&mut jit); // the WAIT, as run() executes it
+     }
+     let mut mem = x.clone();
+     mem.extend(&y);
+@@ -338,12 +352,25 @@
+     })
+ }
+ 
+-fn check(seed: u64, iters: u64) {
++/// `passes` more runs of each program follow on the same engine, with other
++/// registers: what a block was built for must not outlive them.
++fn check(seed: u64, iters: u64, bus16: bool, passes: usize) {
+     let mut rng = Rng(seed);
+     let mut ran = 0;
+     for i in 0..iters {
+-        let case = gen_case(&mut rng);
+-        let (Some(step), Some(block)) = (execute(&case, false), execute(&case, true)) else {
++        let mut case = gen_case(&mut rng);
++        let mut again: Vec<_> = (0..passes).map(|_| gen_case(&mut rng).0).collect();
++        if bus16 {
++            for regs in again.iter_mut().chain([&mut case.0]) {
++                for r in &mut regs[reg::R0..reg::R0 + 8] {
++                    if *r >= EXT && *r < EXT + RAM {
++                        *r = EXT16 + *r - EXT;
++                    }
++                }
++            }
++        }
++        let run = |blocks| execute_with(&case, blocks, None, bus16, &again);
++        let (Some(step), Some(block)) = (run(false), run(true)) else {
+             continue;
+         };
+         ran += 1;
+@@ -378,7 +405,17 @@
+         .ok()
+         .and_then(|v| v.parse().ok())
+         .unwrap_or(0x0bd1_ff00);
+-    check(seed, iters);
++    check(seed, iters, false, 0);
++    check(seed, iters, true, 0);
++    check(seed, iters / 4, false, 12);
++    check(seed, iters / 4, true, 12);
++}
++
++/// The flags of a block's last instruction are computed as the block is
++/// closed, for the scaling mode it was built for like the rest.
++#[test]
++fn flags_at_a_block_end_follow_the_mode() {
++    check(12, 4, true, 12);
+ }
+ 
+ /// A callback inside an inlined DO or REP loop sees each pass's own clock.
+@@ -414,6 +451,7 @@
+         x_regions: vec![region(0, RAM, RegionKind::Buffer { base: x.as_mut_ptr(), offset: 0 })],
+         y_regions: vec![region(0, RAM, RegionKind::Buffer { base: y.as_mut_ptr(), offset: 0 })],
+         p_regions: vec![region(0, PRAM as u32, RegionKind::Buffer { base: p.as_mut_ptr(), offset: 0 })],
++        addr_cut: 0,
+     };
+     let mut s = DspState::new(map);
+     for i in 0..8 {
+diff --git a/crates/emu/tests/emu/agu.rs b/crates/emu/tests/emu/agu.rs
+--- a/crates/emu/tests/emu/agu.rs
++++ b/crates/emu/tests/emu/agu.rs
+@@ -75,6 +75,29 @@
+ }
+ 
+ #[test]
++fn test_modulo_whole_blocks_move_to_another_buffer() {
++    // Nn a multiple of the block size: the same place in a buffer that many
++    // blocks on, or back with (Rn)-Nn.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++    for (m, start, n) in [
++        (31, 0x101, 32),
++        (31, 0x101, -32),
++        (31, 0x101, 64),
++        (31, 0x101, -96),
++        (4, 0x102, 8),
++        (4, 0x102, -8),
++    ] {
++        s.registers[reg::M0] = m;
++        s.registers[reg::R0] = start;
++        s.update_rn(0, n);
++        assert_eq!(s.registers[reg::R0] as i32, start as i32 + n, "M={m} N={n}");
++    }
++}
++
++#[test]
+ fn test_modulo_large_negative_modifier() {
+     // Modifier < -bufsize -> exercises the negative reduction loop
+     let mut xram = [0u32; XRAM_SIZE];
+@@ -1018,6 +1041,9 @@
+             -modulus - 1,
+             3 * modulus,
+             -3 * modulus,
++            32,
++            -32,
++            -64,
+             0x7FFFFF,
+             -0x800000,
+         ];
+diff --git a/crates/emu/tests/emu/infra.rs b/crates/emu/tests/emu/infra.rs
+--- a/crates/emu/tests/emu/infra.rs
++++ b/crates/emu/tests/emu/infra.rs
+@@ -1096,6 +1096,7 @@
+                 offset: 0,
+             },
+         }],
++        addr_cut: 0,
+     };
+     let mut s = DspState::new(map);
+     // PM1 Y read: w=1 (read), bit14=1 (Y space), mode 4 R0
+@@ -1132,6 +1133,7 @@
+                 offset: 0,
+             },
+         }],
++        addr_cut: 0,
+     };
+     let mut s = DspState::new(map);
+     // PM0 Y: 0x09A000 -- d=B, Y space, mode4 R0, NOP ALU
+@@ -3699,3 +3701,223 @@
+     let (without, _) = run(false);
+     assert_eq!(without, 0, "never proved without keep_idle");
+ }
++
++#[test]
++fn test_call_as_the_last_instruction_of_a_do_loop() {
++    // DO #3,$5 ; NOP ; JSR $20 ends the loop ; JMP $6 ; $20: MOVE (R0)+ ; RTS
++    // Only a DSP56000-family part goes round again when the call returns.
++    for (cut, passes, sp) in [(0xff0000, 3, 0), (0, 1, 2)] {
++        for step_below in [0, i32::MAX] {
++            let mut xram = [0u32; XRAM_SIZE];
++            let mut yram = [0u32; YRAM_SIZE];
++            let mut pram = [0u32; PRAM_SIZE];
++            for (i, w) in [0x060380, 0x000005, 0, 0, 0x0bf080, 0x000020, 0x0c0006].into_iter().enumerate() {
++                pram[i] = w;
++            }
++            pram[0x20] = 0x205800;
++            pram[0x21] = 0x00000c;
++            let mut jit = JitEngine::new(PRAM_SIZE);
++            let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++            map.addr_cut = cut;
++            let mut s = DspState::new(map);
++            s.step_below = step_below;
++            s.run(&mut jit, 200);
++            assert_eq!(s.registers[reg::R0], passes, "cut {cut:x} step {step_below}");
++            assert_eq!(s.registers[reg::SP] & 0xf, sp, "cut {cut:x} step {step_below}");
++        }
++    }
++}
++
++#[test]
++fn test_fast_vector_of_moveps_on_a_dsp56000() {
++    // $0: NOP ; JMP $0. MOVEP Y:(R7)+,X:$FFEF ; NOP at vector $10, and
++    // MOVEP X:$FFEF,X:(R3)+ ; MOVE (R3)+ at vector $C.
++    for level in [false, true] {
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[1] = 0x0c0000;
++        pram[0x10] = 0x08dfef;
++        pram[0xc] = 0x085baf;
++        pram[0xd] = 0x205b00;
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++        map.addr_cut = 0xff0000;
++        let mut s = DspState::new(map);
++        s.registers[reg::SR] = 0;
++        s.run(&mut jit, 20);
++        assert_eq!(s.registers[reg::R7], 0);
++        for n in 1..4 {
++            s.interrupts.raise(0x10 / 2, 0, level);
++            s.run(&mut jit, 1);
++            s.interrupts.lower(0x10 / 2);
++            s.run(&mut jit, 50);
++            assert_eq!(s.registers[reg::R7], n, "level {level}");
++            s.interrupts.raise(0xc / 2, 0, level);
++            s.run(&mut jit, 1);
++            s.interrupts.lower(0xc / 2);
++            s.run(&mut jit, 50);
++            assert_eq!(s.registers[reg::R3], 2 * n, "level {level}");
++            assert!(s.pc <= 1);
++            assert_eq!(s.registers[reg::SP] & 0xf, 0);
++            assert_eq!(s.registers[reg::SR] & 0x300, 0);
++        }
++    }
++}
++
++#[test]
++fn test_a_long_do_loop_ends_its_run_with_the_budget_on_a_dsp56000() {
++    // DO #200,$3 ; NOP ; MOVE (R0)+ ; JMP $4
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..5].copy_from_slice(&[0x06c880, 0x000003, 0, 0x205800, 0x0c0004]);
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++    map.addr_cut = 0xff0000;
++    let mut s = DspState::new(map);
++    s.budget_absolute = true;
++    for _ in 0..20 {
++        let before = s.cycle_count;
++        s.run(&mut jit, 40);
++        let ran = s.cycle_count - before;
++        assert!((40..56).contains(&ran), "ran {ran}");
++    }
++    assert_eq!(s.registers[reg::R0], 200);
++    assert_eq!(s.registers[reg::SP] & 0xf, 0);
++}
++
++#[test]
++fn test_a_vector_across_short_runs_on_a_dsp56000() {
++    // $0: NOP ; JMP $0. Vector $A: CLR A ; MOVE (R1)+, then MOVE (R0)+, which
++    // only a lost return from the vector reaches.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[1] = 0x0c0000;
++    pram[0xa] = 0x200013;
++    pram[0xb] = 0x205900;
++    pram[0xc] = 0x205800;
++    pram[0xd] = 0x205800;
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++    map.addr_cut = 0xff0000;
++    let mut s = DspState::new(map);
++    s.budget_absolute = true;
++    s.registers[reg::SR] = 0;
++    for _ in 0..8 {
++        s.registers[reg::R1] = 0;
++        s.interrupts.raise(0xa / 2, 0, false);
++        for _ in 0..30 {
++            s.run(&mut jit, 1);
++        }
++        assert_eq!(s.registers[reg::R1], 1);
++        assert_eq!(s.registers[reg::R0], 0);
++        assert!(s.pc <= 1, "pc {:x}", s.pc);
++        s.run(&mut jit, 3); // another phase of the loop
++    }
++}
++
++#[test]
++fn test_a_poll_found_idle_before_takes_one_pass_on_a_dsp56000() {
++    // $0: MOVE X:$20,A ; TST A ; JEQ $0 ; MOVE (R0)+ ; JMP $4. MOVE (R7)+ at vector $10.
++    let mut xram = [0u32; XRAM_SIZE];
++    let mut yram = [0u32; YRAM_SIZE];
++    let mut pram = [0u32; PRAM_SIZE];
++    pram[..5].copy_from_slice(&[0x56a000, 0x200003, 0x0ea000, 0x205800, 0x0c0004]);
++    pram[0x10] = 0x205f00;
++    let x: *mut u32 = xram.as_mut_ptr();
++    let mut jit = JitEngine::new(PRAM_SIZE);
++    let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++    map.addr_cut = 0xff0000;
++    let mut s = DspState::new(map);
++    s.budget_absolute = true;
++    s.registers[reg::SR] = 0;
++    s.run(&mut jit, 1000);
++    let first = jit.stats.block_entries;
++    for n in 1..4 {
++        // An interrupt between the runs changes a register the loop keeps.
++        s.interrupts.raise(0x10 / 2, 0, false);
++        let before = jit.stats.block_entries;
++        s.run(&mut jit, 1000);
++        assert_eq!(s.registers[reg::R7], n);
++        assert!(jit.stats.block_entries - before < first);
++        assert_eq!(s.registers[reg::R0], 0);
++    }
++    unsafe { *x.add(0x20) = 1 };
++    s.run(&mut jit, 1000);
++    assert_eq!(s.registers[reg::R0], 1, "the pass reads the cell again");
++}
++
++#[test]
++fn test_wait_wakes_for_a_second_fast_interrupt_on_a_dsp56000() {
++    // WAIT ; MOVE (R0)+ ; JMP $2, with two one-word vectors due at once.
++    for step_below in [0, i32::MAX] {
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[0] = 0x000086;
++        pram[1] = 0x205800;
++        pram[2] = 0x0c0002;
++        pram[0xc] = 0x205b00;
++        pram[0x10] = 0x205f00;
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++        map.addr_cut = 0xff0000;
++        let mut s = DspState::new(map);
++        s.step_below = step_below;
++        s.registers[reg::SR] = 0;
++        s.interrupts.raise(0xc / 2, 0, false);
++        s.interrupts.raise(0x10 / 2, 0, false);
++        s.run(&mut jit, 200);
++        assert_eq!((s.registers[reg::R3], s.registers[reg::R7]), (1, 1));
++        assert_eq!(s.registers[reg::R0], 1, "step {step_below}");
++    }
++}
++
++#[test]
++fn test_a_skip_costs_the_same_in_a_block_on_a_dsp56000() {
++    // NOP ; JCLR #0,X:$3,$4 ; MOVE (R1)+ ; MOVE (R0)+ ; JMP $0: 7 cycles, and the skipped move one.
++    for bit in [0, 1] {
++        for step_below in [0, i32::MAX] {
++            let mut xram = [0u32; XRAM_SIZE];
++            let mut yram = [0u32; YRAM_SIZE];
++            let mut pram = [0u32; PRAM_SIZE];
++            for (i, w) in [0, 0x0a0380, 4, 0x205900, 0x205800, 0x0c0000].into_iter().enumerate() {
++                pram[i] = w;
++            }
++            xram[3] = bit;
++            let mut jit = JitEngine::new(PRAM_SIZE);
++            let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++            map.addr_cut = 0xff0000;
++            let mut s = DspState::new(map);
++            s.step_below = step_below;
++            s.run(&mut jit, 8000);
++            let want = 8000 / (7 + bit);
++            assert!(s.registers[reg::R0].abs_diff(want) <= 1, "{} bit {bit} step {step_below}", s.registers[reg::R0]);
++        }
++    }
++}
++
++#[test]
++fn test_a_skip_costs_the_same_in_a_do_loop_on_a_dsp56000() {
++    // DO #100,$6 ; JCLR #0,X:$3,$5 ; MOVE (R1)+ ; MOVE (R0)+ ; NOP ; JMP $0
++    for bit in [0, 1] {
++        for step_below in [0, i32::MAX] {
++            let mut xram = [0u32; XRAM_SIZE];
++            let mut yram = [0u32; YRAM_SIZE];
++            let mut pram = [0u32; PRAM_SIZE];
++            let code = [0x066480, 6, 0x0a0380, 5, 0x205900, 0x205800, 0, 0x0c0000];
++            pram[..code.len()].copy_from_slice(&code);
++            xram[3] = bit;
++            let mut jit = JitEngine::new(PRAM_SIZE);
++            let mut map = MemoryMap::test(&mut xram, &mut yram, &mut pram);
++            map.addr_cut = 0xff0000;
++            let mut s = DspState::new(map);
++            s.step_below = step_below;
++            s.run(&mut jit, 50500);
++            let want = 50500 * 100 / (505 + 100 * bit);
++            assert!(s.registers[reg::R0].abs_diff(want) <= 100, "{} bit {bit} step {step_below}", s.registers[reg::R0]);
++        }
++    }
++}
+diff --git a/crates/emu-ffi/include/dsp56300.h b/crates/emu-ffi/include/dsp56300.h
+--- a/crates/emu-ffi/include/dsp56300.h
++++ b/crates/emu-ffi/include/dsp56300.h
+@@ -304,6 +304,33 @@
+ void dsp56300_set_refill(Dsp56300Jit *dsp, int32_t (*func)(void*), void *opaque);
+ 
+ /**
++ * Set the function the RESET instruction calls, with `opaque`. A memory
++ * callback's rules apply to it.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_set_reset_hook(Dsp56300Jit *dsp, void (*func)(void*), void *opaque);
++
++/**
++ * Give the memory only the address bits in `mask`; registers keep all 24.
++ * Not while the core runs. Drops the compiled code.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`.
++ */
++void dsp56300_set_address_bus(Dsp56300Jit *dsp, uint32_t mask);
++
++/**
++ * Rank interrupts of one priority level: the `n` vector byte offsets at
++ * `vectors`, highest first. The rest rank below them, lowest vector first.
++ *
++ * # Safety
++ * `dsp` must be a valid pointer to a `DspJit`; `vectors` must hold `n` bytes.
++ */
++void dsp56300_set_interrupt_order(Dsp56300Jit *dsp, const uint8_t *vectors, uint32_t n);
++
++/**
+  * Check if a halt has been requested.
+  *
+  * # Safety
+diff --git a/crates/emu-ffi/src/lib.rs b/crates/emu-ffi/src/lib.rs
+--- a/crates/emu-ffi/src/lib.rs
++++ b/crates/emu-ffi/src/lib.rs
+@@ -170,6 +170,7 @@
+         x_regions: unsafe { convert_regions(m.x_regions, m.x_count) },
+         y_regions: unsafe { convert_regions(m.y_regions, m.y_count) },
+         p_regions: unsafe { convert_regions(m.p_regions, m.p_count) },
++        addr_cut: 0,
+     }
+ }
+ 
+@@ -317,6 +318,8 @@
+     let dsp = unsafe { &mut *dsp };
+     let map = std::mem::take(&mut dsp.state.map);
+     let refill = dsp.state.refill;
++    let reset_hook = dsp.state.reset_hook;
++    let order = dsp.state.interrupts.order;
+     let idle_skip = dsp.state.idle_skip;
+     let step_below = dsp.state.step_below;
+     let budget_absolute = dsp.state.budget_absolute;
+@@ -331,6 +334,8 @@
+     dsp.state.keep_idle = keep_idle;
+     dsp.state.idle_report = idle_report;
+     dsp.state.refill = refill;
++    dsp.state.reset_hook = reset_hook;
++    dsp.state.interrupts.order = order;
+     dsp.state.idle_skip = idle_skip;
+     dsp.state.step_below = step_below;
+     dsp.state.budget_absolute = budget_absolute;
+@@ -394,6 +399,53 @@
+     state.refill = func.map(|func| dsp56300_emu::core::Refill { func, opaque });
+ }
+ 
++/// Set the function the RESET instruction calls, with `opaque`. A memory
++/// callback's rules apply to it.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_reset_hook(
++    dsp: *mut DspJit,
++    func: Option<unsafe extern "C" fn(*mut std::ffi::c_void)>,
++    opaque: *mut std::ffi::c_void,
++) {
++    let state = unsafe { &mut *state_of(dsp) };
++    state.reset_hook = func.map(|func| dsp56300_emu::core::ResetHook { func, opaque });
++}
++
++/// Give the memory only the address bits in `mask`; registers keep all 24.
++/// Not while the core runs. Drops the compiled code.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_address_bus(dsp: *mut DspJit, mask: u32) {
++    assert!(unsafe { not_live(dsp) });
++    let dsp = unsafe { &mut *dsp };
++    dsp.state.map.addr_cut = !mask & 0xFF_FFFF;
++    dsp.jit.invalidate_cache();
++}
++
++/// Rank interrupts of one priority level: the `n` vector byte offsets at
++/// `vectors`, highest first. The rest rank below them, lowest vector first.
++///
++/// # Safety
++/// `dsp` must be a valid pointer to a `DspJit`; `vectors` must hold `n` bytes.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dsp56300_set_interrupt_order(
++    dsp: *mut DspJit,
++    vectors: *const u8,
++    n: u32,
++) {
++    let state = unsafe { &mut *state_of(dsp) };
++    state.interrupts.order.fill(u8::MAX);
++    for i in 0..n as usize {
++        let vector = unsafe { *vectors.add(i) };
++        state.interrupts.order[(vector / 2) as usize] = i as u8;
++    }
++}
++
+ /// Check if a halt has been requested.
+ ///
+ /// # Safety
+@@ -1288,6 +1340,111 @@
+             dsp56300_destroy(dsp);
+         }
+     }
++
++    #[test]
++    fn test_interrupt_order_breaks_ties_and_survives_a_reset() {
++        unsafe {
++            for (order, first) in [(&[][..], 0x0C), (&[0x20u8, 0x0C][..], 0x20)] {
++                let dsp = make_dsp();
++                dsp56300_set_interrupt_order(dsp, order.as_ptr(), order.len() as u32);
++                dsp56300_reset(dsp);
++                dsp56300_raise_interrupt(dsp, 0x0C, 1, true);
++                dsp56300_raise_interrupt(dsp, 0x20, 1, true);
++                // The reset mask is level 3.
++                (*dsp).state.registers[dsp56300_core::reg::SR] = 0;
++                dsp56300_step(dsp);
++                let mut out = [0u64; 2];
++                dsp56300_take_interrupts_taken(dsp, out.as_mut_ptr());
++                assert_eq!(out, [1 << (first / 2), 0]);
++                dsp56300_destroy(dsp);
++            }
++        }
++    }
++
++    #[test]
++    fn test_reset_instruction_calls_the_hook() {
++        unsafe extern "C" fn hook(opaque: *mut c_void) {
++            unsafe { *(opaque as *mut u32) += 1 };
++        }
++        unsafe {
++            let dsp = make_dsp();
++            let mut calls = 0u32;
++            dsp56300_set_reset_hook(dsp, Some(hook), &mut calls as *mut u32 as *mut c_void);
++            dsp56300_reset(dsp);
++            dsp56300_write_memory(dsp, CMemSpace::P, 0, 0x000084); // reset
++            dsp56300_write_memory(dsp, CMemSpace::P, 1, 0x0C0001); // jmp *
++            dsp56300_run(dsp, 100);
++            assert_eq!(calls, 1);
++            dsp56300_destroy(dsp);
++        }
++    }
++
++    /// With a 16-bit bus only the low half of Mn counts: junk above it does
++    /// not change a modulo buffer, and $xxFFFF is linear.
++    #[test]
++    fn test_address_mask_narrows_the_modifier() {
++        unsafe {
++            // (Mn, Rn before, Rn after three (Rn)+)
++            for (m, before, after) in [
++                (0x900003u32, 0x000006u32, 0x000005u32),
++                (0x00FFFF, 0x00FFFE, 0x010001),
++                (0x908003, 0x000006, 0x000005),
++                (0xFFFFFF, 0x000006, 0x000009),
++            ] {
++                for step in [false, true] {
++                    let dsp = make_dsp();
++                    dsp56300_set_address_bus(dsp, 0xFFFF);
++                    dsp56300_reset(dsp);
++                    for i in 0..3 {
++                        dsp56300_write_memory(dsp, CMemSpace::P, i, 0x56D800); // move x:(r0)+,a
++                    }
++                    dsp56300_write_memory(dsp, CMemSpace::P, 3, 0x0C0003); // jmp *
++                    (*dsp).state.registers[dsp56300_core::reg::M0] = m;
++                    (*dsp).state.registers[dsp56300_core::reg::R0] = before;
++                    if step {
++                        for _ in 0..3 {
++                            dsp56300_step(dsp);
++                        }
++                    } else {
++                        dsp56300_run(dsp, 100);
++                    }
++                    assert_eq!((*dsp).state.registers[dsp56300_core::reg::R0], after, "m {m:x}");
++                    assert_eq!((*dsp).state.registers[dsp56300_core::reg::M0], m);
++                    dsp56300_destroy(dsp);
++                }
++            }
++        }
++    }
++
++    /// High bits in an address register or an absolute address do not reach
++    /// a memory with a 16-bit bus, and the register keeps them.
++    #[test]
++    fn test_address_mask_cuts_every_access() {
++        unsafe {
++            let dsp = make_dsp();
++            dsp56300_set_address_bus(dsp, 0xFFFF);
++            dsp56300_reset(dsp);
++            dsp56300_write_memory(dsp, CMemSpace::X, 5, 0x123456);
++            for (i, w) in [
++                0x56E000, // move x:(r0),a
++                0x567000, 0xAB0006, // move a,x:$ab0006
++                0x566100, // move a,x:(r1)
++                0x0C0004, // jmp *
++            ]
++            .into_iter()
++            .enumerate()
++            {
++                dsp56300_write_memory(dsp, CMemSpace::P, i as u32, w);
++            }
++            (*dsp).state.registers[dsp56300_core::reg::R0] = 0xFF0005;
++            (*dsp).state.registers[dsp56300_core::reg::R0 + 1] = 0x010007;
++            dsp56300_run(dsp, 100);
++            assert_eq!(dsp56300_read_memory(dsp, CMemSpace::X, 6), 0x123456);
++            assert_eq!(dsp56300_read_memory(dsp, CMemSpace::X, 7), 0x123456);
++            assert_eq!((*dsp).state.registers[dsp56300_core::reg::R0], 0xFF0005);
++            dsp56300_destroy(dsp);
++        }
++    }
+ 
+     #[test]
+     fn test_taken_interrupts_are_read_and_cleared() {
