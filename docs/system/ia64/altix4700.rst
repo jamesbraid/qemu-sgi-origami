@@ -35,7 +35,7 @@ else:
 
 The processors and the model's other small choices are in the table below.
 Each row has the rating this page or the :ref:`Altix 350 page <altix350>` gives
-it. A row marked "not rated" has none on either page. The catalogue offers the
+it. The catalogue offers the
 same three processors (:ref:`altix4700-catalogue`).
 
 .. _altix4700-montecito:
@@ -59,7 +59,7 @@ same three processors (:ref:`altix4700-catalogue`).
        reads 0 there, found by reading ``target/ia64/arch/system.c``.
    * - ``montecito-9050`` and ``montvale-9140n`` are offered on the 4700 only,
        as ``-cpu`` or ``processor=``
-     - not rated
+     - *approximation*
      - The catalogue lists both. What the model supplies for them is rated row
        by row on the :ref:`Altix 350 page <altix350>`. The Debian 7 logins
        with each are under `Linux`_.
@@ -76,7 +76,7 @@ same three processors (:ref:`altix4700-catalogue`).
    * - The guest of ``montecito-9050`` or ``montvale-9140n`` reads a 200 MHz
        base frequency, a 1600 MHz processor and an ITC ratio of 8/4 (400 MHz),
        not the class's 100 MHz base with ratios of 16/1, 16/3 and 4/1
-     - not rated
+     - *observed*
      - Linux 3.14 printed ``CPU 0: base freq=200.000MHz, ITC ratio=8/4, ITC
        freq=400.000MHz`` and ``cpu MHz : 1600.000`` for each type (in model
        runs; ``ia64-freq-ratios-2027-01-01``). PAL_B forms PAL_FREQ_RATIOS from
