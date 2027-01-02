@@ -20,14 +20,15 @@
  * advances the virtual clock by about a microsecond, so 32 instructions
  * put Count well past the target on both Count rates, deterministically.
  *
- * A target behind the latest Count read or write is also recovered: the
- * kernel computes one when the deadline has already passed.
+ * A target behind the latest Count read or write is also recovered, and one
+ * equal to a Count written or just behind it: the kernel computes one when
+ * the deadline has already passed.
  *
  * The controls are the sequences the window must leave alone: an
  * exception between the sample and the write, a target equal to the
  * read, the read-Count-minus-one disarm public drivers use, the
- * Count=1/Compare=0 disarm the IP30 kernel issues, a rewrite of the
- * Compare value already held, and a target that is still ahead.
+ * Count=1/Compare=0 disarm the IP30 kernel issues and Count=1/Compare=1, a
+ * rewrite of the Compare value already held, and a target still ahead.
  */
 #include "qemu/osdep.h"
 #include "libqtest.h"
@@ -61,6 +62,9 @@ typedef enum TimerSequence {
     SEQ_READ_MINUS_ONE,
     SEQ_DISARM,
     SEQ_BEHIND_WRITE,
+    SEQ_EQUAL_WRITE,
+    SEQ_ONE_BEHIND_WRITE,
+    SEQ_ONE_ONE,
     SEQ_REWRITE_HELD,
     SEQ_AHEAD,
 } TimerSequence;
@@ -80,6 +84,9 @@ static const TimerCase cases[] = {
     { "read-minus-one", SEQ_READ_MINUS_ONE, false },
     { "count-one-compare-zero", SEQ_DISARM, false },
     { "behind-latest-write", SEQ_BEHIND_WRITE, true },
+    { "target-equals-write", SEQ_EQUAL_WRITE, true },
+    { "one-behind-write", SEQ_ONE_BEHIND_WRITE, true },
+    { "count-one-compare-one", SEQ_ONE_ONE, false },
     { "rewrite-held-compare", SEQ_REWRITE_HELD, false },
     { "target-ahead", SEQ_AHEAD, false },
 };
@@ -163,6 +170,20 @@ static void build_image(SN0Image *p, TimerSequence seq)
         break;
     case SEQ_BEHIND_WRITE:
         sn0_emit(p, mips_mtc0(SN0_R_A2, CP0_COUNT));
+        emit_spacing(p);
+        sn0_emit(p, mips_mtc0(SN0_R_A0, CP0_COMPARE));
+        break;
+    case SEQ_ONE_ONE:
+        sn0_emit(p, mips_mtc0(SN0_R_A0, CP0_COMPARE));
+        sn0_emit(p, mips_mtc0(SN0_R_A1, CP0_COUNT));
+        emit_spacing(p);
+        sn0_emit(p, mips_mtc0(SN0_R_A1, CP0_COMPARE));
+        break;
+    case SEQ_EQUAL_WRITE:
+    case SEQ_ONE_BEHIND_WRITE:
+        sn0_emit(p, mips_addiu(SN0_R_T8, SN0_R_A0,
+                               seq == SEQ_EQUAL_WRITE ? 0 : 1));
+        sn0_emit(p, mips_mtc0(SN0_R_T8, CP0_COUNT));
         emit_spacing(p);
         sn0_emit(p, mips_mtc0(SN0_R_A0, CP0_COMPARE));
         break;

@@ -157,6 +157,7 @@ uint32_t cpu_mips_get_count(CPUMIPSState *env)
         env->timer_window_start_ticks = clock_ns_to_ticks(cpu->count_clock,
                                                           now_ns);
         env->timer_window_pending = true;
+        env->timer_window_written = false;
     }
     return count;
 }
@@ -215,6 +216,7 @@ static void cpu_mips_store_count_internal(CPUMIPSState *env, uint32_t count,
             env->timer_window_start_ticks =
                 clock_ns_to_ticks(cpu->count_clock, now_ns);
             env->timer_window_pending = true;
+            env->timer_window_written = true;
         }
         /* Update timer timer */
         cpu_mips_timer_update(env, now_ns);
@@ -261,8 +263,9 @@ void cpu_mips_store_count_guest(CPUMIPSState *env, uint32_t count)
  * ahead of the latest such value and the counter has already reached it,
  * or lies less than half the range behind that value: a target computed
  * after its deadline had passed. The idioms that mean a full-wrap wait
- * keep the ordinary rule: one tick behind the value (Count minus one,
- * Count=1 then Compare=0) and a rewrite of the value Compare holds.
+ * keep the ordinary rule: a target equal to or one tick behind a Count
+ * read, or a Count of 0 or 1 written (Count=1 then Compare=0), and a
+ * rewrite of the value Compare holds.
  * Exception or interrupt entry and reset close the window.
  */
 static bool cpu_mips_window_crossed(CPUMIPSState *env, uint32_t value,
@@ -271,6 +274,10 @@ static bool cpu_mips_window_crossed(CPUMIPSState *env, uint32_t value,
     uint32_t forward = value - env->timer_window_count;
     uint64_t elapsed = now_ticks - env->timer_window_start_ticks;
 
+    if (env->timer_window_written && env->timer_window_count > 1 &&
+        value != held && (forward == 0 || forward == UINT32_MAX)) {
+        return true;
+    }
     if (forward > 0x80000000u) {
         return forward != UINT32_MAX && value != held;
     }

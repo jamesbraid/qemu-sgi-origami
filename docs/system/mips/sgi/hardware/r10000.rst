@@ -384,15 +384,17 @@ the target. That the target lies less than 2^31 ticks ahead follows and
 is not a separate test. It also raises IP7 when the target lies two to
 2^31 - 1 ticks behind the sample and differs from the value Compare
 already holds: a target the guest computed after its deadline had
-passed. Otherwise the ordinary rule applies. Exception or
-interrupt entry and reset close the window, and a later Count access opens
-a new one. No limit applies to the number of instructions between the
-sample and the Compare write.
+passed. After a Count write it also does when the target is that value or
+one tick behind it, unless the value written was 0 or 1. Otherwise the
+ordinary rule applies. Exception or interrupt entry and reset close the
+window, and a later Count access opens a new one. No limit applies to the
+number of instructions between the sample and the Compare write.
 
 A window open at migration is dropped (:ref:`sgi-r10000-migration`).
 
-A target equal to the sample, one tick behind it, or equal to the value
-Compare already holds keeps the ordinary rule. Those are the idioms
+A target equal to or one tick behind a Count read, or a Count of 0 or 1
+written, or equal to the value Compare already holds keeps the ordinary
+rule. Those are the idioms
 that mean a full-wrap wait or an acknowledge: the read-Count-minus-one
 disarm public drivers use (OpenBSD and Linux write Compare to the Count
 they read minus one), the kernel's Count=1, Compare=0 disarm, and
@@ -400,12 +402,20 @@ Linux's acknowledge, which writes back the Compare it reads. A target
 further behind is recovered, which covers the wrapped trim and the
 not-passed-branch write above.
 
+The not-passed-branch write can also land on the Count it wrote back, or one
+tick behind it. A 6.5.13f Octane guest running Smoke 4.0.3 on the model did
+so in two traced cases, right after a recovered trim, and stood still
+for 44.05 s each time, a Count wrap at 97.5 MHz. No supported guest is known to
+write Count and then the same value, or one less, to wait a full wrap.
+
 The cost of the wider rule: a guest that read Count, waited with
 interrupts masked until Count passed a target ahead of that value, and
 then wrote that target meaning a full-wrap wait would be served early.
 A guest that wrote a target two or more ticks behind a Count it had just
 read or written, meaning a wait of more than half the counter range
-(22 s at 97.5 MHz, 11.9 s at 180 MHz), would be served at once. Linux
+(22 s at 97.5 MHz, 11.9 s at 180 MHz), would be served at once. So would one
+that wrote a Count above 1 and then that value, or one less, to wait a full
+wrap. Linux
 bounds its clock events at 2^31 - 1 ticks ahead of a fresh read. Its
 halt path writes Compare zero to clear a pending timer interrupt; after an
 unrelated Count read 2 to 2^31 - 1 ticks past zero that write raises IP7
@@ -906,8 +916,9 @@ Tests
   Count/Compare IP7.
 - ``tests/qtest/octane-timer-test.c``: the Count-sample window on
   ``octane`` and ``octane2`` under ``-icount shift=10``, with crossed
-  targets after a Count read and a Count write, targets behind each, and
-  the six controls the window must leave alone.
+  targets after a Count read and a Count write, targets behind each, a target
+  at and one behind a Count write, and the seven controls the window must
+  leave alone.
 - ``tests/qtest/sn0-mttcg-test.c``: the adjacent-write recovery with a
   vCPU held from a debugger between the two writes, across interrupts,
   delay slots, single stepping, resets, migration and holds past half

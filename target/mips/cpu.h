@@ -1019,6 +1019,7 @@ typedef struct CPUArchState {
      * next Compare write, exception entry or reset.
      */
     bool timer_window_pending;
+    bool timer_window_written;      /* it was a write */
     uint32_t timer_window_count;
     uint64_t timer_window_start_ticks;
     /* The paced loop. Not migrated: it starts afresh. */
