@@ -581,6 +581,15 @@ def is_host_library(name, library):
     return bool(WINDOWS_HOST_DLLS.match(library.lower()))
 
 
+def programs_without_utf8(bin_dir):
+    """Return each Windows program whose manifest does not ask for UTF-8.
+
+    Without it the program cannot open a non-ASCII path.
+    """
+    return [path.name for path in sorted(bin_dir.glob('*.exe'))
+            if b'>UTF-8</activeCodePage>' not in path.read_bytes()]
+
+
 def stray_libraries(name, bin_dir, needed=needed_libraries):
     """Return "file: library" for every library outside the archive.
 
@@ -930,6 +939,10 @@ def package(args):
     if problems:
         raise PackageError('executables need libraries outside the archive:\n'
                            + '\n'.join('  ' + p for p in problems))
+    problems = programs_without_utf8(stage_dir / 'bin')
+    if name == 'windows' and problems:
+        raise PackageError('programs without the UTF-8 code page: '
+                           + ', '.join(problems))
 
     target = args.output_dir.resolve() / archive_name(label, name, arch)
     write_archive(name, stage_dir, target, source_epoch())

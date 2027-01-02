@@ -661,6 +661,16 @@ class Dxc(unittest.TestCase):
         self.assertRegex(pin['sha256'], r'^[0-9a-f]{64}$')
 
 
+class CodePage(unittest.TestCase):
+    def test_a_program_without_the_utf8_manifest_is_named(self):
+        manifest = (pkg.SOURCE / 'pc-bios/qemu.manifest').read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'with.exe').write_bytes(b'MZ' + manifest)
+            (Path(tmp) / 'without.exe').write_bytes(b'MZ')
+            self.assertEqual(pkg.programs_without_utf8(Path(tmp)),
+                             ['without.exe'])
+
+
 class GpuBackEnd(unittest.TestCase):
     def test_gpu_linked_reads_config_host(self):
         for config, linked in (('#define CONFIG_HAVE_SGI_GPU\n', True),

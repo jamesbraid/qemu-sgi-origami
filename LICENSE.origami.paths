@@ -1992,4 +1992,5 @@ hw/mips/sgi/models/layers/products/visws320.yaml
 hw/mips/sgi/models/layers/products/visws540.yaml
 scripts/sgi_model/model_visws.py
 scripts/tests/test_sgi_model_visws.py
+pc-bios/qemu.manifest
 tests/qtest/sgi-visws-describe-test.c
