@@ -927,13 +927,26 @@ static void esp_do_nodma(ESPState *s)
             /* Process any message in phase data */
             esp_do_nodma(s);
             break;
+
+        case CMD_TI:
+            /* One byte, then the target asks for the message */
+            esp_fifo_push(s, s->status);
+            esp_set_phase(s, STAT_MI);
+            s->rregs[ESP_CMD] = 0;
+            s->rregs[ESP_RINTR] |= INTR_BS;
+            esp_raise_irq(s);
+            break;
         }
         break;
 
     case STAT_MI:
         switch (s->rregs[ESP_CMD]) {
         case CMD_ICCS:
+        case CMD_TI:
             esp_fifo_push(s, 0);
+            if (s->rregs[ESP_CMD] == CMD_TI) {
+                s->rregs[ESP_CMD] = 0;
+            }
 
             /* Raise end of command interrupt */
             s->rregs[ESP_RINTR] |= INTR_FC;
