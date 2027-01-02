@@ -581,13 +581,46 @@ def is_host_library(name, library):
     return bool(WINDOWS_HOST_DLLS.match(library.lower()))
 
 
+def process_manifests(data):
+    """Return the process manifests (resource type 24, id 1) of a PE file."""
+    def number(at, size=4):
+        return int.from_bytes(data[at:at + size], 'little')
+
+    optional = number(0x3c) + 24
+    rva = number(optional + (112 if number(optional, 2) == 0x20b else 96) + 16)
+    if not rva:
+        return []
+    sections = optional + number(optional - 4, 2)
+    for at in range(sections, sections + 40 * number(optional - 18, 2), 40):
+        if number(at + 12) <= rva < number(at + 12) + number(at + 16):
+            break
+    else:
+        return []
+    offset = number(at + 20) - number(at + 12)  # file position minus RVA
+    root = rva + offset
+
+    def entries(table):
+        count = number(table + 12, 2) + number(table + 14, 2)
+        for entry in range(table + 16, table + 16 + 8 * count, 8):
+            yield number(entry), root + (number(entry + 4) & 0x7fffffff)
+
+    found = []
+    for kind, names in entries(root):
+        for name, languages in entries(names) if kind == 24 else ():
+            for _, leaf in entries(languages) if name == 1 else ():
+                start = number(leaf) + offset
+                found.append(data[start:start + number(leaf + 4)])
+    return found
+
+
 def programs_without_utf8(bin_dir):
     """Return each Windows program whose manifest does not ask for UTF-8.
 
     Without it the program cannot open a non-ASCII path.
     """
     return [path.name for path in sorted(bin_dir.glob('*.exe'))
-            if b'>UTF-8</activeCodePage>' not in path.read_bytes()]
+            if [b'>UTF-8</activeCodePage>' in manifest for manifest
+                in process_manifests(path.read_bytes())] != [True]]
 
 
 def stray_libraries(name, bin_dir, needed=needed_libraries):

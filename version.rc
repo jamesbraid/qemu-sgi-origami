@@ -29,4 +29,5 @@ FILESUBTYPE VFT2_UNKNOWN
 
 IDI_ICON1 ICON "pc-bios/qemu-nsis.ico"
 
-CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "pc-bios/qemu.manifest"
+/* The process manifest, in numbers: no header here defines their names. */
+1 24 "pc-bios/qemu.manifest"

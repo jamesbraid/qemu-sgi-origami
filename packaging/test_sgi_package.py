@@ -8,6 +8,7 @@ import io
 import json
 import re
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -661,14 +662,32 @@ class Dxc(unittest.TestCase):
         self.assertRegex(pin['sha256'], r'^[0-9a-f]{64}$')
 
 
+def windows_program(kind, data):
+    """A PE file holding one resource of the given type, id 1."""
+    def table(entry, target):
+        return struct.pack('<12xHHII', 0, 1, entry, target)
+
+    resources = (table(kind, 0x80000018) + table(1, 0x80000030)
+                 + table(0x409, 0x48)
+                 + struct.pack('<IIII', 0x1000 + 0x58, len(data), 0, 0) + data)
+    optional = bytearray(240)
+    struct.pack_into('<H', optional, 0, 0x20b)
+    struct.pack_into('<I', optional, 128, 0x1000)
+    header = b'MZ'.ljust(0x3c, b'\0') + struct.pack('<I', 0x40)
+    header += struct.pack('<4sHH12xHH', b'PE\0\0', 0, 1, 240, 0)
+    section = struct.pack('<8x4I16x', len(resources), 0x1000,
+                          len(resources), 0x200)
+    return (header + optional + section).ljust(0x200, b'\0') + resources
+
+
 class CodePage(unittest.TestCase):
     def test_a_program_without_the_utf8_manifest_is_named(self):
         manifest = (pkg.SOURCE / 'pc-bios/qemu.manifest').read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / 'with.exe').write_bytes(b'MZ' + manifest)
-            (Path(tmp) / 'without.exe').write_bytes(b'MZ')
+            for name, kind in (('with.exe', 24), ('text-only.exe', 10)):
+                (Path(tmp) / name).write_bytes(windows_program(kind, manifest))
             self.assertEqual(pkg.programs_without_utf8(Path(tmp)),
-                             ['without.exe'])
+                             ['text-only.exe'])
 
 
 class GpuBackEnd(unittest.TestCase):
