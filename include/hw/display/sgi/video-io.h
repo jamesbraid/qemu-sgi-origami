@@ -14,7 +14,10 @@ DECLARE_CLASS_CHECKERS(SGIVideoSinkClass, SGI_VIDEO_SINK, TYPE_SGI_VIDEO_SINK)
 struct SGIVideoSinkClass {
     InterfaceClass parent;
 
-    /* One played-out frame; the sink copies it. Under the big lock. */
+    /*
+     * One played-out frame; the sink copies it. Under the big lock. It may be
+     * packed only: sgi_video_frame_unpack() the copy, away from the lock.
+     */
     void (*put_frame)(Object *sink, const SGIVideoFrame *f);
 };
 

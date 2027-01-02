@@ -33,7 +33,7 @@ typedef enum SGIVideoPacking {
 typedef struct SGIVideoFrame {
     SGIVideoFormat fmt;
     uint16_t *y, *cb, *cr;      /* chroma planes are width / 2 by height */
-    uint8_t *packed;            /* its rows as @packed_as, or NULL */
+    uint8_t *packed;            /* its rows as @packed_as, or NULL; or @y is */
     SGIVideoPacking packed_as;
 } SGIVideoFrame;
 
@@ -43,6 +43,10 @@ typedef struct SGIVideoFrame {
 
 bool sgi_video_format_valid(const SGIVideoFormat *fmt);
 SGIVideoFrame *sgi_video_frame_new(const SGIVideoFormat *fmt);
+/* Takes @packed, all of its rows; the planes come with the first unpack. */
+SGIVideoFrame *sgi_video_frame_new_packed(const SGIVideoFormat *fmt,
+                                          SGIVideoPacking p, uint8_t *packed);
+void sgi_video_frame_unpack(SGIVideoFrame *f);
 SGIVideoFrame *sgi_video_frame_dup(const SGIVideoFrame *f);
 void sgi_video_frame_free(SGIVideoFrame *f);
 /* Bytes of a frame in a Y4M file, without the "FRAME" line. */
@@ -50,8 +54,11 @@ size_t sgi_video_frame_bytes(const SGIVideoFormat *fmt);
 
 /* One limited-range 8-bit sample as 0x00RRGGBB: BT.709 if hd, else BT.601. */
 uint32_t sgi_video_yuv_rgb(int y, int cb, int cr, bool hd);
-/* Row y as 0x00RRGGBB: BT.601 up to 720 wide, else BT.709, full range. */
-void sgi_video_row_rgb(const SGIVideoFrame *f, unsigned y, uint32_t *dst);
+/*
+ * Row y as 0x00RRGGBB: BT.601 up to 720 wide, else BT.709, full range. RGB
+ * of a frame that is only packed is copied.
+ */
+void sgi_video_row_rgb(SGIVideoFrame *f, unsigned y, uint32_t *dst);
 
 /* The packing named by a property value ("8", "10", ...), or -1. */
 int sgi_video_packing_parse(const char *name);

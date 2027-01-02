@@ -1663,7 +1663,10 @@ static void dm2_log_short_frame(DM2State *s, const char *pipe, uint32_t from,
                   sgi_video_packing_name(s->packing), from, start, second);
 }
 
-/* A completed output slot: unpack its frame, show it, give it to the sink. */
+/*
+ * A completed output slot: show its frame, give it to the sink. A whole frame
+ * stays packed, since converting a large one here would hold up the fields.
+ */
 static void dm2_out_frame(DM2State *s, unsigned slot)
 {
     uint32_t base = SLOT_WINDOW_OUT + slot * SLOT_WINDOW;
@@ -1691,8 +1694,21 @@ static void dm2_out_frame(DM2State *s, unsigned slot)
                             fmt.height);
     }
     buf = g_malloc(row * MAX(rows, 1));
-    f = sgi_video_frame_new(&fmt);
-    if (dm2_move(s, addr, buf, row * rows, false)) {
+    if (!dm2_move(s, addr, buf, row * rows, false)) {
+        f = sgi_video_frame_new(&fmt);
+    } else if (rows == fmt.height) {
+        if (bottom_up) {
+            uint8_t *down = g_malloc(row * rows);
+
+            for (unsigned y = 0; y < rows; y++) {
+                memcpy(down + y * row, buf + (rows - 1 - y) * row, row);
+            }
+            g_free(buf);
+            buf = down;
+        }
+        f = sgi_video_frame_new_packed(&fmt, s->packing, g_steal_pointer(&buf));
+    } else {
+        f = sgi_video_frame_new(&fmt);
         for (unsigned y = 0; y < fmt.height; y++) {
             unsigned src = bottom_up ? fmt.height - 1 - y : y;
 

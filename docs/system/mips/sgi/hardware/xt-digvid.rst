@@ -1887,11 +1887,12 @@ exhaustive search). Each is an
 *approximation*. The model's chroma output rows were not compared with
 the chroma rows above, so their agreement is *unknown*.
 
-The frame is read when its slot completes, converted to the console's
-colours (limited-range YCbCr, ITU-R BT.601 up to 720 samples wide and
-BT.709 above, chroma repeated, which no source states for the board and is
-the viewer's choice) and, with an ``out-sink`` linked, given to the sink in
-the layout of Y4M's ``C422`` or ``C422p10`` by depth.
+The frame is read when its slot completes. The console shows a whole frame of
+an RGB packing as it is, in 8 bits, and any other from limited-range YCbCr
+(ITU-R BT.601 up to 720 samples wide and BT.709 above, chroma repeated, which
+no source states for the board and is the viewer's choice). With an
+``out-sink`` linked the frame goes to the sink in the layout of Y4M's
+``C422`` or ``C422p10`` by depth.
 
 The console's picture is not migrated: a restored machine shows nothing
 until its next frame, and a reset blanks the console and clears its size. A

@@ -37,7 +37,8 @@ Nothing is deinterlaced or scaled. It appears wherever QEMU shows consoles:
 The console is empty until a timing record arrives and a frame completes.
 The picture is converted from limited-range YCbCr with the BT.601 matrix up
 to 720 samples wide and BT.709 above, chroma repeated across each pair of
-pixels. Window capture of a console, such as OBS does, is sampled at the
+pixels. A whole frame that a DM2, DM3 or HD I/O board sends as RGB is shown as
+it is. Window capture of a console, such as OBS does, is sampled at the
 capture tool's rate and is for monitoring; the file sink is exact.
 
 The file sink

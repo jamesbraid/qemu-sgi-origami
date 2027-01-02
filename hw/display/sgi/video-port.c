@@ -17,13 +17,12 @@ bool sgi_video_format_valid(const SGIVideoFormat *fmt)
            fmt->fields <= SGI_VIDEO_BFF;
 }
 
-SGIVideoFrame *sgi_video_frame_new(const SGIVideoFormat *fmt)
+static void frame_planes(SGIVideoFrame *f)
 {
-    SGIVideoFrame *f = g_new0(SGIVideoFrame, 1);
+    const SGIVideoFormat *fmt = &f->fmt;
     size_t luma = (size_t)fmt->width * fmt->height;
     uint16_t black = 16 << (fmt->depth - 8), grey = 128 << (fmt->depth - 8);
 
-    f->fmt = *fmt;
     f->y = g_new(uint16_t, luma * 2);
     f->cb = f->y + luma;
     f->cr = f->cb + luma / 2;
@@ -33,13 +32,54 @@ SGIVideoFrame *sgi_video_frame_new(const SGIVideoFormat *fmt)
     for (size_t i = 0; i < luma / 2; i++) {
         f->cb[i] = f->cr[i] = grey;
     }
+}
+
+SGIVideoFrame *sgi_video_frame_new(const SGIVideoFormat *fmt)
+{
+    SGIVideoFrame *f = g_new0(SGIVideoFrame, 1);
+
+    f->fmt = *fmt;
+    frame_planes(f);
     return f;
+}
+
+SGIVideoFrame *sgi_video_frame_new_packed(const SGIVideoFormat *fmt,
+                                          SGIVideoPacking p, uint8_t *packed)
+{
+    SGIVideoFrame *f = g_new0(SGIVideoFrame, 1);
+
+    f->fmt = *fmt;
+    f->packed = packed;
+    f->packed_as = p;
+    return f;
+}
+
+void sgi_video_frame_unpack(SGIVideoFrame *f)
+{
+    size_t row;
+
+    if (f->y) {
+        return;
+    }
+    row = sgi_video_packed_row_bytes(f->packed_as, f->fmt.width);
+    frame_planes(f);
+    for (unsigned y = 0; y < f->fmt.height; y++) {
+        sgi_video_unpack_row(f->packed_as, f->packed + y * row, f, y);
+    }
 }
 
 SGIVideoFrame *sgi_video_frame_dup(const SGIVideoFrame *f)
 {
-    SGIVideoFrame *d = sgi_video_frame_new(&f->fmt);
+    SGIVideoFrame *d;
 
+    if (!f->y) {
+        size_t row = sgi_video_packed_row_bytes(f->packed_as, f->fmt.width);
+
+        return sgi_video_frame_new_packed(&f->fmt, f->packed_as,
+                                          g_memdup2(f->packed,
+                                                    row * f->fmt.height));
+    }
+    d = sgi_video_frame_new(&f->fmt);
     memcpy(d->y, f->y, (size_t)f->fmt.width * f->fmt.height * 2 *
                        sizeof(uint16_t));
     return d;
@@ -76,11 +116,53 @@ uint32_t sgi_video_yuv_rgb(int y, int cb, int cr, bool hd)
            clamp8((l + bu * u + 128) >> 8);
 }
 
-void sgi_video_row_rgb(const SGIVideoFrame *f, unsigned y, uint32_t *dst)
+static bool packing_is_rgb(SGIVideoPacking p)
+{
+    return p == SGI_PACK_444_8 || p == SGI_PACK_444_10;
+}
+
+/* RGB of pixel x of a row, full range, at the packing's depth. */
+static void rgb_load(SGIVideoPacking p, const uint8_t *src, unsigned x,
+                     int c[3])
+{
+    if (p == SGI_PACK_444_10) {
+        /* Like GL_RGBA GL_UNSIGNED_INT_10_10_10_2: R high, alpha low. */
+        uint32_t w = ldl_be_p(src + 4 * x);
+
+        c[0] = w >> 22;
+        c[1] = (w >> 12) & 0x3ff;
+        c[2] = (w >> 2) & 0x3ff;
+        return;
+    }
+    for (int k = 0; k < 3; k++) {
+        c[k] = src[3 * x + k];
+    }
+}
+
+static void packed_row_rgb(const SGIVideoFrame *f, unsigned y, uint32_t *dst)
+{
+    const uint8_t *src = f->packed +
+        y * sgi_video_packed_row_bytes(f->packed_as, f->fmt.width);
+    unsigned shift = f->fmt.depth - 8;
+
+    for (unsigned x = 0; x < f->fmt.width; x++) {
+        int c[3];
+
+        rgb_load(f->packed_as, src, x, c);
+        dst[x] = c[0] >> shift << 16 | c[1] >> shift << 8 | c[2] >> shift;
+    }
+}
+
+void sgi_video_row_rgb(SGIVideoFrame *f, unsigned y, uint32_t *dst)
 {
     unsigned shift = f->fmt.depth - 8;
     bool hd = f->fmt.width > 720;
 
+    if (!f->y && packing_is_rgb(f->packed_as)) {
+        packed_row_rgb(f, y, dst);
+        return;
+    }
+    sgi_video_frame_unpack(f);
     for (unsigned x = 0; x < f->fmt.width; x++) {
         size_t c = (size_t)y * (f->fmt.width / 2) + x / 2;
 
@@ -132,29 +214,6 @@ size_t sgi_video_packed_row_bytes(SGIVideoPacking p, unsigned width)
         return 3 * (size_t)width;
     default:
         return 4 * (size_t)width;
-    }
-}
-
-static bool packing_is_rgb(SGIVideoPacking p)
-{
-    return p == SGI_PACK_444_8 || p == SGI_PACK_444_10;
-}
-
-/* RGB of pixel x of a row, full range, at the packing's depth. */
-static void rgb_load(SGIVideoPacking p, const uint8_t *src, unsigned x,
-                     int c[3])
-{
-    if (p == SGI_PACK_444_10) {
-        /* Like GL_RGBA GL_UNSIGNED_INT_10_10_10_2: R high, alpha low. */
-        uint32_t w = ldl_be_p(src + 4 * x);
-
-        c[0] = w >> 22;
-        c[1] = (w >> 12) & 0x3ff;
-        c[2] = (w >> 2) & 0x3ff;
-        return;
-    }
-    for (int k = 0; k < 3; k++) {
-        c[k] = src[3 * x + k];
     }
 }
 

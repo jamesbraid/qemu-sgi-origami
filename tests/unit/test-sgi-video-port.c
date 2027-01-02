@@ -181,6 +181,33 @@ static void test_pack_rgb_hd(void)
     sgi_video_frame_free(fr);
 }
 
+/* A frame kept packed shows its own RGB, and has planes once unpacked. */
+static void test_packed_frame(void)
+{
+    static const uint8_t rgb[] = { 1, 2, 3, 200, 100, 50,
+                                   4, 5, 6, 250, 120, 7 };
+    SGIVideoFormat f = fmt(2, 2, 8);
+    SGIVideoFrame *fr, *copy, *whole = sgi_video_frame_new(&f);
+    uint32_t row[2];
+
+    fr = sgi_video_frame_new_packed(&f, SGI_PACK_444_8,
+                                    g_memdup2(rgb, sizeof(rgb)));
+    sgi_video_row_rgb(fr, 1, row);
+    g_assert_cmphex(row[0], ==, 0x040506);
+    g_assert_cmphex(row[1], ==, 0xfa7807);
+    copy = sgi_video_frame_dup(fr);
+    sgi_video_frame_free(fr);
+    g_assert_null(copy->y);
+    sgi_video_frame_unpack(copy);
+    for (unsigned y = 0; y < 2; y++) {
+        sgi_video_unpack_row(SGI_PACK_444_8, rgb + y * 6, whole, y);
+    }
+    g_assert_cmpmem(copy->y, 2 * 2 * 2 * sizeof(uint16_t),
+                    whole->y, 2 * 2 * 2 * sizeof(uint16_t));
+    sgi_video_frame_free(copy);
+    sgi_video_frame_free(whole);
+}
+
 /*
  * Samples whose RGB lies outside 0..255 clamp: super-white (Y 254) is white,
  * not a byte that wrapped to black, and a Y of 16 with Cr 16 has no red.
@@ -557,6 +584,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-video-port/pack-rgb", test_pack_rgb);
     g_test_add_func("/sgi-video-port/pack-rgb-clamps", test_pack_rgb_clamps);
     g_test_add_func("/sgi-video-port/pack-rgb-hd", test_pack_rgb_hd);
+    g_test_add_func("/sgi-video-port/packed-frame", test_packed_frame);
     g_test_add_func("/sgi-video-port/rgb-10-10-10-2", test_rgb_10_10_10_2);
     g_test_add_func("/sgi-video-port/format-clamp", test_format_clamp);
     g_test_add_func("/sgi-video-port/pack-bytes", test_pack_bytes);

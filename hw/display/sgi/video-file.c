@@ -167,6 +167,7 @@ static void *sink_thread(void *opaque)
         seq = s->queue[s->head].seq;
         ns = s->queue[s->head].ns;
         qemu_mutex_unlock(&s->lock);
+        sgi_video_frame_unpack(f);
         res = sink_write_frame(s, &f, seq, ns);
         sgi_video_frame_free(f);
         qemu_mutex_lock(&s->lock);

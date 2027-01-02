@@ -11,6 +11,7 @@
 #include <glib/gstdio.h>
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 #include "sgi-test.h"
 
 #define WINDOW(w)       (SPACE_IO + (uint64_t)(w) * 0x1000000)
@@ -606,6 +607,24 @@ static void test_invalid_map(void)
     qtest_quit(qts);
 }
 
+/* The sink converts and writes on its own thread. */
+static void sink_wait(int64_t written)
+{
+    for (int i = 0; i < 50000; i++) {
+        QDict *r = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                             "{'path':'/machine/peripheral/rec',"
+                             "'property':'written'}}");
+        int64_t v = qdict_get_int(r, "return");
+
+        qobject_unref(r);
+        if (v >= written) {
+            return;
+        }
+        g_usleep(200);
+    }
+    g_assert_not_reached();
+}
+
 /* The raster word and the output raster give the picture its size and rate. */
 static void test_picture(void)
 {
@@ -627,6 +646,7 @@ static void test_picture(void)
     g_assert_cmphex(flags(0, 0), ==, 0);
     qtest_clock_step(qts, 1000 * 1000);
     g_assert_cmphex(flags(0, 0), ==, 0x183);
+    sink_wait(1);
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
     g_assert_true(g_str_has_prefix(text,
