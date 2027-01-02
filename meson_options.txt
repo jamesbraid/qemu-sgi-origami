@@ -344,7 +344,7 @@ option('dmg', type: 'feature', value: 'auto',
 option('chd', type: 'feature', value: 'auto',
        description: 'chd image format support')
 option('dsp56300_jit', type: 'feature', value: 'auto',
-       description: 'DSP56300 JIT for the Sonic HDSP')
+       description: 'DSP56300 JIT for the Sonic boards')
 option('qcow1', type: 'feature', value: 'auto',
        description: 'qcow1 image format support')
 option('vdi', type: 'feature', value: 'auto',

@@ -47,8 +47,10 @@ system_ss.add(when: 'CONFIG_SGI_IOC4', if_true: files('sgi-ioc4.c'))
 system_ss.add(when: 'CONFIG_SGI_SONIC_HDSP',
               if_true: files('sgi-sonic-hdsp.c', 'sgi-sonic-hdsp-iop.c',
                              'sgi-sonic-hdsp-dsp.c', 'sgi-sonic-ada8824.c'))
-system_ss.add(when: ['CONFIG_SGI_SONIC_HDSP', dsp56300_jit],
-              if_true: [dsp56300_jit, files('sgi-sonic-hdsp-jit.c')])
+foreach board : ['CONFIG_SGI_SONIC_HDSP', 'CONFIG_SGI_SONIC_USP']
+  system_ss.add(when: [board, dsp56300_jit],
+                if_true: [dsp56300_jit, files('sgi-sonic-dsp-jit.c')])
+endforeach
 system_ss.add(when: 'CONFIG_SGI_SONIC_USP',
               if_true: files('sgi-sonic-usp.c', 'sgi-sonic-usp-dsp.c'))
 system_ss.add(when: 'CONFIG_SGI_ROUTER', if_true: files('sgi-router.c'))

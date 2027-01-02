@@ -124,7 +124,7 @@ meson_options_help() {
   printf "%s\n" '  dmg             dmg image format support'
   printf "%s\n" '  docs            Documentations build support'
   printf "%s\n" '  dsound          DirectSound sound support'
-  printf "%s\n" '  dsp56300-jit    DSP56300 JIT for the Sonic HDSP'
+  printf "%s\n" '  dsp56300-jit    DSP56300 JIT for the Sonic boards'
   printf "%s\n" '  fuse            FUSE block device export'
   printf "%s\n" '  fuse-lseek      SEEK_HOLE/SEEK_DATA support for FUSE exports'
   printf "%s\n" '  gcrypt          libgcrypt cryptography support'

@@ -23,7 +23,7 @@
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_bridge.h"
 #include "hw/misc/sgi-sonic-hdsp.h"
-#include "sgi-sonic-hdsp-jit.h"
+#include "sgi-sonic-dsp-jit.h"
 #ifndef CONFIG_DSP56300_JIT
 #define sonic_dsp_jit_clear_idle(...) ((void)0)
 #define sonic_dsp_jit_set_halt(...) ((void)0)
@@ -242,7 +242,7 @@ static void dsp_core_reset(SonicHDSPDSPState *s, uint32_t boot_pc)
     s->irq_key = 0;
 #ifdef CONFIG_DSP56300_JIT
     if (s->jit) {
-        sonic_dsp_jit_reset(s->jit, boot_pc);
+        sonic_dsp_jit_reset(s->jit, boot_pc, 0x300);
         return;
     }
 #endif
@@ -1835,7 +1835,7 @@ static void dsp_ext_write(void *opaque, DSP56300Space space, uint32_t addr,
 
 #ifdef CONFIG_DSP56300_JIT
 /* The JIT's call outs: only inside one does the access clock hold. */
-uint32_t sonic_dsp_ext_read(void *opaque, unsigned space, uint32_t addr)
+static uint32_t dsp_jit_read(void *opaque, DSP56300Space space, uint32_t addr)
 {
     SonicHDSPDSPState *s = opaque;
     uint32_t val;
@@ -1846,14 +1846,53 @@ uint32_t sonic_dsp_ext_read(void *opaque, unsigned space, uint32_t addr)
     return val;
 }
 
-void sonic_dsp_ext_write(void *opaque, unsigned space, uint32_t addr,
-                         uint32_t val)
+static void dsp_jit_write(void *opaque, DSP56300Space space, uint32_t addr,
+                          uint32_t val)
 {
     SonicHDSPDSPState *s = opaque;
 
     s->in_access = true;
     dsp_ext_write(s, space, addr, val);
     s->in_access = false;
+}
+
+#define JIT_CALLBACKS(name, space) \
+    static uint32_t name##_read(void *s, uint32_t addr) \
+    { \
+        return dsp_jit_read(s, space, addr); \
+    } \
+    static void name##_write(void *s, uint32_t addr, uint32_t val) \
+    { \
+        dsp_jit_write(s, space, addr, val); \
+    }
+
+JIT_CALLBACKS(dsp_jit_x, DSP56300_SPACE_X)
+JIT_CALLBACKS(dsp_jit_y, DSP56300_SPACE_Y)
+JIT_CALLBACKS(dsp_jit_p, DSP56300_SPACE_P)
+
+/* Mirrors dsp_ext_read: X, Y and P share the one external array. */
+static SonicDspJit *dsp_jit_create(SonicHDSPDSPState *s)
+{
+    const uint32_t ext = 0x400000, ext_end = 0x440000, end = 0x1000000;
+    const SonicDspJitRegion x[] = {
+        { 0, SONIC_DSP_XMEM_WORDS, s->xmem }, { SONIC_DSP_XMEM_WORDS, ext },
+        { ext, ext_end, s->ext }, { ext_end, end },
+    };
+    const SonicDspJitRegion y[] = {
+        { 0, SONIC_DSP_YMEM_WORDS, s->ymem }, { SONIC_DSP_YMEM_WORDS, ext },
+        { ext, ext_end, s->ext }, { ext_end, end },
+    };
+    const SonicDspJitRegion p[] = {
+        { 0, SONIC_DSP_PMEM_WORDS, s->pmem }, { SONIC_DSP_PMEM_WORDS, ext },
+        { ext, ext_end, s->ext }, { ext_end, end },
+    };
+    const SonicDspJitSpace spaces[] = {
+        { x, ARRAY_SIZE(x), dsp_jit_x_read, dsp_jit_x_write },
+        { y, ARRAY_SIZE(y), dsp_jit_y_read, dsp_jit_y_write },
+        { p, ARRAY_SIZE(p), dsp_jit_p_read, dsp_jit_p_write },
+    };
+
+    return sonic_dsp_jit_create(s, spaces);
 }
 #endif
 
@@ -2228,8 +2267,7 @@ static void dsp_realize(PCIDevice *d, Error **errp)
     pci_set_word(d->config + PCI_SUBSYSTEM_ID, 0);
     if (s->hub->dsp_jit) {
 #ifdef CONFIG_DSP56300_JIT
-        s->jit = sonic_dsp_jit_create(s, s->xmem, s->ymem, s->pmem,
-                                      s->ext);
+        s->jit = dsp_jit_create(s);
         if (!s->jit) {
             error_setg(errp, "sgi-sonic-hdsp: cannot create the DSP JIT");
             return;

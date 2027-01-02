@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The Sonic HDSP's JIT engine, sgi-sonic-hdsp-jit.c. Opaque pointers only:
+ * The Sonic boards' JIT engine, sgi-sonic-dsp-jit.c. Opaque pointers only:
  * the crate's header and the interpreter's cannot share a translation unit.
  */
-#ifndef HW_MISC_SGI_SONIC_HDSP_JIT_H
-#define HW_MISC_SGI_SONIC_HDSP_JIT_H
+#ifndef HW_MISC_SGI_SONIC_DSP_JIT_H
+#define HW_MISC_SGI_SONIC_DSP_JIT_H
 
 typedef struct SonicDspJit SonicDspJit;
 
@@ -14,11 +14,36 @@ typedef struct SonicDspJit SonicDspJit;
  * may be made on that core.
  */
 
-/* The RAM arrays the JIT runs in place; owner is passed to the callbacks. */
-SonicDspJit *sonic_dsp_jit_create(void *owner, uint32_t *xmem, uint32_t *ymem,
-                                  uint32_t *pmem, uint32_t *ext);
+/* Addresses @start to @end: words the JIT uses in place, or callbacks. */
+typedef struct SonicDspJitRegion {
+    uint32_t start, end;
+    uint32_t *words;            /* the word at @start; NULL: callbacks */
+} SonicDspJitRegion;
+
+/* One address space: its regions in address order, and its callbacks. */
+typedef struct SonicDspJitSpace {
+    const SonicDspJitRegion *regions;
+    unsigned nregions;
+    uint32_t (*read)(void *owner, uint32_t addr);
+    void (*write)(void *owner, uint32_t addr, uint32_t val);
+} SonicDspJitSpace;
+
+/* @spaces is X, Y and P; @owner is passed to the callbacks. */
+SonicDspJit *sonic_dsp_jit_create(void *owner, const SonicDspJitSpace *spaces);
 void sonic_dsp_jit_destroy(SonicDspJit *j);
-void sonic_dsp_jit_reset(SonicDspJit *j, uint32_t boot_pc);
+/* @omr is the operating mode register, which the mode pins set. */
+void sonic_dsp_jit_reset(SonicDspJit *j, uint32_t boot_pc, uint32_t omr);
+/*
+ * For a DSP56000-family part: its address bus, its interrupt order within a
+ * level (as dsp56300_irq_set_order()), and what its RESET instruction calls.
+ */
+void sonic_dsp_jit_set_address_mask(SonicDspJit *j, uint32_t mask);
+void sonic_dsp_jit_set_irq_order(SonicDspJit *j, const uint8_t *vectors,
+                                 unsigned n);
+void sonic_dsp_jit_set_reset_hook(SonicDspJit *j, void (*fn)(void *),
+                                  void *opaque);
+/* Interrupts taken since the last call, a bit per vector pair. */
+void sonic_dsp_jit_take_irqs_taken(SonicDspJit *j, uint64_t taken[2]);
 void sonic_dsp_jit_run(SonicDspJit *j, uint64_t cycles);
 /* @refill is asked for more cycles when a run spends its budget. */
 void sonic_dsp_jit_set_refill(SonicDspJit *j, int32_t (*refill)(void *),
@@ -80,10 +105,5 @@ void sonic_dsp_jit_irq_lower(SonicDspJit *j, uint32_t vector);
 bool sonic_dsp_jit_irq_pending(SonicDspJit *j, uint32_t vector);
 void sonic_dsp_jit_invalidate(SonicDspJit *j);
 void sonic_dsp_jit_p_write(SonicDspJit *j, uint32_t addr, uint32_t val);
-
-/* Implemented by the device: words past the arrays (space: X 0, Y 1, P 2). */
-uint32_t sonic_dsp_ext_read(void *owner, unsigned space, uint32_t addr);
-void sonic_dsp_ext_write(void *owner, unsigned space, uint32_t addr,
-                         uint32_t val);
 
 #endif

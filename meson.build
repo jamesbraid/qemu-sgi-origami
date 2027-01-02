@@ -1438,7 +1438,7 @@ if have_system and not have_sgi_gpu and not get_option('sgi_gpu').disabled()
           sgi_gpu_missing)
 endif
 
-# The Sonic HDSP's optional DSP JIT (subprojects/dsp56300.wrap), built by cargo.
+# The Sonic boards' optional DSP JIT (subprojects/dsp56300.wrap), built by cargo.
 dsp56300_jit = not_found
 if get_option('dsp56300_jit').allowed() and have_system
   if host_os != 'linux' or host_arch not in ['x86_64', 'aarch64']

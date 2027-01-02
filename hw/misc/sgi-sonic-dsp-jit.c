@@ -1,87 +1,53 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The DSP56301 cores on the dsp56300 crate's JIT. Only this file sees the
+ * The Sonic boards' DSPs on the dsp56300 crate's JIT. Only this file sees the
  * crate's header, which clashes with the interpreter's DSP56300_REG_*.
  */
 
 #include "qemu/osdep.h"
-#include "sgi-sonic-hdsp-jit.h"
+#include "sgi-sonic-dsp-jit.h"
 /* The archive's names for what the interpreter also calls these. */
 #define dsp56300_reset dsp56300_jit_reset
 #define dsp56300_run dsp56300_jit_run
 #define dsp56300_step dsp56300_jit_step
 #include <dsp56300.h>
 
-#define JIT_END     0x1000000u
-/* The sizes the device declares in include/hw/misc/sgi-sonic-hdsp.h. */
-#define PMEM_WORDS  0x1000
-#define XMEM_WORDS  0x800
-#define YMEM_WORDS  0x800
-#define EXT_BASE    0x400000
-#define EXT_END     (EXT_BASE + 0x40000)
+#define JIT_REGIONS_MAX 8
 
-#define JIT_CALLBACKS(name, space) \
-    static uint32_t name##_read(void *s, uint32_t addr) \
-    { \
-        return sonic_dsp_ext_read(s, space, addr); \
-    } \
-    static void name##_write(void *s, uint32_t addr, uint32_t val) \
-    { \
-        sonic_dsp_ext_write(s, space, addr, val); \
+SonicDspJit *sonic_dsp_jit_create(void *owner, const SonicDspJitSpace *spaces)
+{
+    Dsp56300MemoryRegion r[3][JIT_REGIONS_MAX];
+    Dsp56300CreateInfo info;
+
+    for (unsigned sp = 0; sp < 3; sp++) {
+        const SonicDspJitSpace *space = &spaces[sp];
+
+        assert(space->nregions <= JIT_REGIONS_MAX);
+        for (unsigned i = 0; i < space->nregions; i++) {
+            const SonicDspJitRegion *from = &space->regions[i];
+            Dsp56300MemoryRegion *to = &r[sp][i];
+
+            to->start = from->start;
+            to->end = from->end;
+            if (from->words) {
+                to->kind = DSP56300_REGION_BUFFER;
+                to->data.buffer.base = from->words;
+                to->data.buffer.offset = 0;
+            } else {
+                to->kind = DSP56300_REGION_CALLBACK;
+                to->data.callback.opaque = owner;
+                to->data.callback.read = space->read;
+                to->data.callback.write = space->write;
+            }
+        }
     }
-
-JIT_CALLBACKS(jit_x, DSP56300_MEM_SPACE_X)
-JIT_CALLBACKS(jit_y, DSP56300_MEM_SPACE_Y)
-JIT_CALLBACKS(jit_p, DSP56300_MEM_SPACE_P)
-
-static Dsp56300MemoryRegion buf(uint32_t lo, uint32_t hi, uint32_t *mem)
-{
-    return (Dsp56300MemoryRegion) {
-        .start = lo, .end = hi, .kind = DSP56300_REGION_BUFFER,
-        .data.buffer = { mem, 0 },
-    };
-}
-
-static Dsp56300MemoryRegion cb(uint32_t lo, uint32_t hi, void *s,
-                               uint32_t (*rd)(void *, uint32_t),
-                               void (*wr)(void *, uint32_t, uint32_t))
-{
-    return (Dsp56300MemoryRegion) {
-        .start = lo, .end = hi, .kind = DSP56300_REGION_CALLBACK,
-        .data.callback = { s, rd, wr },
-    };
-}
-
-SonicDspJit *sonic_dsp_jit_create(void *s, uint32_t *xmem, uint32_t *ymem,
-                                  uint32_t *pmem, uint32_t *ext)
-{
-    /* Mirrors dsp_ext_read: X, Y and P share the one external array. */
-    const Dsp56300MemoryRegion x[] = {
-        buf(0, XMEM_WORDS, xmem),
-        cb(XMEM_WORDS, EXT_BASE, s, jit_x_read, jit_x_write),
-        buf(EXT_BASE, EXT_END, ext),
-        cb(EXT_END, JIT_END, s, jit_x_read, jit_x_write),
-    };
-    const Dsp56300MemoryRegion y[] = {
-        buf(0, YMEM_WORDS, ymem),
-        cb(YMEM_WORDS, EXT_BASE, s, jit_y_read, jit_y_write),
-        buf(EXT_BASE, EXT_END, ext),
-        cb(EXT_END, JIT_END, s, jit_y_read, jit_y_write),
-    };
-    const Dsp56300MemoryRegion p[] = {
-        buf(0, PMEM_WORDS, pmem),
-        cb(PMEM_WORDS, EXT_BASE, s, jit_p_read, jit_p_write),
-        buf(EXT_BASE, EXT_END, ext),
-        cb(EXT_END, JIT_END, s, jit_p_read, jit_p_write),
-    };
-    const Dsp56300CreateInfo info = {
+    info = (Dsp56300CreateInfo) {
         .memory_map = {
-            .x_regions = x, .x_count = ARRAY_SIZE(x),
-            .y_regions = y, .y_count = ARRAY_SIZE(y),
-            .p_regions = p, .p_count = ARRAY_SIZE(p),
+            .x_regions = r[0], .x_count = spaces[0].nregions,
+            .y_regions = r[1], .y_count = spaces[1].nregions,
+            .p_regions = r[2], .p_count = spaces[2].nregions,
         },
     };
-
     return (SonicDspJit *)dsp56300_create(&info);
 }
 
@@ -92,14 +58,37 @@ void sonic_dsp_jit_destroy(SonicDspJit *j)
     }
 }
 
-void sonic_dsp_jit_reset(SonicDspJit *j, uint32_t boot_pc)
+void sonic_dsp_jit_reset(SonicDspJit *j, uint32_t boot_pc, uint32_t omr)
 {
     Dsp56300State st;
 
     dsp56300_reset((Dsp56300Jit *)j);
     dsp56300_get_state((Dsp56300Jit *)j, &st);
     st.pc = boot_pc;
+    st.registers[DSP56300_REG_OMR] = omr;
     dsp56300_set_state((Dsp56300Jit *)j, &st);
+}
+
+void sonic_dsp_jit_set_address_mask(SonicDspJit *j, uint32_t mask)
+{
+    dsp56300_set_address_bus((Dsp56300Jit *)j, mask);
+}
+
+void sonic_dsp_jit_set_irq_order(SonicDspJit *j, const uint8_t *vectors,
+                                 unsigned n)
+{
+    dsp56300_set_interrupt_order((Dsp56300Jit *)j, vectors, n);
+}
+
+void sonic_dsp_jit_set_reset_hook(SonicDspJit *j, void (*fn)(void *),
+                                  void *opaque)
+{
+    dsp56300_set_reset_hook((Dsp56300Jit *)j, fn, opaque);
+}
+
+void sonic_dsp_jit_take_irqs_taken(SonicDspJit *j, uint64_t taken[2])
+{
+    dsp56300_take_interrupts_taken((Dsp56300Jit *)j, taken);
 }
 
 void sonic_dsp_jit_run(SonicDspJit *j, uint64_t cycles)
