@@ -11,6 +11,7 @@
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-properties.h"
 #include "exec/icount.h"
+#include "system/system.h"
 #ifndef _WIN32
 #include <poll.h>
 #endif
@@ -45,6 +46,7 @@ struct SGIVideoFileSink {
     QemuMutex lock;
     QemuCond wake;              /* the queue changed */
     bool started, stop;
+    Notifier at_exit;
     struct {
         SGIVideoFrame *f;
         uint64_t seq;
@@ -224,6 +226,20 @@ static void sink_put_frame(Object *obj, const SGIVideoFrame *f)
     qemu_mutex_unlock(&s->lock);
 }
 
+/* Exit skips unrealize: wait here for the writer, unless it is stuck. */
+static void sink_at_exit(Notifier *n, void *data)
+{
+    SGIVideoFileSink *s = container_of(n, SGIVideoFileSink, at_exit);
+    int64_t deadline = qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
+                       s->lockstep_timeout_ms;
+
+    qemu_mutex_lock(&s->lock);
+    while (s->count &&
+           lockstep_timed_wait(&s->wake, &s->lock, deadline)) {
+    }
+    qemu_mutex_unlock(&s->lock);
+}
+
 static void sink_realize(DeviceState *dev, Error **errp)
 {
     SGIVideoFileSink *s = SGI_VIDEO_FILE_SINK(dev);
@@ -258,6 +274,8 @@ static void sink_realize(DeviceState *dev, Error **errp)
     qemu_thread_create(&s->thread, "sgi-video-sink", sink_thread, s,
                        QEMU_THREAD_JOINABLE);
     s->started = true;
+    s->at_exit.notify = sink_at_exit;
+    qemu_add_exit_notifier(&s->at_exit);
 }
 
 static void sink_init(Object *obj)
@@ -280,6 +298,7 @@ static void sink_unrealize(DeviceState *dev)
     SGIVideoFileSink *s = SGI_VIDEO_FILE_SINK(dev);
 
     if (s->started) {
+        qemu_remove_exit_notifier(&s->at_exit);
         qemu_mutex_lock(&s->lock);
         s->stop = true;
         qemu_cond_broadcast(&s->wake);
