@@ -1117,6 +1117,11 @@ They are enough for the PROM to print its console, test memory and the
 processor, and reach its EFI shell (the functional test below runs exactly
 that), but no hardware measurement backs them.
 
+Commit ids quoted on the IA-64 pages before 2027-01-01 name commits of the
+trunk as it was before it was rebased onto upstream QEMU v11.2.0. The changes
+are the same but the hashes differ on today's trunk. The last pre-rebase tip,
+``df9154be56da``, is still on the forge as ``refs/pull/3324/head``.
+
 Behaviour to revisit
 --------------------
 
