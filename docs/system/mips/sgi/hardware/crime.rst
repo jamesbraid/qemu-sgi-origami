@@ -459,8 +459,9 @@ same names, sets ``eight-128m-banks`` from its
   :ref:`sgi-crime-renderer`. The crate draws a primitive with a kernel,
   built in or compiled in the background by its jit, and with its
   interpreter until the kernel is ready. Fixed at realize. It needs
-  ``functional-memory-transfer`` and a little-endian host: the kernels read
-  guest words in host order, and the device refuses to realize otherwise. The
+  ``functional-memory-transfer``, a build with the Rust GPU library
+  (``HAVE_SGI_GPU``) and a little-endian host: the kernels read guest words
+  in host order. The device refuses to realize otherwise. The
   option is not a hardware fact. ``legacy`` stays the default until a guest
   shows the iris engine matches it. The O2 machine setting
   ``iris-renderer=on`` selects ``iris``; it is a model option too.

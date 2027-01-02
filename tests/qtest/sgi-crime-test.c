@@ -528,8 +528,10 @@ static void test_renderer_narrow(void)
     static const char *const configs[] = {
         "functional-memory-transfer=on,crime-profile=1.5",
         "functional-memory-transfer=on,crime-profile=legacy-software",
+#ifdef CONFIG_HAVE_SGI_GPU
         "functional-memory-transfer=on,crime-profile=legacy-software,"
         "x-engine=iris",
+#endif
     };
     /* Offsets in the renderer window: narrow or unaligned, every one. */
     static const struct {

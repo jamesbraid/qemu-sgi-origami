@@ -9,6 +9,7 @@
 #include "hw/display/sgi-gpu-vpro.h"
 #include "hw/display/sgi-gpu-scanout.h"
 #include "hw/display/sgi-gpu-overlay.h"
+#include "hw/mips/sgi/crime-iris.h"
 
 SgiGpu *sgi_gpu_open(void)
 {
@@ -196,6 +197,91 @@ void sgi_gpu_overlay_job_free(SgiGpuOverlayJob *job)
 bool sgi_gpu_overlay_run(SgiGpuOverlay *ov, SgiGpuOverlayJob *job,
                          SgiGpuFrame *frame,
                          void (*done)(void *opaque, bool ok), void *opaque)
+{
+    return false;
+}
+
+/* crime.c refuses x-engine=iris here, but still loads its migration state. */
+CrimeIris *sgi_crime_iris_new(const CrimeIrisHost *host, uint32_t threads)
+{
+    return NULL;
+}
+
+void sgi_crime_iris_free(CrimeIris *it)
+{
+}
+
+bool sgi_crime_iris_write(CrimeIris *it, uint32_t off, uint64_t val,
+                          uint32_t bits)
+{
+    return false;
+}
+
+bool sgi_crime_iris_read(CrimeIris *it, uint32_t off, uint32_t *val)
+{
+    return false;
+}
+
+void sgi_crime_iris_read_halted(CrimeIris *it, uint32_t off, uint32_t *val)
+{
+}
+
+uint32_t sgi_crime_iris_level(CrimeIris *it)
+{
+    return 0;
+}
+
+bool sgi_crime_iris_idle(CrimeIris *it)
+{
+    return true;
+}
+
+bool sgi_crime_iris_drain(CrimeIris *it, uint64_t ns)
+{
+    return true;
+}
+
+void sgi_crime_iris_publish(CrimeIris *it)
+{
+}
+
+uint64_t sgi_crime_iris_drawn(CrimeIris *it)
+{
+    return 0;
+}
+
+uint64_t sgi_crime_iris_interp_draws(CrimeIris *it)
+{
+    return 0;
+}
+
+void sgi_crime_iris_halt(CrimeIris *it)
+{
+}
+
+void sgi_crime_iris_set_transfer_lag(CrimeIris *it, uint64_t us)
+{
+}
+
+void sgi_crime_iris_reset(CrimeIris *it)
+{
+}
+
+size_t sgi_crime_iris_state_words_max(void)
+{
+    return SGI_CRIME_IRIS_STATE_WORDS_MAX;
+}
+
+size_t sgi_crime_iris_export(CrimeIris *it, uint32_t *out, size_t cap)
+{
+    return 0;
+}
+
+void sgi_crime_iris_start(CrimeIris *it)
+{
+}
+
+bool sgi_crime_iris_import(CrimeIris *it, const uint32_t *words, size_t n)
 {
     return false;
 }

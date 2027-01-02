@@ -1523,7 +1523,7 @@ foreach dir : target_dirs
     # run per program: most groups' cases are all on the known list.
     if test in ['sgi-crime-render-test', 'sgi-crime-mte-test',
                 'sgi-crime-legacy-test', 'sgi-crime-invalid-clear-test',
-                'sgi-crime-error-test']
+                'sgi-crime-error-test'] and have_sgi_gpu
       iris_env = qtest_env
       iris_env.set('SGI_CRIME_ENGINE', 'iris')
       test('qtest-@0@/@1@-iris'.format(target_base, test),

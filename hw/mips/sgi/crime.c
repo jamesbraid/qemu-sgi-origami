@@ -2184,6 +2184,8 @@ static bool crime_iris_start(SGICrimeState *s, Error **errp)
         error_setg(errp, "sgi-crime: the iris renderer has no RAM window");
         return false;
     }
+    g_assert(sgi_crime_iris_state_words_max() ==
+             SGI_CRIME_IRIS_STATE_WORDS_MAX);
     if (s->iris_transfer_lag_us) {
         sgi_crime_iris_set_transfer_lag(s->iris, s->iris_transfer_lag_us);
     }
@@ -2200,6 +2202,13 @@ static void crime_realize(DeviceState *dev, Error **errp)
     const char *variable;
     uint64_t low, high;
 
+#ifndef CONFIG_HAVE_SGI_GPU
+    if (s->iris_selected) {
+        error_setg(errp, "sgi-crime x-engine=iris is not in this build: it "
+                   "needs the SGI GPU back end (--enable-sgi-gpu)");
+        return;
+    }
+#endif
     if (s->iris_selected && !s->functional_memory_transfer) {
         error_setg(errp, "sgi-crime x-engine=iris needs "
                    "functional-memory-transfer=on");

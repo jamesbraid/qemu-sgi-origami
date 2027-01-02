@@ -23,6 +23,7 @@
 #include "libqtest.h"
 #include "memtx.h"
 #include "qobject/qdict.h"
+#include "hw/mips/sgi/crime-iris.h"
 #include "sgi-crime-iris-known.h"
 
 #define CRIME_ENGINE_STATUS 0x15004000ULL

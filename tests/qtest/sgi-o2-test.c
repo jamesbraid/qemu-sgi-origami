@@ -5,6 +5,7 @@
 #include "qemu/bswap.h"
 #include "qemu/bitops.h"
 #include "qemu/units.h"
+#include "hw/mips/sgi/crime-iris.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "memtx.h"
@@ -11147,7 +11148,7 @@ int main(int argc, char **argv)
     add_case("o2/mace-ram-link", test_mace_ram_link);
     add_case("o2/ram-128m-aliases", test_ram_128m_aliases);
     add_case("o2/reset-registers", test_reset_registers);
-    if (G_BYTE_ORDER == G_LITTLE_ENDIAN) {
+    if (CRIME_HAS_IRIS && G_BYTE_ORDER == G_LITTLE_ENDIAN) {
         add_case("o2/iris-renderer", test_iris_renderer);
     }
     add_case("o2/interrupt-chain", test_interrupt_chain);

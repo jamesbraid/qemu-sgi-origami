@@ -1335,61 +1335,67 @@ int main(int argc, char **argv)
                    test_a_run_may_end_at_the_end_of_ram);
     qtest_add_func("/sgi/crime/ram/bank-remap",
                    test_a_bank_remap_between_commands_is_seen);
-    qtest_add_func("/sgi/crime/ram/iris-kernels",
-                   test_iris_triangles_use_kernels);
-    qtest_add_func("/sgi/crime/ram/iris-jit",
-                   test_iris_all_lanes_reach_kernels_after_warm_up);
-    qtest_add_func("/sgi/crime/ram/iris-migration",
-                   test_iris_migration_keeps_registers);
-    qtest_add_func("/sgi/crime/ram/iris-migration-refused",
-                   test_iris_migration_refused);
-    qtest_add_func("/sgi/crime/ram/iris-migration-queued",
-                   test_iris_migration_keeps_queued_drawing);
-    qtest_add_func("/sgi/crime/ram/iris-migration-banks",
-                   test_iris_migration_restores_banks_before_drawing);
+    if (CRIME_HAS_IRIS) {
+        qtest_add_func("/sgi/crime/ram/iris-kernels",
+                       test_iris_triangles_use_kernels);
+        qtest_add_func("/sgi/crime/ram/iris-jit",
+                       test_iris_all_lanes_reach_kernels_after_warm_up);
+        qtest_add_func("/sgi/crime/ram/iris-migration",
+                       test_iris_migration_keeps_registers);
+        qtest_add_func("/sgi/crime/ram/iris-migration-refused",
+                       test_iris_migration_refused);
+        qtest_add_func("/sgi/crime/ram/iris-migration-queued",
+                       test_iris_migration_keeps_queued_drawing);
+        qtest_add_func("/sgi/crime/ram/iris-migration-banks",
+                       test_iris_migration_restores_banks_before_drawing);
+    }
     qtest_add_data_func("/sgi/crime/ram/renderer-interrupts", "legacy",
                         test_renderer_interrupts);
-    qtest_add_data_func("/sgi/crime/ram/iris-renderer-interrupts",
-                        "iris", test_renderer_interrupts);
-    qtest_add_func("/sgi/crime/ram/iris-queued-levels", test_queued_levels);
-    qtest_add_func("/sgi/crime/ram/iris-full-latch-at-write",
-                   test_full_latch_at_write);
-    qtest_add_func("/sgi/crime/ram/iris-control-not-queued",
-                   test_control_not_queued);
-    qtest_add_func("/sgi/crime/ram/iris-stuck-read", test_stuck_read);
-    qtest_add_func("/sgi/crime/ram/iris-ignored-access",
-                   test_iris_ignored_access_keeps_drawing);
-    qtest_add_func("/sgi/crime/ram/iris-running-queue-level",
-                   test_running_queue_level);
-    qtest_add_func("/sgi/crime/ram/iris-full-queue-level",
-                   test_full_queue_level);
-    qtest_add_func("/sgi/crime/ram/migration-legacy-to-iris",
-                   test_migration_legacy_to_iris);
-    qtest_add_func("/sgi/crime/ram/migration-iris-to-legacy",
-                   test_migration_iris_to_legacy);
-    qtest_add_func("/sgi/crime/ram/registers-legacy-to-iris",
-                   test_registers_legacy_to_iris);
-    qtest_add_func("/sgi/crime/ram/registers-iris-to-legacy",
-                   test_registers_iris_to_legacy);
-    qtest_add_func("/sgi/crime/ram/migration-raises-idle",
-                   test_migration_raises_idle);
-    qtest_add_func("/sgi/crime/ram/migration-queued-iris-to-legacy",
-                   test_migration_queued_iris_to_legacy);
-    qtest_add_func("/sgi/crime/ram/iris-stop-drains",
-                   test_iris_stop_finishes_drawing);
+    if (CRIME_HAS_IRIS) {
+        qtest_add_data_func("/sgi/crime/ram/iris-renderer-interrupts",
+                            "iris", test_renderer_interrupts);
+        qtest_add_func("/sgi/crime/ram/iris-queued-levels", test_queued_levels);
+        qtest_add_func("/sgi/crime/ram/iris-full-latch-at-write",
+                       test_full_latch_at_write);
+        qtest_add_func("/sgi/crime/ram/iris-control-not-queued",
+                       test_control_not_queued);
+        qtest_add_func("/sgi/crime/ram/iris-stuck-read", test_stuck_read);
+        qtest_add_func("/sgi/crime/ram/iris-ignored-access",
+                       test_iris_ignored_access_keeps_drawing);
+        qtest_add_func("/sgi/crime/ram/iris-running-queue-level",
+                       test_running_queue_level);
+        qtest_add_func("/sgi/crime/ram/iris-full-queue-level",
+                       test_full_queue_level);
+        qtest_add_func("/sgi/crime/ram/migration-legacy-to-iris",
+                       test_migration_legacy_to_iris);
+        qtest_add_func("/sgi/crime/ram/migration-iris-to-legacy",
+                       test_migration_iris_to_legacy);
+        qtest_add_func("/sgi/crime/ram/registers-legacy-to-iris",
+                       test_registers_legacy_to_iris);
+        qtest_add_func("/sgi/crime/ram/registers-iris-to-legacy",
+                       test_registers_iris_to_legacy);
+        qtest_add_func("/sgi/crime/ram/migration-raises-idle",
+                       test_migration_raises_idle);
+        qtest_add_func("/sgi/crime/ram/migration-queued-iris-to-legacy",
+                       test_migration_queued_iris_to_legacy);
+        qtest_add_func("/sgi/crime/ram/iris-stop-drains",
+                       test_iris_stop_finishes_drawing);
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(issued); i++) {
         g_autofree char *legacy = g_strconcat(issued[i].path, "/legacy", NULL);
         g_autofree char *iris = g_strconcat(issued[i].path, "/iris", NULL);
 
         qtest_add_data_func(legacy, &issued[i], test_issued_legacy);
-        if (!crime_engine_skip_iris(iris)) {
+        if (CRIME_HAS_IRIS && !crime_engine_skip_iris(iris)) {
             qtest_add_data_func(iris, &issued[i], test_issued_iris);
         }
     }
     qtest_add_data_func("/sgi/crime/ram/tlb-walking-bit/legacy", "legacy",
                         test_tlb_walking_bit);
-    qtest_add_data_func("/sgi/crime/ram/tlb-walking-bit/iris", "iris",
-                        test_tlb_walking_bit);
+    if (CRIME_HAS_IRIS) {
+        qtest_add_data_func("/sgi/crime/ram/tlb-walking-bit/iris", "iris",
+                            test_tlb_walking_bit);
+    }
     if (g_test_perf()) {
         qtest_add_func("/sgi/crime/ram/clear-cost", test_tiled_clear_cost);
         qtest_add_func("/sgi/crime/ram/stream-cost", test_stream_cost);

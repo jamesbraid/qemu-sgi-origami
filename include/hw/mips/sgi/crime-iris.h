@@ -7,6 +7,15 @@
 #ifndef HW_MIPS_SGI_CRIME_IRIS_H
 #define HW_MIPS_SGI_CRIME_IRIS_H
 
+#ifdef CONFIG_HAVE_SGI_GPU
+#define CRIME_HAS_IRIS true
+#else
+#define CRIME_HAS_IRIS false
+#endif
+
+/* The library's bound, which builds without it still need to load its state. */
+#define SGI_CRIME_IRIS_STATE_WORDS_MAX (3 + 0x6000 / 4 + 3 * 65536)
+
 typedef struct CrimeIris CrimeIris;
 
 /* Callbacks run on engine threads, except mark, which publish calls. */
