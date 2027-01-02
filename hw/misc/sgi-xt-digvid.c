@@ -149,6 +149,7 @@ OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XG_VIDEO)
 #define RING_FLAG_VALID         BIT(0)
 #define RING_FLAG_ONE           BIT(1)
 #define RING_FLAG_INPUT_OFF     BIT(2)
+#define RING_FLAG_SYNC_GAINED   (BIT(2) | BIT(3))       /* XT-HDIO output */
 #define RING_FLAG_INPUT_CHANGE  BIT(5)
 #define RING_FLAG_PARITY        BIT(6)
 #define RING_FLAG_FIELD         BIT(7)
@@ -571,6 +572,8 @@ typedef struct DM2Vbob {
 #define GENLOCK_STATUS_PRESENT  BIT(2)
 #define GENLOCK_STATUS_LOCKED   BIT(3)
 #define GENLOCK_PHASE           13      /* and 14 */
+/* From the last write of a sync register to the lock; the time is a guess. */
+#define GENLOCK_LOCK_NS         (2 * SCALE_MS)
 #define GENLOCK_I2C_DATA        128
 #define GENLOCK_I2C_CONTROL     129
 /* What the index word reads: the I2C and the phase registers are ready. */
@@ -586,6 +589,7 @@ typedef struct HdioGenlock {
     bool fetched;
     uint8_t latch;
     uint8_t regs[GENLOCK_REGS];
+    QEMUTimer *lock_timer;
     PCF8584State *i2c;
     struct HdioI2CPart *eeprom;
     char barcode[SGI_SYNTHETIC_BARCODE_SIZE];
@@ -2529,6 +2533,11 @@ static void hdio_genlock_calibrate(HdioI2CPart *part)
     }
 }
 
+static void hdio_genlock_locked(void *opaque)
+{
+    dm2_ring_post(opaque, PIPE_OUT, RING_FLAG_SYNC_GAINED);
+}
+
 static bool hdio_genlock_build(DM2State *s, Error **errp)
 {
     HdioGenlock *g = &s->genlock;
@@ -2538,6 +2547,8 @@ static bool hdio_genlock_build(DM2State *s, Error **errp)
          p = p->next) {
         g->fitted |= g_str_equal(p->value, GENLOCK_PART);
     }
+    /* Without the card too: the state of a board with one may be loaded. */
+    g->lock_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, hdio_genlock_locked, s);
     if (!g->fitted) {
         return true;
     }
@@ -2604,6 +2615,11 @@ static void hdio_genlock_write(DM2State *s, uint8_t value)
             break;
         }
         g->regs[g->index] = value;
+        if ((g->index >= 7 && g->index <= 12) ||
+            (g->index >= 15 && g->index <= 18)) {
+            timer_mod(g->lock_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                     GENLOCK_LOCK_NS);
+        }
         break;
     }
 }
@@ -3136,6 +3152,8 @@ static void dm2_unrealize(DeviceState *dev)
         timer_free(s->pipe[p].poll_timer);
         s->pipe[p].field_timer = s->pipe[p].poll_timer = NULL;
     }
+    timer_free(s->genlock.lock_timer);
+    s->genlock.lock_timer = NULL;
     address_space_destroy(&s->fabric_as);
     sgi_scanout_cleanup(&s->scanout);
     sgi_video_frame_free(s->out_frame);
@@ -3178,6 +3196,9 @@ static void dm2_reset_hold(Object *obj, ResetType type)
     s->genlock.index = s->genlock.latch = 0;
     s->genlock.fetched = false;
     memset(s->genlock.regs, 0, sizeof(s->genlock.regs));
+    if (s->genlock.lock_timer) {
+        timer_del(s->genlock.lock_timer);
+    }
     for (unsigned p = 0; p < PIPE_COUNT; p++) {
         DM2Pipe *pp = &s->pipe[p];
         QEMUTimer *field = pp->field_timer, *poll = pp->poll_timer;
@@ -3568,14 +3589,15 @@ static bool hdio_genlock_needed(void *opaque)
 
 static const VMStateDescription vmstate_hdio_genlock = {
     .name = TYPE_SGI_XT_DIGVID "/genlock",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .needed = hdio_genlock_needed,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(genlock.index, DM2State),
         VMSTATE_BOOL(genlock.fetched, DM2State),
         VMSTATE_UINT8(genlock.latch, DM2State),
         VMSTATE_UINT8_ARRAY(genlock.regs, DM2State, GENLOCK_REGS),
+        VMSTATE_TIMER_PTR(genlock.lock_timer, DM2State),
         VMSTATE_END_OF_LIST()
     },
 };

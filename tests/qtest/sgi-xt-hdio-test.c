@@ -357,6 +357,38 @@ static void test_genlock(void)
     qtest_quit(qts);
 }
 
+/* A write to a sync register ends in one sync gained entry for the output. */
+static void test_sync_gained(void)
+{
+    start("");
+    bring_up();
+    genlock_wr(1, 0x0a);
+    genlock_wr(19, 0x28);
+    qtest_clock_step(qts, 5 * 1000 * 1000);
+    g_assert_cmphex(flags(0, 0), ==, 0);
+    genlock_wr(7, 1);
+    qtest_clock_step(qts, 1500 * 1000);
+    genlock_wr(18, 1);
+    qtest_clock_step(qts, 1500 * 1000);
+    g_assert_cmphex(flags(0, 0), ==, 0);
+    qtest_clock_step(qts, 1000 * 1000);
+    g_assert_cmphex(flags(0, 0), ==, 0xd);
+    g_assert_true(pending(vectors[0]));
+    qtest_clock_step(qts, 20 * 1000 * 1000);
+    g_assert_cmphex(flags(0, 1), ==, 0);
+    g_assert_cmphex(flags(1, 0), ==, 0);
+    /* Each later run of writes ends in another, unless a reset stops it. */
+    genlock_wr(12, 1);
+    qtest_clock_step(qts, 3 * 1000 * 1000);
+    g_assert_cmphex(flags(0, 1), ==, 0xd);
+    genlock_wr(15, 1);
+    qtest_system_reset(qts);
+    bring_up();
+    qtest_clock_step(qts, 5 * 1000 * 1000);
+    g_assert_cmphex(flags(0, 0), ==, 0);
+    qtest_quit(qts);
+}
+
 /* Without the card: one part on the wire, and its registers read 0. */
 static void test_no_genlock(void)
 {
@@ -369,7 +401,9 @@ static void test_no_genlock(void)
     for (int bit = 0; bit < 64; bit++) {
         g_assert_cmphex(nic_search(bit), ==, rom);
     }
-    genlock_wr(1, 0x0a);
+    genlock_wr(7, 0x0a);
+    qtest_clock_step(qts, 5 * 1000 * 1000);
+    g_assert_cmphex(flags(0, 0), ==, 0);
     g_assert_cmphex(rd(GENLOCK_INDEX), ==, 0);
     g_assert_cmphex(rd(GENLOCK_DATA), ==, 0);
     qtest_quit(qts);
@@ -826,6 +860,7 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-xt-hdio/identity", test_identity);
     qtest_add_func("sgi-xt-hdio/fpga-load", test_fpga_load);
     qtest_add_func("sgi-xt-hdio/genlock", test_genlock);
+    qtest_add_func("sgi-xt-hdio/sync-gained", test_sync_gained);
     qtest_add_func("sgi-xt-hdio/no-genlock", test_no_genlock);
     qtest_add_func("sgi-xt-hdio/registers", test_registers);
     qtest_add_func("sgi-xt-hdio/loopback", test_loopback);

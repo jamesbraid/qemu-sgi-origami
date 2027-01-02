@@ -1469,6 +1469,11 @@ others hold is *unknown*.
        tool reads them: the library learns of a lost lock from the status
        ring.
      - *software expectation* (:re:`chips devices/xthd/genlock.md#8-lock-and-reference-as-software-learns-of-them @5e06a8adcc05; software expectation; software`)
+   * - Sync gained
+     - At the start of an output in genlock the library reports sync lost to
+       the application, unless the output's ring has had flag bits 2 and 3
+       together since the sync was set. When a board posts them is *unknown*.
+     - *software expectation* (:re:`chips devices/xthd/genlock.md#sync-lost-at-output-start @b2144e00c780; software expectation; software`)
 
 Connectors
 ==========
@@ -1695,6 +1700,12 @@ hardware is unknown, an *approximation*.
        number at 0, and the part at ``0x26`` stores its registers, through a
        reset too. Limitation: no reference signal is modelled. The output
        runs at its own rate whatever the sync, and never loses lock.
+   * - Sync gained
+     - 2 ms after the last of a run of writes to the daughtercard's indexes 7
+       to 12 and 15 to 18, flag bits 2 and 3 are posted once on the output's
+       ring. It needs no transfer, and is lost if the ring page is not
+       mapped. Limitation: when a board reports it is unknown, so the event
+       and the time are an approximation.
    * - Error causes
      - Only bit 13 is raised. A slot whose first page is invalid is reported
        aborted; an invalid page after it ends the buffer there.
@@ -1716,10 +1727,10 @@ Tests
 
 ``tests/qtest/sgi-xt-hdio-test.c`` runs the board on an Origin 2000: the identity,
 each FPGA's load (to its last byte for the bridge, and for all eight in a
-thorough run), the daughtercard's one-wire part, registers and I2C parts, and
-a board without it, the registers whose offsets are not the DM3's, a looped-back
-interleaved transfer with both pipes' interrupts and bytes, flipped and offset
-buffers, separate fields, the field rates, a raster no format has, an invalid
-map RAM entry, and the size and rate of a recorded 720p picture. The
-code it shares with the DM2 is tested by ``octane-xt-digvid-test.c`` and
+thorough run), the daughtercard's one-wire part, registers, I2C parts and sync
+gained report, and a board without it, the registers whose offsets are not the
+DM3's, a looped-back interleaved transfer with both pipes' interrupts and
+bytes, flipped and offset buffers, separate fields, the field rates, a raster
+no format has, an invalid map RAM entry, and the size and rate of a recorded
+720p picture. The code it shares with the DM2 is tested by ``octane-xt-digvid-test.c`` and
 ``octane-xt-digvid-video-test.c``.
