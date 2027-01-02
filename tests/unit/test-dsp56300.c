@@ -736,6 +736,24 @@ static void test_address_mask(void)
     g_free(f);
 }
 
+/* DSP56000 Family Manual, table A-6: clocks, two to a cycle. */
+static void test_family_cycles(void)
+{
+    Fixture *f = fx_new();
+
+    /* JMP $4 ; at 4: BSET #7,X:$3 ; MOVE #$12,X0 ; REP #2 ; NOP */
+    LOAD(f, 0, 0x0c0004);
+    LOAD(f, 4, 0x0a0327, 0x241200, 0x0602a0, 0x000000, WAIT);
+    f->d.pc = 0;
+    dsp56300_set_address_mask(&f->d, 0xffff);
+    g_assert_cmpuint(dsp56300_step(&f->d), ==, 4 / 2);
+    g_assert_cmpuint(dsp56300_step(&f->d), ==, 4 / 2);
+    g_assert_cmpuint(dsp56300_step(&f->d), ==, 2 / 2);
+    g_assert_cmpuint(dsp56300_step(&f->d), ==, 4 / 2);
+    g_assert_cmpuint(dsp56300_step(&f->d), ==, 2 / 2);
+    g_free(f);
+}
+
 static void test_move_immediates(void)
 {
     Fixture *f = fx_new();
@@ -984,6 +1002,15 @@ static void test_do_call_last(void)
     Fixture *f = fx_new();
 
     /* DO #3,LA=4 ; NOP ; JSR >$20 (ends the loop) ; WAIT ; $20: INC A ; RTS */
+    LOAD(f, 0, 0x060380, 4, NOP, 0x0bf080, 0x20, WAIT);
+    LOAD(f, 0x20, INC_A, RTS);
+    go(f);
+    ASSERT_ACC(f, 0, 1);                /* the DSP56300 leaves the loop */
+    g_assert_cmphex(f->d.sp, ==, 2);
+    g_free(f);
+
+    f = fx_new();
+    dsp56300_set_address_mask(&f->d, 0xffff);
     LOAD(f, 0, 0x060380, 4, NOP, 0x0bf080, 0x20, WAIT);
     LOAD(f, 0x20, INC_A, RTS);
     go(f);
@@ -2219,6 +2246,7 @@ int main(int argc, char **argv)
     g_test_add_func("/dsp56300/flow/jcc-ea", test_jcc_ea);
     g_test_add_func("/dsp56300/irq/trapcc", test_trapcc);
     g_test_add_func("/dsp56300/move/address-mask", test_address_mask);
+    g_test_add_func("/dsp56300/family-cycles", test_family_cycles);
     g_test_add_func("/dsp56300/cache", test_cache_instructions);
     g_test_add_func("/dsp56300/stop-reset", test_stop_and_reset_instruction);
     g_test_add_func("/dsp56300/shift/register-cmpu",

@@ -181,6 +181,8 @@ struct DSP56300State {
 
     /* Set by dsp56300_run() when the program is in a tight wait loop. */
     bool idle;
+    /* A callback sets it to end the run after this instruction. */
+    bool stop;
 
     /* Interrupts: pending flag, level, and level-triggered flag per vector. */
     uint8_t irq_pending[128];
@@ -213,7 +215,8 @@ void dsp56300_init(DSP56300State *s, const DSP56300Ops *ops, void *opaque);
 /*
  * Narrow the address bus, for a DSP56001-family board whose programs leave
  * bits above 16 in an address register. Register contents keep 24 bits;
- * only the address the memory sees is cut.
+ * only the address the memory sees is cut. Instructions then also take the
+ * cycles of a DSP56000-family part.
  */
 void dsp56300_set_address_mask(DSP56300State *s, uint32_t mask);
 

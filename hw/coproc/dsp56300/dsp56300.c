@@ -758,6 +758,82 @@ void dsp56300_irq_lower(DSP56300State *s, uint32_t vector)
     }
 }
 
+/*
+ * Instruction cycles (two clocks) of a DSP56000-family part without wait
+ * states: DSP56000 Family Manual, tables A-6 to A-13. 0: not listed.
+ */
+static unsigned int dsp56000_cycles(uint32_t op)
+{
+    unsigned int mode = (op >> 8) & 0x3f, kind = (op >> 14) & 3;
+    unsigned int extra = mode >> 3 == 5 || mode >> 3 == 7 || mode == 0x30 ||
+                         mode == 0x34;
+    unsigned int ea = kind == 1 ? extra : 0;
+
+    switch (op >> 16) {
+    case 0x00:
+        if ((op & 0xfc) == 0xb8 || (op & 0xfc) == 0xf8) {
+            return 1;                                   /* ANDI, ORI */
+        }
+        switch (op) {
+        case 0x000000:                                  /* NOP */
+        case 0x00008c:                                  /* ENDDO */
+            return 1;
+        case 0x000004:                                  /* RTI */
+        case 0x00000c:                                  /* RTS */
+        case 0x000084:                                  /* RESET */
+            return 2;
+        case 0x000006:                                  /* SWI */
+            return 4;
+        default:
+            return 0;
+        }
+    case 0x01:
+        return (op & 0xfff8f7) == 0x01d815;             /* NORM */
+    case 0x04:
+        if ((op & 0xe0) == 0xa0) {
+            return 1;                                   /* MOVEC */
+        }
+        return (op & 0xe000) == 0x4000 ? 2 : 0;         /* LUA */
+    case 0x05:
+        return 1 + ea;                                  /* MOVEC */
+    case 0x06:
+        return (op & 0x20 ? 2 : 3) + ea;                /* REP, DO */
+    case 0x07:
+        return 3 + ea;                                  /* MOVEM */
+    case 0x08:
+    case 0x09:
+        if (!(op & 0x4000)) {
+            return 1 + extra;                           /* X:R parallel move */
+        }
+        switch ((op >> 6) & 3) {                        /* MOVEP */
+        case 0:
+            return mode >= 4 && mode < 16 ? 1 : 2;
+        case 1:
+            return 3 + extra;
+        default:
+            return mode == 0x34 ? 2 : 2 + extra;
+        }
+    case 0x0a:
+    case 0x0b:
+        if (kind == 3) {                                /* jump, or register */
+            return op & 0x80 ? 2 + extra : op & 0x40 ? 2 : 3;
+        }
+        return (op & 0x80 ? 3 : 2) + ea;                /* JSET, BSET, ... */
+    case 0x0c:
+    case 0x0d:
+        return op & 0xf000 ? 0 : 2;                     /* JMP, JSR */
+    case 0x0e:
+    case 0x0f:
+        return 2;                                       /* Jcc, JScc */
+    case 0x10 ... 0x1f:
+        return 1 + extra;
+    case 0x40 ... 0x7f:
+        return op & 0x4000 ? 1 + extra : 1;
+    default:
+        return op >> 16 >= 0x20;
+    }
+}
+
 static unsigned int exec_insn(DSP56300State *s, uint32_t addr, bool in_int)
 {
     uint32_t op = dsp_read(s, DSP56300_SPACE_P, addr);
@@ -769,6 +845,9 @@ static unsigned int exec_insn(DSP56300State *s, uint32_t addr, bool in_int)
     s->in_int = in_int;
     s->npc = (addr + 1) & M24;
     dispatch(s, op);
+    if (s->addr_mask != M24) {
+        s->icycles = dsp56000_cycles(op) ?: s->icycles;
+    }
     if (!(s->flow & FLOW_JUMP)) {
         s->npc = (addr + 1 + s->ext) & M24;
     }
@@ -902,8 +981,8 @@ static void loop_end(DSP56300State *s)
 }
 
 /*
- * A pass also ends when RTS lands just past the last instruction, which is
- * how a call as the last instruction comes back to the loop.
+ * On the DSP56000 a pass also ends when RTS lands just past the last
+ * instruction, which is how a call there comes back to the loop.
  */
 static void finish_insn(DSP56300State *s, unsigned int len)
 {
@@ -911,7 +990,8 @@ static void finish_insn(DSP56300State *s, unsigned int len)
         if (!(s->flow & FLOW_JUMP) &&
             ((s->ipc + len - 1) & M24) == s->la) {
             loop_end(s);
-        } else if ((s->flow & FLOW_RET) && s->npc == ((s->la + 1) & M24)) {
+        } else if (s->addr_mask != M24 && (s->flow & FLOW_RET) &&
+                   s->npc == ((s->la + 1) & M24)) {
             loop_end(s);
         }
     }
@@ -964,8 +1044,8 @@ uint64_t dsp56300_run(DSP56300State *s, uint64_t max_cycles)
 {
     uint64_t used = 0;
 
-    s->idle = false;
-    while (used < max_cycles) {
+    s->idle = s->stop = false;
+    while (used < max_cycles && !s->stop) {
         unsigned int c = dsp56300_step(s);
 
         used += c;
