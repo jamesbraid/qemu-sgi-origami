@@ -363,6 +363,90 @@ static void test_fields(void)
     qtest_quit(qts);
 }
 
+/*
+ * Fields that fall due while the host is busy all come once it is not, half a
+ * period apart, so that a capture misses none.
+ */
+static void test_late_fields(void)
+{
+    unsigned n = 0;
+
+    start("");
+    bring_up();
+    wr(OUT_RASTER, (1124 << 12) | 2199);
+    wr(raster[0], (540 << 12) | 960);
+    wr(OUT_ENABLE, 1);
+    qtest_clock_step(qts, 17 * 1000 * 1000);
+    g_assert_cmphex(flags(0, 0), !=, 0);
+    qtest_clock_timers(qts, false);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(flags(0, 1), ==, 0);
+    qtest_clock_timers(qts, true);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(flags(0, 1), !=, 0);
+    g_assert_cmphex(flags(0, 2), ==, 0);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    for (unsigned i = 1; i < 16; i++) {
+        n += flags(0, i) != 0;
+    }
+    g_assert_cmpuint(n, ==, 12);        /* of 16.7 ms, in 217 ms */
+    qtest_quit(qts);
+}
+
+/* After a longer stall the schedule moves on, to 250 ms before the present. */
+static void test_long_stall(void)
+{
+    uint32_t stamp[4], field;
+
+    start("");
+    bring_up();
+    wr(OUT_RASTER, (1124 << 12) | 2199);
+    wr(raster[0], (540 << 12) | 960);
+    wr(OUT_ENABLE, 1);
+    qtest_clock_step(qts, 34 * 1000 * 1000);
+    qtest_clock_timers(qts, false);
+    qtest_clock_step(qts, 1000 * 1000 * 1000);
+    qtest_clock_timers(qts, true);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    for (unsigned i = 0; i < 4; i++) {
+        g_assert_cmphex(flags(0, i), !=, 0);
+        stamp[i] = ram_l(RING_HOST(0) + i * 0x80) & 0xffffff;
+    }
+    field = stamp[1] - stamp[0];
+    g_assert_cmpuint(stamp[2] - stamp[1], <=, field + 1);
+    /* From 50 ms to 784 ms is 44 fields. */
+    g_assert_cmpuint((stamp[3] - stamp[2]) / field, >=, 43);
+    g_assert_cmpuint((stamp[3] - stamp[2]) / field, <=, 45);
+    qtest_quit(qts);
+}
+
+/* A store to the counter gives up late fields: all would read its base. */
+static void test_late_counter(void)
+{
+    uint32_t stamp[3];
+
+    start("");
+    bring_up();
+    wr(OUT_RASTER, (1124 << 12) | 2199);
+    wr(raster[0], (540 << 12) | 960);
+    wr(OUT_ENABLE, 1);
+    qtest_clock_timers(qts, false);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    qtest_clock_timers(qts, true);
+    qtest_clock_step(qts, 1000);
+    g_assert_cmphex(flags(0, 0), !=, 0);
+    wr(GIF_COUNTER, 0);
+    qtest_clock_step(qts, 60 * 1000 * 1000);
+    for (unsigned i = 0; i < 3; i++) {
+        g_assert_cmphex(flags(0, i + 1), !=, 0);
+        stamp[i] = ram_l(RING_HOST(0) + (i + 1) * 0x80) & 0xffffff;
+    }
+    g_assert_cmphex(stamp[0], ==, 0);
+    g_assert_cmpuint(stamp[1], >, 0);
+    g_assert_cmpint(abs((int)(stamp[2] - 2 * stamp[1])), <=, 1);
+    qtest_quit(qts);
+}
+
 /* A raster no format has must not make the field timer run without pause. */
 static void test_short_raster(void)
 {
@@ -559,6 +643,9 @@ int main(int argc, char **argv)
     qtest_add_func("sgi-xt-hdio/registers", test_registers);
     qtest_add_func("sgi-xt-hdio/loopback", test_loopback);
     qtest_add_func("sgi-xt-hdio/fields", test_fields);
+    qtest_add_func("sgi-xt-hdio/late-fields", test_late_fields);
+    qtest_add_func("sgi-xt-hdio/long-stall", test_long_stall);
+    qtest_add_func("sgi-xt-hdio/late-counter", test_late_counter);
     qtest_add_func("sgi-xt-hdio/short-raster", test_short_raster);
     qtest_add_func("sgi-xt-hdio/starts", test_starts);
     qtest_add_func("sgi-xt-hdio/source-flip", test_source_flip);

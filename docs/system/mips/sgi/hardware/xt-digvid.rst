@@ -2124,6 +2124,11 @@ driver from the ring, not by the library
   due one period after the last, so the host's timer latency does not
   reach the counter: a guest run that stamped with the time the timer ran
   saw frame steps of 33.39 to 33.42 ms and failed the 33,378,000 ns limit.
+  A board that the host runs up to 250 ms late still gives every field,
+  stamped with its own time. Until it has caught up they are delivered
+  half a period apart. A longer stall loses the oldest (*approximation*:
+  the limit and the pace are the model's choice). A store to the counter
+  gives up the fields still due.
 - Lost sequences. The library reports a lost sequence only when the
   previous completed buffer's counter is below the new counter less the
   expected step: 1 for a progressive or single-field path, otherwise 2

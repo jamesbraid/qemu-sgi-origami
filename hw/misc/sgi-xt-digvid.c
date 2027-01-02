@@ -173,6 +173,8 @@ OBJECT_DECLARE_TYPE(DM2State, DM2Class, SGI_XG_VIDEO)
 
 /* How often a held status entry looks at the host's VALID bit again. */
 #define RING_POLL_NS            (1 * SCALE_MS)
+/* A board held up this long still gives every field; longer, some are lost. */
+#define FIELD_CATCH_UP_NS       (250 * SCALE_MS)
 
 /* "VBOB control channel". */
 #define VBOB_WORDS              12
@@ -509,6 +511,7 @@ typedef struct DM2Pipe {
     uint32_t pending_flags;
     /* When the pending (or last) field timer was set to fire; 0 when idle. */
     int64_t next_field_ns;
+    int64_t run_ns;             /* when the last field began to run */
     /* When the last field tick ran; for the trace only, not migrated. */
     int64_t last_tick_ns;
     QEMUTimer *field_timer;
@@ -771,6 +774,13 @@ static void dm2_ust_set(DM2State *s, uint32_t value)
 {
     s->ust_base = value;
     s->ust_zero_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    /* Fields still due from before would all be stamped with the base. */
+    for (unsigned p = 0; p < PIPE_COUNT; p++) {
+        if (s->pipe[p].next_field_ns) {
+            s->pipe[p].next_field_ns = MAX(s->pipe[p].next_field_ns,
+                                           s->ust_zero_ns);
+        }
+    }
 }
 
 static uint32_t dm2_ring_base(unsigned pipe)
@@ -1439,12 +1449,18 @@ static void dm2_pipe_update(DM2State *s, unsigned p)
     if (dm2_pipe_running(s, p)) {
         if (!timer_pending(pp->field_timer)) {
             int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+            int64_t period = dm2_pipe_period_ns(s, p);
             int64_t when = (pp->next_field_ns ? pp->next_field_ns : now) +
-                           dm2_pipe_period_ns(s, p);
+                           period;
 
-            /* Each field is one period after the last, not after its run. */
-            pp->next_field_ns = MAX(when, now);
-            timer_mod(pp->field_timer, pp->next_field_ns);
+            /*
+             * Each field is one period after the last, not after its run. Late
+             * ones come at twice the pace, for the guest to requeue buffers.
+             */
+            pp->next_field_ns = MAX(when, now - FIELD_CATCH_UP_NS);
+            timer_mod(pp->field_timer, pp->next_field_ns >= now ?
+                                       pp->next_field_ns :
+                                       MAX(now, pp->run_ns + period / 2));
         }
     } else {
         timer_del(pp->field_timer);
@@ -1784,6 +1800,7 @@ static void dm2_field_tick(DM2State *s, unsigned p)
     int64_t field_ns = pp->next_field_ns;
     bool signal_lost = false;
 
+    pp->run_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     /* "Pipe start, counters and timing": 1 on a stream's first field. */
     if (!(pp->field_ints & 1) || (dm2_is_hdio(s) && hdio_whole_frame(s, p))) {
         flags |= dc->parity_flag;
