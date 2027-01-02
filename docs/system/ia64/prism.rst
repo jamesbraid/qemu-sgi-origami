@@ -415,19 +415,32 @@ execution`` (evidence ``ia64-prism-t2-login-2026-12-30``). Each of those runs
 printed ``FAILED`` for the journal, udev, hwdb-update and polkit units, whose
 timeouts systemd recovered from; they were not examined.
 
-That the alarm killed the generators is *inferred*: it follows from the guest's
-printk times (32.9 and 33.5 s from the machine-id line to the failure, 30 s plus
-about 3 s), the silent kernel and the source, and no trace or systemd debug log
-shows it. Which generator is slow, and whether it is the emulated CPU or the
-cold reads from the emulated CD, is *unknown*. The optimised build is not shown
-to win always: its slowest start was 33 s against the 30 s alarm, and 0 of 6 and
-0 of 17 bound its rate below about 13 per cent, not to zero. One of two starts in a
-later sweep of the acceptance files froze the same way on an optimised build (host
-load 140 to 270, trunk ``dca0136e336f``, evidence ``ia64-final-sweep-2026-12-31``);
-the other reached ``Madison login:``. The Debian 7 Prism file passed there. Nothing was typed at
-the login prompt, and the optimised runs did not check the guest after it. A
-debug build that must pass needs a longer generator timeout inside the ISO's
-systemd, which is not a QEMU change.
+That the alarm killed the generators is *established* from the guest's own log: a
+run with systemd debug logging on an optimised build printed ``(sd-gens)`` forking
+``(generators)`` at 256.8 s and ``'(generators)' terminated by signal ALRM`` at
+286.9 s, then the ``Protocol error`` and ``Freezing execution`` lines. In systemd
+262 that error only means the child exited non-zero; no ``clone``, ``unshare`` or
+``socketpair`` call failed. All three freezes of the unmodified binary show the
+ALRM line. The generators are slow because of cold reads: one 8.5 MB library took
+11.6 s, of which 11.3 s was guest kernel CPU, mostly decompression, while the CD
+itself reads at 13 MB/s. The guest's squashfs module has one decompressor
+(*inferred* from the module's strings), so the four CPUs queue for it. With the
+libraries read before systemd starts, the window fell to 5.5 to 11.0 s in 4 of 4
+runs. Under ``-icount shift=0,sleep=off`` it was 1.9 to 3.0 s in 3 of 3 runs, and
+one such run on the untouched ISO reached ``Madison login:`` after about 1 h 37 min.
+
+Counts on the optimised build, from ISO copies with systemd debug logging and host
+load 97 to 369: 3 of 30 starts froze, with generator windows of 18 to 29.5 s on the
+passes. Skipping the ALAT replay when the table is empty sped up one cold read but
+left the freezes at 4 of 19, so it is not a fix. The rate on the unmodified ISO is
+not measured. One of two starts in the sweep of 2026-12-31 and one of three on
+trunk ``71d359776c3c`` (evidence ``ia64-sweep-new-trunk-2027-01-01``) froze the same
+way; the rest reached ``Madison login:``. The Debian 7 Prism file passed in both.
+Nothing was typed at the login prompt, and the optimised runs did not check the
+guest after it. The timer, protection-key and TLB paths were not traced, because
+the warm-cache result leaves them nothing to explain. A run that must pass every
+time needs a longer generator timeout inside the ISO's systemd, or the libraries
+read first, which is not a QEMU change. Evidence: ``ia64-prism-t2-freeze-2027-01-01``.
 
 .. _prism-functional:
 
