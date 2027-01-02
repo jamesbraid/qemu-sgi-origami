@@ -4,9 +4,7 @@
  * block.
  *
  * The board carries four DSPs (hw/misc/sgi-sonic-usp-dsp.c), a SCSI
- * controller and an EPROM that the window reaches. The SCSI controller and
- * the EPROM are not modelled yet; a guest access to them is logged as
- * unimplemented and reads zero.
+ * controller with a FIFO to DSP 0, and an EPROM that is not modelled.
  *
  * Hardware reference: docs/system/mips/sgi/hardware/sonic-usp.rst.
  */
@@ -22,10 +20,15 @@
 #include "hw/core/irq.h"
 #include "hw/pci/pci_device.h"
 #include "hw/scsi/esp.h"
+#include "migration/blocker.h"
 #include "migration/vmstate.h"
+#include "exec/icount.h"
 #include "qemu/audio.h"
 #include "qemu/error-report.h"
+#include "qemu/main-loop.h"
+#include "system/runstate.h"
 #include "qemu/target-info.h"
+#include "system/qtest.h"
 #include "qom/object.h"
 
 #define TYPE_SGI_SONIC_USP "sgi-sonic-usp"
@@ -34,7 +37,11 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 #define SONIC_VENDOR_ID     0x1263
 #define SONIC_USP_DEVICE_ID 0x00c9
 
+#define FIFO_BYTES          1024    /* between the SCSI controller and DSP 0 */
+#define FIFO_HALF           (FIFO_BYTES / 2)
+#define FIFO_IDLE           0xff    /* not a bus phase */
 #define OUT_FRAMES          4096
+#define OUT_BATCH           64      /* frames between two wakes of the main loop */
 #define OUT_HZ              48000
 
 #define WINDOW_BAR          1
@@ -63,6 +70,7 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 #define MISC_IRQ_ENABLE     (1u << 0)
 #define MISC_SCSI_DRAM      (1u << 1)
 #define MISC_COMMAND_MODE   (1u << 3)
+#define RESET_FIFO          (1u << 2)
 #define INT_SCSI            (1u << 4)
 
 /* The EEPROM is bit-banged through the byte of the word at CSR_EEPROM. */
@@ -76,7 +84,6 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 enum { EE_CMD, EE_ADDR_HI, EE_ADDR_LO, EE_DATA_IN, EE_OUT };
 
 #define RESET_DSPS          (1u << 0)
-#define RESET_SCSI          (1u << 2)
 
 struct SonicUSPClass {
     PCIDeviceClass parent_class;
@@ -91,7 +98,14 @@ struct SonicUSPState {
     uint8_t csr[CSR_SIZE / 4];
     SonicUspShared shared;
     SysBusESPState esp;
-    bool scsi_irq;
+    qemu_irq esp_irq, esp_drq;
+    bool scsi_irq, scsi_drq;
+    uint32_t write_left, read_left;     /* see scsi_look() */
+    /* The FIFO, and the bus phase that uses it: STAT_DI, STAT_DO or idle. */
+    uint8_t fifo[FIFO_BYTES];
+    uint32_t fifo_head, fifo_count;
+    uint8_t fifo_phase;
+    bool fifo_busy;
     MemoryRegion dram;
     uint32_t dram_kwords;
     SonicUspDsp dsp[SONIC_USP_DSPS];
@@ -108,7 +122,11 @@ struct SonicUSPState {
     uint32_t out_head, out_count;
     /* What DSP 2 has played, readable as properties for the tests. */
     uint64_t frames_out;
-    uint32_t last_left;
+    uint32_t last_left, last_right;
+    char *dsp_engine;
+    OnOffAuto dsp_thread;
+    Error *migration_blocker;
+    VMChangeStateEntry *vm_state;
 };
 
 static bool csr_stored(hwaddr off)
@@ -249,30 +267,67 @@ static void usp_update_irq(SonicUSPState *s)
 
 static void usp_pin_changed(void *opaque)
 {
-    usp_update_irq(opaque);
+    SonicUSPState *s = opaque;
+
+    if (bql_locked()) {
+        usp_update_irq(s);
+    } else {
+        qemu_bh_schedule(s->shared.bh);
+    }
 }
 
 static void usp_scsi_irq(void *opaque, int n, int level)
 {
     SonicUSPState *s = opaque;
 
+    sonic_usp_lock(&s->shared);
     s->scsi_irq = level;
     usp_update_irq(s);
+    sonic_usp_unlock(&s->shared);
 }
 
-/* DMA request: the DSP takes it as IRQA, which is inferred from its program. */
+/* The controller may be in the middle of a command, so serve it later. */
 static void usp_scsi_drq(void *opaque, int n, int level)
 {
     SonicUSPState *s = opaque;
 
-    s->shared.drq = level;
-    sonic_usp_dsp_irqa(&s->dsp[0]);
+    qatomic_set(&s->scsi_drq, level);
+    if (level && s->shared.bh) {
+        qemu_bh_schedule(s->shared.bh);
+    }
+}
+
+static uint32_t scsi_count(SonicUSPState *s)
+{
+    const uint8_t *regs = s->esp.esp.rregs;
+
+    return regs[ESP_TCLO] | regs[ESP_TCMID] << 8 | regs[ESP_TCHI] << 16;
+}
+
+/*
+ * How much of a write the controller has still to take. Its model leaves the
+ * request up after the last byte, and a byte it took then would be lost.
+ */
+static uint32_t scsi_write_left(SonicUSPState *s)
+{
+    uint32_t count = scsi_count(s);
+
+    return count - MIN(count, fifo8_num_used(&s->esp.esp.fifo));
+}
+
+/* DSP 0's thread has no lock for the controller: keep what it looks at. */
+static void scsi_look(SonicUSPState *s)
+{
+    qatomic_set(&s->write_left, scsi_write_left(s));
+    qatomic_set(&s->read_left,
+                scsi_count(s) + fifo8_num_used(&s->esp.esp.fifo));
 }
 
 static void usp_scsi_reset(SonicUSPState *s)
 {
     esp_hard_reset(&s->esp.esp);
     qemu_irq_lower(s->esp.esp.irq);
+    scsi_look(s);
     /* Nothing on the board gates the controller's DMA, so it is always on. */
     qemu_irq_raise(qdev_get_gpio_in(DEVICE(&s->esp), 1));
 }
@@ -304,24 +359,144 @@ static void usp_scsi_pdma_write(void *opaque, uint32_t val)
                                  MEMTXATTRS_UNSPECIFIED);
 }
 
-/*
- * With miscellaneous control bit 1 set, a column read of the dynamic RAM
- * moves a word between the controller and that cell (inferred); the phase
- * says which way.
- */
-static void usp_scsi_dram(void *opaque, uint32_t *cell)
+static void fifo_push(SonicUSPState *s, uint32_t val)
 {
-    SonicUSPState *s = opaque;
-    uint8_t phase = s->esp.esp.rregs[ESP_RSTAT] & 7;
+    for (int shift = 8; shift >= 0; shift -= 8) {
+        s->fifo[(s->fifo_head + s->fifo_count++) % FIFO_BYTES] = val >> shift;
+    }
+}
 
-    if (!(s->csr[CSR_MISC / 4] & MISC_SCSI_DRAM) || !s->shared.drq) {
+static uint32_t fifo_pop(SonicUSPState *s)
+{
+    uint32_t val = 0;
+
+    for (unsigned int i = 0; i < 2; i++) {
+        val = val << 8 | s->fifo[s->fifo_head];
+        s->fifo_head = (s->fifo_head + 1) % FIFO_BYTES;
+        s->fifo_count--;
+    }
+    return val;
+}
+
+static bool fifo_has_word(const SonicUSPState *s)
+{
+    return s->fifo_phase == STAT_DI && s->fifo_count >= 2;
+}
+
+static bool fifo_has_room(const SonicUSPState *s)
+{
+    return s->fifo_phase == STAT_DO && s->fifo_count <= FIFO_BYTES - 2;
+}
+
+/* The controller reports the end of a read once the FIFO has taken it all. */
+static bool scsi_read_fits(SonicUSPState *s)
+{
+    return qatomic_read(&s->read_left) + s->fifo_count <= FIFO_BYTES;
+}
+
+/* DSP 0's IRQA: there is half a FIFO to read, or room for half to write. */
+static void fifo_update_irqa(SonicUSPState *s)
+{
+    bool level = (s->fifo_phase == STAT_DI && s->fifo_count >= FIFO_HALF) ||
+                 (s->fifo_phase == STAT_DO && s->fifo_count <= FIFO_HALF &&
+                  qatomic_read(&s->write_left) > s->fifo_count);
+
+    if (level != s->shared.irqa) {
+        s->shared.irqa = level;
+        sonic_usp_dsp_irqa(&s->dsp[0]);
+    }
+}
+
+/* Move what the controller asks for, with the BQL and the board's lock. */
+static void fifo_serve(SonicUSPState *s)
+{
+    if (s->fifo_busy) {
         return;
     }
-    if (phase == STAT_DI) {
-        *cell = usp_scsi_pdma_read(s) << 8;
-    } else if (phase == STAT_DO) {
-        usp_scsi_pdma_write(s, *cell >> 8);
+    s->fifo_busy = true;
+    while (s->scsi_drq) {
+        uint8_t phase = s->esp.esp.rregs[ESP_RSTAT] & 7;
+
+        if (phase == STAT_DO && !scsi_write_left(s)) {
+            break;
+        }
+        if (phase == STAT_DI || phase == STAT_DO) {
+            s->fifo_phase = phase;
+        }
+        if (phase == STAT_DI && s->fifo_count <= FIFO_BYTES - 2) {
+            fifo_push(s, usp_scsi_pdma_read(s));
+        } else if (phase == STAT_DO && s->fifo_count >= 2) {
+            usp_scsi_pdma_write(s, fifo_pop(s));
+        } else {
+            break;
+        }
     }
+    s->fifo_busy = false;
+    scsi_look(s);
+    fifo_update_irqa(s);
+}
+
+/* DSP 0 has moved a word: the controller may go on. */
+static void fifo_moved(SonicUSPState *s)
+{
+    fifo_update_irqa(s);
+    if (qatomic_read(&s->scsi_drq)) {
+        if (bql_locked()) {
+            fifo_serve(s);
+        } else if (s->fifo_phase == STAT_DO || s->fifo_count <= FIFO_HALF ||
+                   scsi_read_fits(s)) {
+            qemu_bh_schedule(s->shared.bh);
+        }
+    }
+}
+
+static uint32_t usp_scsi_read(void *opaque)
+{
+    SonicUSPState *s = opaque;
+    uint32_t val;
+
+    if (!fifo_has_word(s)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-sonic-usp: read of an empty SCSI "
+                      "FIFO\n");
+        return 0;
+    }
+    val = fifo_pop(s);
+    fifo_moved(s);
+    return val;
+}
+
+static void usp_scsi_write(void *opaque, uint32_t val)
+{
+    SonicUSPState *s = opaque;
+
+    if (!fifo_has_room(s)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-sonic-usp: write to a SCSI FIFO "
+                      "that takes none\n");
+        return;
+    }
+    fifo_push(s, val);
+    fifo_moved(s);
+}
+
+/*
+ * With miscellaneous control bit 1 set, a read in the data port's window
+ * moves a word between the FIFO and the dynamic RAM cell at that column.
+ */
+static bool usp_scsi_dram(void *opaque, uint32_t *cell)
+{
+    SonicUSPState *s = opaque;
+
+    if (!(s->csr[CSR_MISC / 4] & MISC_SCSI_DRAM)) {
+        return false;
+    }
+    if (fifo_has_word(s)) {
+        *cell = fifo_pop(s) << 8;
+        fifo_moved(s);
+    } else if (fifo_has_room(s)) {
+        fifo_push(s, *cell >> 8);
+        fifo_moved(s);
+    }
+    return true;
 }
 
 static void usp_out_flush(SonicUSPState *s)
@@ -341,7 +516,26 @@ static void usp_out_flush(SonicUSPState *s)
 
 static void usp_out_callback(void *opaque, int avail)
 {
-    usp_out_flush(opaque);
+    SonicUSPState *s = opaque;
+
+    sonic_usp_lock(&s->shared);
+    usp_out_flush(s);
+    sonic_usp_unlock(&s->shared);
+}
+
+/* What the board's thread leaves for the main loop; locking serves a call. */
+static void usp_bh(void *opaque)
+{
+    SonicUSPState *s = opaque;
+
+    if (!runstate_is_running()) {
+        return;                 /* usp_vm_state() schedules it again */
+    }
+    sonic_usp_lock(&s->shared);
+    fifo_serve(s);
+    usp_update_irq(s);
+    usp_out_flush(s);
+    sonic_usp_unlock(&s->shared);
 }
 
 /* Output channels 1 and 2 are the host's left and right; a full queue drops. */
@@ -352,13 +546,18 @@ static void usp_audio_out(void *opaque, const int32_t *slots)
 
     s->frames_out++;
     s->last_left = slots[0] & 0xffffff;
+    s->last_right = slots[1] & 0xffffff;
     if (!s->voice || s->out_count == OUT_FRAMES) {
         return;
     }
     s->out[2 * at] = slots[0] * 256;
     s->out[2 * at + 1] = slots[1] * 256;
     s->out_count++;
-    usp_out_flush(s);
+    if (bql_locked()) {
+        usp_out_flush(s);
+    } else if (s->out_count % OUT_BATCH == 0) {
+        qemu_bh_schedule(s->shared.bh);
+    }
 }
 
 /* The test register and the two reserved ones are not described. */
@@ -375,9 +574,10 @@ static void usp_reset_control(SonicUSPState *s, uint8_t old, uint8_t val)
         }
         usp_update_irq(s);
     }
-    if ((val & ~old) & RESET_SCSI) {
-        usp_scsi_reset(s);
-        usp_update_irq(s);
+    if (val & RESET_FIFO) {
+        s->fifo_count = 0;
+        s->fifo_phase = FIFO_IDLE;
+        fifo_update_irqa(s);
     }
 }
 
@@ -459,6 +659,7 @@ static void usp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
             log_unimp("bits 31:8 of a SCSI controller register", addr, true);
         }
         esp_reg_write(&s->esp.esp, reg, val & 0xff);
+        fifo_serve(s);
         return;
     }
     if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
@@ -497,24 +698,118 @@ static void usp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     log_unimp(unmodelled_name(addr), addr, true);
 }
 
+static uint64_t usp_synced_read(void *opaque, hwaddr addr, unsigned size)
+{
+    SonicUSPState *s = opaque;
+    uint64_t val;
+
+    if (in_dsp_ports(addr)) {
+        SonicUspDsp *d = &s->dsp[(addr - DSP_BASE) / DSP_STRIDE];
+        unsigned int reg = (addr - DSP_BASE) % DSP_STRIDE / 4;
+        uint8_t byte;
+
+        sonic_usp_dsp_host_wait(d, reg);
+        if (sonic_usp_dsp_host_peek(d, reg, &byte)) {
+            return byte;
+        }
+        if (sonic_usp_dsp_lock(d, reg)) {
+            byte = sonic_usp_dsp_host_read(d, reg);
+            sonic_usp_dsp_unlock(d);
+            return byte;
+        }
+    }
+    sonic_usp_lock(&s->shared);
+    sonic_usp_sync(&s->shared);
+    val = usp_read(s, addr, size);
+    sonic_usp_arm(&s->shared);
+    sonic_usp_unlock(&s->shared);
+    return val;
+}
+
+static void usp_synced_write(void *opaque, hwaddr addr, uint64_t val,
+                             unsigned size)
+{
+    SonicUSPState *s = opaque;
+
+    if (in_dsp_ports(addr) && val <= 0xff) {
+        SonicUspDsp *d = &s->dsp[(addr - DSP_BASE) / DSP_STRIDE];
+        unsigned int reg = (addr - DSP_BASE) % DSP_STRIDE / 4;
+
+        d->host_polled = false;
+        if (sonic_usp_dsp_host_poke(d, reg, val)) {
+            return;
+        }
+        if (sonic_usp_dsp_lock(d, reg)) {
+            sonic_usp_dsp_host_write(d, reg, val);
+            sonic_usp_dsp_unlock(d);
+            return;
+        }
+    }
+    sonic_usp_lock(&s->shared);
+    sonic_usp_sync(&s->shared);
+    usp_write(s, addr, val, size);
+    sonic_usp_arm(&s->shared);
+    sonic_usp_unlock(&s->shared);
+}
+
 /*
  * The library and the driver access the window in 32-bit words only; the
  * behaviour of a narrower access is not known, so it is refused and logged.
  */
 static const MemoryRegionOps usp_window_ops = {
-    .read = usp_read,
-    .write = usp_write,
+    .read = usp_synced_read,
+    .write = usp_synced_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = { .min_access_size = 4, .max_access_size = 4 },
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/*
+ * The DSPs write the dynamic RAM through a pointer: once they stand still,
+ * have all of it sent again. A snapshot does not hold the bottom half.
+ */
+static void usp_vm_state(void *opaque, bool running, RunState state)
+{
+    SonicUSPState *s = opaque;
+
+    sonic_usp_lock(&s->shared);
+    sonic_usp_halt(&s->shared, !running);
+    if (running) {
+        scsi_look(s);
+        sonic_usp_unlock(&s->shared);
+        qemu_bh_schedule(s->shared.bh);
+        return;
+    }
+    for (unsigned int i = 0; i < DSP_PORTS; i++) {
+        sonic_usp_dsp_flush(&s->dsp[i]);
+    }
+    sonic_usp_unlock(&s->shared);
+    memory_region_set_dirty(&s->dram, 0, memory_region_size(&s->dram));
+}
+
 static void usp_realize(PCIDevice *dev, Error **errp)
 {
     SonicUSPState *s = SGI_SONIC_USP(dev);
+    const char *engine = s->dsp_engine ?: "interp";
+    bool jit = !strcmp(engine, "jit");
     Error *audio_err = NULL;
     uint64_t dim;
 
+    if (!jit && strcmp(engine, "interp")) {
+        error_setg(errp, "sgi-sonic-usp: dsp-engine must be interp or jit");
+        return;
+    }
+#ifndef CONFIG_DSP56300_JIT
+    if (jit) {
+        error_setg(errp, "sgi-sonic-usp: this build has no DSP JIT");
+        return;
+    }
+#endif
+    if (s->dsp_thread == ON_OFF_AUTO_ON && (!jit || icount_enabled())) {
+        error_setg(errp, "sgi-sonic-usp: dsp-thread needs the JIT and a clock "
+                   "that is not counted in instructions");
+        return;
+    }
     /* K words of 24 bits: 512 x 512, 1024 x 1024, 2048 x 2048, 4096 x 4096. */
     switch (s->dram_kwords) {
     case 256:
@@ -532,6 +827,14 @@ static void usp_realize(PCIDevice *dev, Error **errp)
                                 dim * dim * sizeof(uint32_t), errp)) {
         return;
     }
+    if (jit) {
+        /* The cores' registers live in the JIT, outside vmstate. */
+        error_setg(&s->migration_blocker, "sgi-sonic-usp: dsp-engine=jit "
+                   "does not support migration");
+        if (migrate_add_blocker(&s->migration_blocker, errp) < 0) {
+            return;
+        }
+    }
     s->shared.dram = memory_region_get_ram_ptr(&s->dram);
     s->shared.dram_dim = dim;
 
@@ -543,16 +846,17 @@ static void usp_realize(PCIDevice *dev, Error **errp)
     stl_be_p(&s->ee_mem[0x1fc], s->eeprom_serial);
 
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->esp), errp)) {
+        migrate_del_blocker(&s->migration_blocker);
         return;
     }
     /* The page rates the controller's identity unknown, so none is given. */
     s->esp.esp.chip_id = 0;
-    sysbus_connect_irq(SYS_BUS_DEVICE(&s->esp), 0,
-                       qemu_allocate_irq(usp_scsi_irq, s, 0));
-    sysbus_connect_irq(SYS_BUS_DEVICE(&s->esp), 1,
-                       qemu_allocate_irq(usp_scsi_drq, s, 0));
-    s->shared.scsi_read = usp_scsi_pdma_read;
-    s->shared.scsi_write = usp_scsi_pdma_write;
+    s->esp_irq = qemu_allocate_irq(usp_scsi_irq, s, 0);
+    s->esp_drq = qemu_allocate_irq(usp_scsi_drq, s, 0);
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->esp), 0, s->esp_irq);
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->esp), 1, s->esp_drq);
+    s->shared.scsi_read = usp_scsi_read;
+    s->shared.scsi_write = usp_scsi_write;
     s->shared.scsi_dram = usp_scsi_dram;
     s->shared.scsi_opaque = s;
     s->shared.audio_out = usp_audio_out;
@@ -567,8 +871,10 @@ static void usp_realize(PCIDevice *dev, Error **errp)
     pci_set_word(dev->config + PCI_SUBSYSTEM_VENDOR_ID, 0);
     pci_set_word(dev->config + PCI_SUBSYSTEM_ID, 0);
     pci_config_set_interrupt_pin(dev->config, 1);
+    sonic_usp_shared_init(&s->shared);
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
-        sonic_usp_dsp_init(&s->dsp[i], i, &s->shared, usp_pin_changed, s);
+        sonic_usp_dsp_init(&s->dsp[i], i, &s->shared, jit,
+                           usp_pin_changed, s);
     }
     if (!audio_be_check(&s->audio_be, &audio_err)) {
         warn_report_err(audio_err);
@@ -588,16 +894,32 @@ static void usp_realize(PCIDevice *dev, Error **errp)
             audio_be_set_active_out(s->audio_be, s->voice, true);
         }
     }
+    s->shared.bh = qemu_bh_new_guarded(usp_bh, s,
+                                       &DEVICE(s)->mem_reentrancy_guard);
+    if (s->dsp_thread == ON_OFF_AUTO_ON ||
+        (s->dsp_thread == ON_OFF_AUTO_AUTO && jit && !icount_enabled() &&
+         !qtest_enabled())) {
+        sonic_usp_thread_start(&s->shared);
+    }
+    s->vm_state = qemu_add_vm_change_state_handler(usp_vm_state, s);
 }
 
 static void usp_exit(PCIDevice *dev)
 {
     SonicUSPState *s = SGI_SONIC_USP(dev);
 
+    qemu_del_vm_change_state_handler(s->vm_state);
+    sonic_usp_thread_stop(&s->shared);
+    qemu_bh_delete(s->shared.bh);
+    s->shared.bh = NULL;
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         sonic_usp_dsp_finalize(&s->dsp[i]);
     }
     qdev_unrealize(DEVICE(&s->esp));
+    qemu_free_irq(s->esp_irq);
+    qemu_free_irq(s->esp_drq);
+    migrate_del_blocker(&s->migration_blocker);
+    sonic_usp_shared_finalize(&s->shared);
     if (s->voice) {
         audio_be_close_out(s->audio_be, s->voice);
         s->voice = NULL;
@@ -613,6 +935,8 @@ static void usp_init(Object *obj)
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint32_ptr(obj, "last-left", &s->last_left,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "last-right", &s->last_right,
+                                   OBJ_PROP_FLAG_READ);
 }
 
 static void usp_reset_hold(Object *obj, ResetType type)
@@ -623,28 +947,49 @@ static void usp_reset_hold(Object *obj, ResetType type)
     if (c->parent_phases.hold) {
         c->parent_phases.hold(obj, type);
     }
+    sonic_usp_lock(&s->shared);
     memset(s->csr, 0, sizeof(s->csr));
     s->shared.pb14 = true;
     ee_reset(s);
     usp_scsi_reset(s);
+    s->fifo_count = 0;
+    s->fifo_phase = FIFO_IDLE;
+    fifo_update_irqa(s);
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         sonic_usp_dsp_set_reset(&s->dsp[i], false);
         sonic_usp_dsp_set_command_mode(&s->dsp[i], false);
     }
     usp_update_irq(s);
+    sonic_usp_unlock(&s->shared);
+}
+
+static int usp_post_load(void *opaque, int version_id)
+{
+    SonicUSPState *s = opaque;
+
+    if (s->fifo_head >= FIFO_BYTES || s->fifo_count > FIFO_BYTES) {
+        return -EINVAL;
+    }
+    return 0;
 }
 
 static const VMStateDescription vmstate_sonic_usp = {
     .name = "sgi-sonic-usp",
-    .version_id = 2,
-    .minimum_version_id = 1,
+    .post_load = usp_post_load,
+    .version_id = 3,
+    .minimum_version_id = 3,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, SonicUSPState),
         VMSTATE_UINT8_ARRAY(csr, SonicUSPState, CSR_SIZE / 4),
         VMSTATE_UINT32_ARRAY_V(shared.ram, SonicUSPState, USP_SHARED_WORDS, 2),
         VMSTATE_BOOL(shared.pb14, SonicUSPState),
         VMSTATE_BOOL_V(scsi_irq, SonicUSPState, 2),
-        VMSTATE_BOOL(shared.drq, SonicUSPState),
+        VMSTATE_BOOL(shared.irqa, SonicUSPState),
+        VMSTATE_BOOL_V(scsi_drq, SonicUSPState, 3),
+        VMSTATE_UINT8_ARRAY_V(fifo, SonicUSPState, FIFO_BYTES, 3),
+        VMSTATE_UINT32_V(fifo_head, SonicUSPState, 3),
+        VMSTATE_UINT32_V(fifo_count, SonicUSPState, 3),
+        VMSTATE_UINT8_V(fifo_phase, SonicUSPState, 3),
         VMSTATE_UINT32_ARRAY(shared.ssram, SonicUSPState, USP_SSRAM_WORDS),
         VMSTATE_UINT8_ARRAY(ee_mem, SonicUSPState, EE_SIZE),
         VMSTATE_UINT8(ee_pins, SonicUSPState),
@@ -662,8 +1007,11 @@ static const VMStateDescription vmstate_sonic_usp = {
 };
 
 static const Property usp_properties[] = {
-    DEFINE_PROP_UINT32("dram-kwords", SonicUSPState, dram_kwords, 256),
+    DEFINE_PROP_UINT32("dram-kwords", SonicUSPState, dram_kwords, 4096),
     DEFINE_PROP_UINT32("eeprom-serial", SonicUSPState, eeprom_serial, 2000),
+    DEFINE_PROP_STRING("dsp-engine", SonicUSPState, dsp_engine),
+    DEFINE_PROP_ON_OFF_AUTO("dsp-thread", SonicUSPState, dsp_thread,
+                            ON_OFF_AUTO_AUTO),
     DEFINE_AUDIO_PROPERTIES(SonicUSPState, audio_be),
 };
 
@@ -691,6 +1039,7 @@ static const TypeInfo usp_info = {
     .name = TYPE_SGI_SONIC_USP,
     .parent = TYPE_PCI_DEVICE,
     .instance_size = sizeof(SonicUSPState),
+    .instance_align = __alignof__(SonicUSPState),
     .instance_init = usp_init,
     .class_size = sizeof(SonicUSPClass),
     .class_init = usp_class_init,

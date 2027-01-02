@@ -68,9 +68,16 @@ typedef struct Board {
     QPCIBar bar;
     uint64_t barsize;
     char *log;
+    bool threaded;              /* it runs in the host's time */
 } Board;
 
 static QGuestAllocator alloc;
+
+/* SONIC_USP_ENGINE=jit runs every board on the JIT; unset, the default. */
+static bool engine_is_jit(void)
+{
+    return !g_strcmp0(getenv("SONIC_USP_ENGINE"), "jit");
+}
 
 static Board board_start(const char *extra, bool logging)
 {
@@ -84,10 +91,12 @@ static Board board_start(const char *extra, bool logging)
         close(fd);
     }
     b.qts = qtest_initf("-M none " QPCI_SGI_BRIDGE_HEAD
-                        "-device sgi-sonic-usp,id=usp,bus=pci,addr=%d %s%s%s",
-                        SLOT, logging ? "-d unimp,guest_errors -D " : "",
+                        "-device sgi-sonic-usp,id=usp,bus=pci,addr=%d%s %s%s%s",
+                        SLOT, engine_is_jit() ? ",dsp-engine=jit" : "",
+                        logging ? "-d unimp,guest_errors -D " : "",
                         b.log ?: "", extra);
     b.bus = qpci_init_sgi_bridge(b.qts, &alloc);
+    b.threaded = strstr(extra, "dsp-thread=on");
     return b;
 }
 
@@ -197,6 +206,8 @@ static void ee_write(Board *b, unsigned int addr, uint8_t val)
 #define S_CMD_BUSRESET  0x03
 #define S_CMD_TI        0x10
 #define S_CMD_DMA       0x80
+#define S_CMD_MSGACC    0x12
+#define S_CMD_SEL       0x41
 #define S_CMD_SELATN    0x42
 #define S_CMD_ENSEL     0x44
 #define S_CMD_DISSEL    0x45
@@ -513,6 +524,7 @@ static void test_narrow_access(void)
 #define JMP(a)          (0x0c0000u | (a))
 #define JEQ(a)          (0x0ea000u | (a))
 #define TST_A           0x200003u
+#define CLR_A           0x200013u
 #define JSR(a)          (0x0d0000u | (a))
 /* The register field is split around the memory space bit, 19. */
 #define MOVE_SP(sp, w, d, ea) \
@@ -522,6 +534,7 @@ static void test_narrow_access(void)
 #define MOVE_Y(w, d, ea) MOVE_SP(1, w, d, ea)
 #define ANDI_MR(m)      (0x0000b8u | ((m) << 8))
 #define NOP             0x000000u
+#define MOVE_OMR_X      0x05703au               /* MOVE OMR,X:abs */
 /* REP #n: the high four bits of the count go in bits 3:0. */
 #define REP_I(n)        (0x0600a0u | (((n) & 0xff) << 8) | ((n) >> 8))
 #define RTI             0x000004u
@@ -668,9 +681,12 @@ static void settle(Board *b)
 static bool wait_isr(Board *b, unsigned int n, unsigned int mask,
                      unsigned int want)
 {
-    for (unsigned int i = 0; i < 400; i++) {
+    for (unsigned int i = 0; i < (b->threaded ? 5000 : 400); i++) {
         if ((isr(b, n) & mask) == want) {
             return true;
+        }
+        if (i >= 400) {
+            g_usleep(1000);     /* a busy host may be slow to run a thread */
         }
         qtest_clock_step(b->qts, 50 * 1000);
     }
@@ -906,6 +922,25 @@ static void test_dsp_reset_values(void)
     board_quit(&b);
 }
 
+/* The first diagnostic phase wants 0 from the operating mode register. */
+static void test_dsp_operating_mode(void)
+{
+    Board b = board_start("", false);
+    Image i = { 0 };
+
+    put(&i, MOVE_OMR_X);
+    put(&i, X_HTX);
+    put(&i, JMP(i.pc));
+    board_enable(&b);
+    reset_dsps(&b);
+    for (unsigned int n = 0; n < 4; n++) {
+        dsp_load(&b, n, &i);
+        g_assert_true(wait_isr(&b, n, ISR_RXDF, ISR_RXDF));
+        g_assert_cmphex(get_word(&b, n), ==, 0);
+    }
+    board_quit(&b);
+}
+
 /*
  * The library's bootstrap: ICR 0x10, 512 words each sent after ISR reads
  * 0x06, ICR 0. The loaded program sends a word, then echoes what it is sent.
@@ -955,6 +990,27 @@ static void test_bootstrap_early_end(void)
     board_quit(&b);
 }
 
+/* A poll brings the board to the present, with its timer standing still. */
+static void test_host_poll(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_echo(&img);
+    dsp_load(&b, 0, &img);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, 0xc0ffee);
+    qtest_clock_timers(b.qts, false);
+    put_word(&b, 0, 0x123456);
+    qtest_clock_step(b.qts, 10 * 1000);
+    g_assert_cmphex(isr(&b, 0) & ISR_RXDF, ==, ISR_RXDF);
+    g_assert_cmphex(get_word(&b, 0), ==, 0x123456);
+    qtest_clock_timers(b.qts, true);
+    board_quit(&b);
+}
+
 /*
  * A host command raises the exception at twice its vector, the DSP clears
  * CVR bit 7 when it takes it, and the host queues words the handler reads.
@@ -969,6 +1025,57 @@ static void check_host_command(Board *b, unsigned int n)
     g_assert_true(wait_isr(b, n, ISR_TRDY, ISR_TRDY));
     settle(b);
     g_assert_cmphex(rd(b, DSP_PORT(n) + DSP_CVR), ==, (uint32_t)CMD_WX);
+}
+
+/*
+ * A word and then a command. The command's interrupt ranks above the word's,
+ * but is a bus write later, so a DSP that takes both finds the word stored.
+ */
+static void check_command_after_word(const char *args, unsigned int rounds)
+{
+    Board b = board_start(args, false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    put(&img, JMP(0x40));
+    img.pc = 0x20;
+    put(&img, MOVEP_RD(X_HTX));         /* the word, to X:0x20 */
+    put(&img, 0x20);
+    img.pc = 0x24;
+    put(&img, MOVEP_WR(X_HTX));         /* command 0x12 sends it back */
+    put(&img, 0x20);
+    img.pc = 0x40;
+    put(&img, MOVEP_I(X_IPR));
+    put(&img, 0x0400);
+    put(&img, MOVEP_I(X_HCR));
+    put(&img, 0x05);                    /* HRIE and HCIE */
+    put(&img, ANDI_MR(0xfc));
+    put(&img, JMP(img.pc));
+    for (unsigned int n = 0; n < 4; n++) {
+        dsp_load(&b, n, &img);
+    }
+    settle(&b);
+    for (unsigned int i = 1; i <= rounds; i++) {
+        if (i % 50 == 0) {      /* the DSPs stand still, and go on */
+            qtest_qmp_assert_success(b.qts, "{ 'execute': 'stop' }");
+            qtest_qmp_assert_success(b.qts, "{ 'execute': 'cont' }");
+        }
+        for (unsigned int n = 0; n < 4; n++) {
+            put_word(&b, n, i << 8 | n);
+            wr(&b, DSP_PORT(n) + DSP_CVR, CVR_HC | 0x12);
+        }
+        for (unsigned int n = 0; n < 4; n++) {
+            g_assert_true(wait_isr(&b, n, ISR_RXDF, ISR_RXDF));
+            g_assert_cmphex(get_word(&b, n), ==, i << 8 | n);
+        }
+    }
+    board_quit(&b);
+}
+
+static void test_command_after_word(void)
+{
+    check_command_after_word("", 60);
 }
 
 static void test_monitor(void)
@@ -1081,10 +1188,7 @@ static void test_dsp_address_bus(void)
     board_quit(&b);
 }
 
-/*
- * External program RAM is each DSP's own from P:0x0200 to 0xffff and is not
- * the data RAM the X and Y spaces see.
- */
+/* External program RAM is each DSP's own, from P:0x0200 to 0xffff. */
 static void test_dsp_external_pram(void)
 {
     static const uint32_t addrs[] = { 0x0200, 0x3040, 0x3371, 0x3fff, 0x4000,
@@ -1102,25 +1206,19 @@ static void test_dsp_external_pram(void)
     for (unsigned int k = 0; k < G_N_ELEMENTS(addrs); k++) {
         g_assert_cmphex(mon_read_p(&b, 0, addrs[k]), ==, 0x010101 * (k + 1));
     }
-    /* Not the data RAM, and not the other DSP's. */
-    g_assert_cmphex(mon_read(&b, 0, false, 0x4800), ==, 0);
+    /* Not the other DSP's. */
     g_assert_cmphex(mon_read_p(&b, 1, 0x4800), ==, 0);
     g_assert_false(logged(&b, "unmodelled P:"));
     board_quit(&b);
 }
 
 /*
- * Each DSP runs update code the host writes into data RAM, so a stretch of P
- * shows the Y cells there. Outside it P stays apart from the data RAM.
+ * P shows the data RAM's words at 0x4000 to 0xbfff: the programs run code the
+ * host writes as data, and read words of their own code through Y to patch it.
  */
-static void test_dsp_update_code(void)
+static void test_dsp_shared_spaces(void)
 {
-    static const struct {
-        uint32_t base, words;
-    } upd[4] = {
-        { 0xb000, 0x800 }, { 0x7a00, 0x500 }, { 0x9800, 0x400 },
-        { 0x9800, 0x400 },
-    };
+    static const uint32_t addrs[] = { 0x4000, 0x56ec, 0x9800, 0xb000, 0xbfff };
     Board b = board_start("", true);
 
     board_enable(&b);
@@ -1130,22 +1228,22 @@ static void test_dsp_update_code(void)
     }
     settle(&b);
     for (unsigned int n = 0; n < 4; n++) {
-        uint32_t lo = upd[n].base, hi = upd[n].base + upd[n].words - 1;
+        for (unsigned int k = 0; k < ARRAY_SIZE(addrs); k++) {
+            uint32_t v = 0x100000 * (n + 1) + k;
 
-        mon_write(&b, n, true, lo, 0x123456);
-        mon_write(&b, n, true, hi, 0x654321);
-        g_assert_cmphex(mon_read_p(&b, n, lo), ==, 0x123456);
-        g_assert_cmphex(mon_read_p(&b, n, hi), ==, 0x654321);
-        mon_write_p(&b, n, lo + 1, 0x0a0b0c);
-        g_assert_cmphex(mon_read(&b, n, true, lo + 1), ==, 0x0a0b0c);
-        mon_write(&b, n, true, lo - 1, 0x111111);
-        mon_write(&b, n, true, hi + 1, 0x222222);
-        g_assert_cmphex(mon_read_p(&b, n, lo - 1), ==, 0);
-        g_assert_cmphex(mon_read_p(&b, n, hi + 1), ==, 0);
+            mon_write_p(&b, n, addrs[k], v);
+            g_assert_cmphex(mon_read(&b, n, true, addrs[k]), ==, v);
+            g_assert_cmphex(mon_read(&b, n, false, addrs[k]), ==, v);
+            mon_write(&b, n, true, addrs[k], ~v & 0xffffff);
+            g_assert_cmphex(mon_read_p(&b, n, addrs[k]), ==, ~v & 0xffffff);
+        }
+        /* Below it they are apart. */
+        mon_write_p(&b, n, 0x3f80, 0x111111);
+        g_assert_cmphex(mon_read(&b, n, true, 0x3f80), !=, 0x111111);
+        g_assert_cmphex(mon_read(&b, n, false, 0x3f80), !=, 0x111111);
     }
-    /* The ranges differ: DSP 0's is not DSP 2's. */
-    mon_write(&b, 2, true, 0xb000, 0x333333);
-    g_assert_cmphex(mon_read_p(&b, 2, 0xb000), ==, 0);
+    /* Each DSP has its own. */
+    g_assert_cmphex(mon_read_p(&b, 0, 0x4000), !=, mon_read_p(&b, 3, 0x4000));
     board_quit(&b);
 }
 
@@ -1165,7 +1263,7 @@ static void test_dsp_pctl(void)
     board_quit(&b);
 }
 
-/* The serial communication interface keeps what is written and is logged. */
+/* The serial communication interface keeps what is written, and is empty. */
 static void test_dsp_sci(void)
 {
     Board b = board_start("", true);
@@ -1177,9 +1275,7 @@ static void test_dsp_sci(void)
     mon_write(&b, 0, false, 0xfff0, 0x0123);
     g_assert_cmphex(mon_read(&b, 0, false, 0xfff0), ==, 0x0123);
     mon_write(&b, 0, false, 0xfff2, 0x0045);
-    g_assert_true(logged(&b, "DSP 0: write of unmodelled X:0xfff0"));
-    g_assert_true(logged(&b, "DSP 0: read of unmodelled X:0xfff0"));
-    g_assert_true(logged(&b, "DSP 0: write of unmodelled X:0xfff2"));
+    g_assert_cmphex(mon_read(&b, 0, false, 0xfff1), ==, 3);     /* TDRE, TRNE */
     board_quit(&b);
 }
 
@@ -1379,6 +1475,7 @@ static void check_dram_size(const char *kwords, unsigned int alias_row)
  */
 static void test_dsp_dram_size(void)
 {
+    check_dram_size("", 2048);
     check_dram_size("-global sgi-sonic-usp.dram-kwords=256", 512);
     check_dram_size("-global sgi-sonic-usp.dram-kwords=1024", 1024);
     check_dram_size("-global sgi-sonic-usp.dram-kwords=4096", 2048);
@@ -1391,19 +1488,19 @@ static void test_dsp_dram_access(void)
 
     board_enable(&b);
     all_monitors(&b);
-    /* The default is 256 K words, 512 rows of 512 columns. */
+    /* The default is 4096 K words, 2048 rows of 2048 columns. */
     dram_row(&b, 0, 5);
     dram_put(&b, 0, 7, 0xabcdef);
     dram_put(&b, 0, 8, 0x1abcdef);      /* 24 bits */
     g_assert_cmphex(dram_get(&b, 0, 7), ==, 0xabcdef);
     g_assert_cmphex(dram_get(&b, 0, 8), ==, 0xabcdef);
-    g_assert_cmphex(dram_get(&b, 0, 7 + 512), ==, 0xabcdef);
+    g_assert_cmphex(dram_get(&b, 0, 7 + 2048), ==, 0xabcdef);
     g_assert_cmphex(dram_get(&b, 0, 9), ==, 0);
     /* The row latch is each DSP's own, the cells are shared. */
     dram_row(&b, 1, 6);
     g_assert_cmphex(dram_get(&b, 1, 7), ==, 0);
     g_assert_cmphex(dram_get(&b, 0, 7), ==, 0xabcdef);
-    dram_row(&b, 1, 5 + 512);
+    dram_row(&b, 1, 5 + 2048);
     g_assert_cmphex(dram_get(&b, 1, 7), ==, 0xabcdef);
     /* A DSP reset puts the row latch back at row 0. */
     dram_row(&b, 0, 0);
@@ -2100,6 +2197,29 @@ static void image_clock(Image *i, unsigned crb)
     put(i, JMP(loop));
 }
 
+/* One sample a frame, written while TFS is set; zero in the other slots. */
+static void image_clock_tfs(Image *i, unsigned crb)
+{
+    unsigned loop;
+
+    put(i, MOVEP_I(X_CRA));
+    put(i, 0x0900);
+    put(i, MOVEP_I(X_CRB));
+    put(i, crb);
+    loop = i->pc;
+    put(i, JCLR(6, X_SSISR));
+    put(i, i->pc - 1);
+    put(i, JSET(2, X_SSISR));
+    put(i, i->pc + 5);
+    put(i, MOVEP_I(X_SSITX));
+    put(i, 0);
+    put(i, JMP(loop));
+    put(i, 0);
+    put(i, MOVEP_I(X_SSITX));
+    put(i, CLK_SAMPLE);
+    put(i, JMP(loop));
+}
+
 static uint64_t usp_prop(Board *b, const char *name)
 {
     QDict *reply = qtest_qmp(b->qts, "{'execute': 'qom-get', 'arguments': "
@@ -2120,7 +2240,8 @@ static uint64_t frames_out(Board *b)
 }
 
 /* The frames played in exactly CLK_STEP_NS of virtual time, and the last. */
-static uint64_t clock_run(unsigned crb, uint32_t *last)
+static uint64_t clock_run(void (*image)(Image *, unsigned), unsigned crb,
+                          uint32_t *last, uint32_t *right)
 {
     Board b = board_start("", false);
     Image img = { 0 };
@@ -2128,26 +2249,31 @@ static uint64_t clock_run(unsigned crb, uint32_t *last)
 
     board_enable(&b);
     reset_dsps(&b);
-    image_clock(&img, crb);
+    image(&img, crb);
     dsp_load(&b, 2, &img);
     settle(&b);
     before = frames_out(&b);
     qtest_clock_step(b.qts, CLK_STEP_NS);
     played = frames_out(&b) - before;
     *last = usp_prop(&b, "last-left");
+    *right = usp_prop(&b, "last-right");
     board_quit(&b);
     return played;
 }
 
 static void test_dsp_frame_clock(void)
 {
-    uint32_t last;
+    uint32_t last, right;
+    uint64_t n = clock_run(image_clock, 0x1800, &last, &right);
 
     /* A frame is 125 / 6 us, so 10 ms holds 480 of them, to a frame. */
-    g_assert_cmpint(llabs((long long)clock_run(0x1800, &last) - CLK_FRAMES),
-                    <=, 1);
+    g_assert_cmpint(llabs((long long)n - CLK_FRAMES), <=, 1);
     g_assert_cmphex(last, ==, CLK_SAMPLE);
-    g_assert_cmpuint(clock_run(0x0800, &last), ==, 0);
+    g_assert_cmpuint(clock_run(image_clock, 0x0800, &last, &right), ==, 0);
+    /* What is written while TFS is set goes out in the second slot. */
+    clock_run(image_clock_tfs, 0x1800, &last, &right);
+    g_assert_cmphex(last, ==, 0);
+    g_assert_cmphex(right, ==, CLK_SAMPLE);
 }
 
 static void image_ssi_tx_slots(Image *i)
@@ -2280,6 +2406,9 @@ static void test_dsp_ssi_rfs(void)
     ssi_words(false, status);
     for (unsigned int n = 0; n < SSI_WORDS; n++) {
         set += (status[n] >> 3) & 1;
+        /* TFS is set in slot 0, whose word comes when that slot is over. */
+        g_assert_cmpuint((status[(n + 1) % SSI_WORDS] >> 3) & 1, ==,
+                         (status[n] >> 2) & 1);
     }
     g_assert_cmpuint(set, ==, 1);
 }
@@ -2389,6 +2518,68 @@ static void test_dsp_timer(void)
     g_assert_cmphex(get_word(&b, 2), ==, TMR_POLL_WORD);
     g_assert_cmphex(isr(&b, 1) & ISR_RXDF, ==, 0);
     g_assert_false(logged(&b, "unmodelled"));
+    board_quit(&b);
+}
+
+#define SCI_WORD        0x7a0005
+
+/* The transmit interrupt's routine sends the next byte and tells the host. */
+static void image_sci(Image *i, unsigned ipr)
+{
+    unsigned h = 0x100;
+
+    i->pc = h;
+    put(i, MOVEP_I(0xfff4));
+    put(i, 0xbf);
+    put(i, MOVEP_I(X_HTX));
+    put(i, SCI_WORD);
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = 0x18;
+    put(i, JSR(h));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_IPR));
+    put(i, ipr);
+    put(i, MOVEP_I(0xfff2));
+    put(i, 0x06b7);
+    put(i, MOVEP_I(0xfff0));
+    put(i, 0x1200);
+    put(i, ANDI_MR(0xfc));
+    put(i, JMP(i->pc));
+}
+
+/*
+ * Smoke sends time code as 8-bit synchronous words with these register values:
+ * 66 MHz over 8 x 0x6b8, so a byte takes 1.668 ms.
+ */
+static void test_dsp_sci_transmit(void)
+{
+    Board b = board_start("", true);
+    Image on = { 0 }, off = { 0 };
+    unsigned int sent = 0;
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_sci(&on, 0x4000);
+    image_sci(&off, 0);
+    dsp_load(&b, 2, &on);
+    dsp_load(&b, 0, &off);
+    /* The first byte goes at once, and the second waits behind it. */
+    for (unsigned int i = 0; i < 2; i++) {
+        g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
+        g_assert_cmphex(get_word(&b, 2), ==, SCI_WORD);
+    }
+    for (unsigned int us = 0; us < 166800; us += 100) {
+        qtest_clock_step(b.qts, 100 * 1000);
+        if (isr(&b, 2) & ISR_RXDF) {
+            g_assert_cmphex(get_word(&b, 2), ==, SCI_WORD);
+            sent++;
+        }
+    }
+    g_assert_cmpuint(sent, >=, 99);
+    g_assert_cmpuint(sent, <=, 101);
+    g_assert_cmphex(isr(&b, 0) & ISR_RXDF, ==, 0);
     board_quit(&b);
 }
 
@@ -2566,6 +2757,80 @@ static void test_dsp_wake_stale_read(void)
     board_quit(&b);
 }
 
+/*
+ * DSP 2 sets the cell DSP 3 waits on and clears it a few cycles later, as the
+ * shipped programs hand a frame on. DSP 3 must see it set.
+ */
+static void check_wake_pulse(const char *args)
+{
+    Board b = board_start(args, false);
+    Image spin = { 0 }, pulse = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_spin(&spin);
+    put_wait(&pulse, 0);
+    put(&pulse, MOVE_X(1, REG_A1, EA_ABS));
+    put(&pulse, X_HTX);
+    put(&pulse, MOVE_Y(0, REG_A1, EA_ABS));
+    put(&pulse, 0xf010);
+    put(&pulse, CLR_A);
+    put(&pulse, MOVE_Y(0, REG_A1, EA_ABS));
+    put(&pulse, 0xf010);
+    put(&pulse, JMP(pulse.pc));
+    dsp_load(&b, 3, &spin);
+    dsp_load(&b, 2, &pulse);
+    settle(&b);
+    send_word(&b, 2, 0x123456);
+    g_assert_true(wait_isr(&b, 3, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 3), ==, WAKE_WORD);
+    board_quit(&b);
+}
+
+static void test_dsp_wake_pulse(void)
+{
+    check_wake_pulse("");
+}
+
+/*
+ * DSP 0 fills its transmit path, so its host status reads 0, and waits for
+ * that register to change. The host wakes it for one instruction, the read,
+ * and then sets HF0: the DSP must read again rather than go back to sleep.
+ */
+static void test_dsp_wake_stale_status(void)
+{
+    Board b = board_start("", false);
+    Image i = { 0 };
+    unsigned loop;
+
+    put(&i, JSET(4, X_HSR));            /* HF1 is still up from the load */
+    put(&i, i.pc - 1);
+    put(&i, MOVEP_I(X_HTX));
+    put(&i, 1);
+    put_wait(&i, 1);
+    put(&i, MOVEP_I(X_HTX));
+    put(&i, 2);
+    loop = i.pc;
+    put(&i, MOVE_X(1, REG_A1, EA_ABS));
+    put(&i, X_HSR);
+    put(&i, TST_A);
+    put(&i, JEQ(loop));
+    put(&i, MOVEP_I(X_HCR));
+    put(&i, 0x08);                      /* HF2, which the host sees */
+    put(&i, JMP(i.pc));
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load(&b, 0, &i);
+    settle(&b);
+    g_assert_cmphex(isr(&b, 0) & (ISR_RXDF | ISR_HF2), ==, ISR_RXDF);
+    wr(&b, DSP_PORT(0) + DSP_ICR, 0);
+    qtest_clock_step(b.qts, 30);
+    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0);
+    g_assert_true(wait_isr(&b, 0, ISR_HF2, ISR_HF2));
+    board_quit(&b);
+}
+
 static void test_dsp_wake(void)
 {
     Board b = board_start("", true);
@@ -2599,6 +2864,166 @@ static void ssi_send(Image *i, uint32_t w)
     put(i, i->pc - 1);
     put(i, MOVEP_I(X_SSITX));
     put(i, w);
+}
+
+/*
+ * A word leaves the port in 64 cycles of the DSP's own time. The program
+ * sends words for ever and polls TDE 40 times for each, over 160 cycles but
+ * far less than one run of the core. The pause before each word lets the
+ * runs grow to full length. If a poll runs out it tells the host.
+ */
+static void test_ssi_tde_within_a_run(void)
+{
+    Board b = board_start("", false);
+    Image i = { 0 };
+    unsigned sent = 0x100, loop = i.pc;
+
+    put(&i, REP_I(1500));
+    put(&i, NOP);
+    put(&i, MOVEP_I(X_SSITX));
+    put(&i, 0x123456);
+    for (unsigned int n = 0; n < 40; n++) {
+        put(&i, JSET(6, X_SSISR));
+        put(&i, sent);
+    }
+    put(&i, MOVEP_I(X_HTX));
+    put(&i, 0xbad);
+    put(&i, JMP(i.pc));
+    i.pc = sent;
+    put(&i, MOVEP_I(X_HCR));
+    put(&i, 0x08);                      /* HF2: a word went */
+    put(&i, JMP(loop));
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load(&b, 1, &i);
+    qtest_clock_step(b.qts, 5 * 1000 * 1000);
+    g_assert_cmphex(isr(&b, 1) & (ISR_RXDF | ISR_HF2), ==, ISR_HF2);
+    board_quit(&b);
+}
+
+/*
+ * A program that answers each TDE interrupt with a word gets one interrupt
+ * per word, however the model slices its time.
+ */
+static void check_ssi_rate(uint32_t crb, unsigned int per_ms)
+{
+    Board b = board_start("", false);
+    Image i = { 0 };
+    uint32_t before, words;
+
+    put(&i, JMP(0x40));
+    i.pc = 0x10;                        /* the SSI's transmit vector */
+    put(&i, 0x08dfef);                  /* MOVEP Y:(R7)+,X:SSITX */
+    put(&i, 0x205800);                  /* MOVE (R0)+ */
+    i.pc = 0x40;
+    put(&i, 0x300000);                  /* MOVE #0,R0 */
+    put(&i, MOVEP_I(X_IPR));
+    put(&i, 0x3000);
+    put(&i, MOVEP_I(X_CRB));
+    put(&i, crb | 0x5000);              /* TIE, TE */
+    put(&i, ANDI_MR(0xfc));
+    put_wait(&i, 0);
+    put(&i, MOVEP_RD(X_HTX));
+    put(&i, 0x20);
+    put(&i, 0x08d02b);                  /* MOVEP R0,X:HTX */
+    put(&i, JMP(i.pc - 5));
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load(&b, 1, &i);
+    put_word(&b, 1, 0);
+    g_assert_true(wait_isr(&b, 1, ISR_RXDF, ISR_RXDF));
+    before = get_word(&b, 1);
+    qtest_clock_step(b.qts, 1000 * 1000);
+    put_word(&b, 1, 0);
+    g_assert_true(wait_isr(&b, 1, ISR_RXDF, ISR_RXDF));
+    words = get_word(&b, 1) - before;
+    g_assert_cmpuint(words, >=, per_ms * 94 / 100);
+    g_assert_cmpuint(words, <=, per_ms + 60);   /* the last poll steps on */
+    board_quit(&b);
+}
+
+/* Its own clock: 64 cycles a word. The converter's: six words at 48 kHz. */
+static void test_ssi_tde_interrupt_rate(void)
+{
+    check_ssi_rate(0x20, 521);
+    check_ssi_rate(0, 288);
+}
+
+/* A call as a loop's last instruction: its return ends the pass. */
+static void test_dsp_call_ends_loop(void)
+{
+    Board b = board_start("", false);
+    Image i = { 0 };
+
+    put(&i, 0x300000);                  /* MOVE #0,R0 */
+    put(&i, 0x060380);                  /* DO #3,LA */
+    put(&i, i.pc + 3);
+    put(&i, NOP);
+    put(&i, 0x0bf080);                  /* JSR >$80 */
+    put(&i, 0x80);
+    put(&i, 0x08d02b);                  /* MOVEP R0,X:HTX */
+    put(&i, JMP(i.pc));
+    i.pc = 0x80;
+    put(&i, 0x205800);                  /* MOVE (R0)+ */
+    put(&i, 0x00000c);                  /* RTS */
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load(&b, 3, &i);
+    g_assert_true(wait_isr(&b, 3, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 3), ==, 3);
+    board_quit(&b);
+}
+
+#define THREADS "-global sgi-sonic-usp.dsp-thread=on"
+
+static void test_dsp_thread_command(void)
+{
+    check_command_after_word(THREADS, 300);
+}
+
+static void test_dsp_thread_pulse(void)
+{
+    for (unsigned int i = 0; i < 20; i++) {
+        check_wake_pulse(THREADS);
+    }
+}
+
+/* The DSPs on their own threads, with the host at all four ports meanwhile. */
+static void test_dsp_thread(void)
+{
+    Board b = board_start(THREADS, false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_echo(&img);
+    for (unsigned int n = 0; n < 4; n++) {
+        dsp_load(&b, n, &img);
+        g_assert_true(wait_isr(&b, n, ISR_RXDF, ISR_RXDF));
+        g_assert_cmphex(get_word(&b, n), ==, 0xc0ffee);
+    }
+    for (unsigned int i = 0; i < 500; i++) {
+        for (unsigned int n = 0; n < 4; n++) {
+            g_assert_true(wait_isr(&b, n, ISR_TRDY, ISR_TRDY));
+            put_word(&b, n, i << 8 | n);
+        }
+        for (unsigned int n = 0; n < 4; n++) {
+            g_assert_true(wait_isr(&b, n, ISR_RXDF, ISR_RXDF));
+            g_assert_cmphex(get_word(&b, n), ==, i << 8 | n);
+        }
+        if (i % 100 == 99) {
+            reset_dsps(&b);
+            for (unsigned int n = 0; n < 4; n++) {
+                dsp_load(&b, n, &img);
+                g_assert_true(wait_isr(&b, n, ISR_RXDF, ISR_RXDF));
+                g_assert_cmphex(get_word(&b, n), ==, 0xc0ffee);
+            }
+        }
+    }
+    board_quit(&b);
 }
 
 #define MISC_COMMAND_MODE 0x08
@@ -2782,8 +3207,8 @@ static void scsi_init(Board *b)
 /*
  * The library's probe of configuration 3: write 1 and read it back nonzero,
  * which the page needs for the second initialisation path. The registers it
- * writes keep their values, the transfer count has three bytes, and a
- * controller reset by reset control bit 2 forgets them.
+ * writes keep their values, the transfer count has three bytes, and reset
+ * control bit 2 touches none of them.
  */
 static void test_scsi_registers(void)
 {
@@ -2805,20 +3230,8 @@ static void test_scsi_registers(void)
     g_assert_cmpuint(sr(&b, S_TCH), ==, 0x56);
     wr(&b, CSR_RESET, 0x04);
     wr(&b, CSR_RESET, 0);
-    g_assert_cmpuint(sr(&b, S_CFG3), ==, 0);
-    g_assert_cmpuint(sr(&b, S_TCL), ==, 0);
-    g_assert_cmpuint(sr(&b, S_FLAGS), ==, 0);
-    /* Only the rising edge of reset control bit 2 resets the controller. */
-    sw(&b, S_FIFO, 0x5a);
-    wr(&b, CSR_RESET, 0x04);
-    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 0);
-    sw(&b, S_FIFO, 0x5a);
-    wr(&b, CSR_RESET, 0x04);
-    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 1);
-    wr(&b, CSR_RESET, 0);
-    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 1);
-    wr(&b, CSR_RESET, 0x04);
-    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 0);
+    g_assert_cmpuint(sr(&b, S_CFG3), ==, 3);
+    g_assert_cmpuint(sr(&b, S_TCL), ==, 0x34);
     board_quit(&b);
 }
 
@@ -2943,13 +3356,195 @@ static void scsi_inquiry(Board *b)
     qtest_clock_step(b->qts, 1000 * 1000);
     g_assert_cmphex(sr(b, S_INTR) & (S_INTR_BS | S_INTR_FC),
                     ==, S_INTR_BS | S_INTR_FC);
+    /* As the library does here: the disk stays selected. */
+    wr(b, CSR_RESET, 0x04);
+    wr(b, CSR_RESET, 0);
     sw(b, S_TCL, INQUIRY_LEN);
     sw(b, S_TCM, 0);
     sw(b, S_CMD, S_CMD_TI | S_CMD_DMA);
 }
 
 /*
- * The first DSP's X:0xc000 is the controller's data port. One move takes two
+ * The library ends a command with plain transfers, not with the command
+ * complete sequence: one takes the status byte, the next the message.
+ */
+static void test_scsi_status_by_transfer(void)
+{
+    Board b = board_start(" " S_DISK, true);
+
+    board_enable(&b);
+    scsi_init(&b);
+    sw(&b, S_STAT, 2);
+    for (unsigned int i = 0; i < 6; i++) {
+        sw(&b, S_FIFO, 0);              /* TEST UNIT READY */
+    }
+    sw(&b, S_CMD, S_CMD_SEL);
+    qtest_clock_step(b.qts, 1000 * 1000);
+    g_assert_cmphex(sr(&b, S_STAT) & 0x07, ==, 3);      /* status phase */
+    g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_BS | S_INTR_FC);
+    sw(&b, S_CMD, S_CMD_FLUSH);
+
+    sw(&b, S_CMD, S_CMD_TI);
+    g_assert_cmphex(sr(&b, S_STAT) & 0x87, ==, 0x87);   /* message in */
+    g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_BS);
+    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 1);
+    g_assert_cmphex(sr(&b, S_FIFO), ==, 0x02);  /* check condition: a reset */
+
+    sw(&b, S_CMD, S_CMD_TI);
+    g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_FC);
+    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 1);
+    g_assert_cmphex(sr(&b, S_FIFO), ==, 0x00);  /* command complete */
+
+    sw(&b, S_CMD, S_CMD_MSGACC);
+    g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_DC);
+    board_quit(&b);
+}
+
+/* A command without data: 0, or the status byte it ends with. */
+static uint8_t scsi_no_data(Board *b)
+{
+    uint8_t status;
+
+    sw(b, S_STAT, 2);
+    for (unsigned int i = 0; i < 6; i++) {
+        sw(b, S_FIFO, 0);               /* TEST UNIT READY */
+    }
+    sw(b, S_CMD, S_CMD_SEL);
+    qtest_clock_step(b->qts, 1000 * 1000);
+    sr(b, S_INTR);
+    sw(b, S_CMD, S_CMD_FLUSH);
+    sw(b, S_CMD, S_CMD_TI);
+    sr(b, S_INTR);
+    status = sr(b, S_FIFO);
+    sw(b, S_CMD, S_CMD_TI);
+    sr(b, S_INTR);
+    sr(b, S_FIFO);
+    sw(b, S_CMD, S_CMD_MSGACC);
+    sr(b, S_INTR);
+    return status;
+}
+
+static void scsi_data_transfer(Board *b, unsigned int bytes)
+{
+    sw(b, S_TCH, 0);
+    sw(b, S_TCM, bytes >> 8);
+    sw(b, S_TCL, bytes & 0xff);
+    sw(b, S_CMD, S_CMD_TI | S_CMD_DMA);
+}
+
+/* Start a DMA transfer of a READ(10) or WRITE(10)'s first bytes. */
+static void scsi_start_blocks(Board *b, uint8_t opcode, uint8_t blocks,
+                              unsigned int bytes)
+{
+    const uint8_t cdb[10] = { opcode, [8] = blocks };
+
+    scsi_init(b);
+    scsi_no_data(b);                    /* takes the unit attention */
+    g_assert_cmphex(scsi_no_data(b), ==, 0);
+    sw(b, S_STAT, 2);
+    sw(b, S_FIFO, 0x80);
+    for (unsigned int i = 0; i < sizeof(cdb); i++) {
+        sw(b, S_FIFO, cdb[i]);
+    }
+    sw(b, S_CMD, S_CMD_SELATN);
+    for (unsigned int i = 0; i < 1000 && !(sr(b, S_STAT) & 0x80); i++) {
+        qtest_clock_step(b->qts, 1000 * 1000);
+        g_usleep(1000);                 /* the disk answers in its own time */
+    }
+    g_assert_cmphex(sr(b, S_STAT) & 0x87, ==,
+                    opcode == 0x28 ? 0x81 : 0x80);      /* data in or out */
+    sr(b, S_INTR);
+    wr(b, CSR_RESET, 0x04);
+    wr(b, CSR_RESET, 0);
+    scsi_data_transfer(b, bytes);
+}
+
+static void scsi_read_block(Board *b)
+{
+    scsi_start_blocks(b, 0x28, 1, 512);
+}
+
+/* The disk answers in the host's own time. */
+static void scsi_wait_irq(Board *b)
+{
+    for (unsigned int i = 0; i < 1000 && !(sr(b, S_STAT) & 0x80); i++) {
+        qtest_clock_step(b->qts, 1000 * 1000);
+        g_usleep(1000);
+    }
+}
+
+/*
+ * The library starts the DSP on a transfer before the controller. A word that
+ * comes early waits in the FIFO, and IRQA waits for the controller.
+ */
+static void test_scsi_write_ahead(void)
+{
+    Board b = board_start(" " S_DISK, true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    mon_write(&b, 0, false, 0x20, 0);
+    mon_write_p(&b, 0, 0x08, 0x0abf01);     /* bclr #1,x:$ffff masks IRQA */
+    mon_write_p(&b, 0, 0x09, 0x0a2020);     /* bset #0,x:$20 */
+    scsi_start_blocks(&b, 0x2a, 2, 512);
+    for (unsigned int block = 0; block < 2; block++) {
+        for (unsigned int i = block; i < 256; i++) {
+            g_assert_cmphex(sr(&b, S_STAT) & 0x80, ==, 0);
+            mon_write(&b, 0, false, 0xc000, i << 8);
+            settle(&b);
+        }
+        scsi_wait_irq(&b);
+        g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_BS);
+        if (!block) {
+            mon_write(&b, 0, false, 0xc000, 0);
+            mon_write(&b, 0, false, 0xffff,
+                      mon_read(&b, 0, false, 0xffff) | 2);
+            settle(&b);
+            g_assert_cmphex(mon_read(&b, 0, false, 0x20), ==, 0);
+            sw(&b, S_CMD, S_CMD_FLUSH);
+            scsi_data_transfer(&b, 512);
+            settle(&b);
+            g_assert_cmphex(mon_read(&b, 0, false, 0x20), ==, 1);
+        }
+    }
+    board_quit(&b);
+}
+
+/*
+ * The FIFO behind the port holds 1024 bytes. The controller fills it and
+ * reports the end of the transfer before the DSP has read a word, which the
+ * library waits for before it fetches the last of a transfer. Reset control
+ * bit 2 empties it.
+ */
+static void test_scsi_fifo(void)
+{
+    Board b = board_start(" " S_DISK, true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    scsi_read_block(&b);
+    scsi_wait_irq(&b);
+    g_assert_cmpuint(sr(&b, S_TCM), ==, 0);
+    g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_BS);
+
+    scsi_inquiry(&b);
+    for (unsigned int i = 0; i < 4; i++) {
+        mon_read(&b, 0, false, 0xc000);
+    }
+    g_assert_cmphex(mon_read(&b, 0, false, 0xc000), ==, 0x514500);  /* "QE" */
+    wr(&b, CSR_RESET, 0x04);
+    wr(&b, CSR_RESET, 0);
+    g_assert_cmphex(mon_read(&b, 0, false, 0xc000), ==, 0);
+    board_quit(&b);
+}
+
+/*
+ * The first DSP's X:0xc000 is the controller's data port, and so is X:0xcfff,
+ * which the library names for transfers. One move takes two
  * bytes into bits 23:8, the first byte in bits 23:16, and the controller
  * counts both off.
  */
@@ -2964,7 +3559,7 @@ static void test_scsi_data_port(void)
     settle(&b);
     scsi_inquiry(&b);
     for (unsigned int i = 0; i < INQUIRY_LEN; i += 2) {
-        uint32_t w = mon_read(&b, 0, false, 0xc000);
+        uint32_t w = mon_read(&b, 0, false, i & 2 ? 0xcfff : 0xc000);
 
         g_assert_cmphex(w & 0xff, ==, 0);
         data[i] = w >> 16;
@@ -2977,9 +3572,9 @@ static void test_scsi_data_port(void)
 }
 
 /*
- * With miscellaneous control bit 1 set, a column read of the dynamic RAM by
- * DSP 0 moves the controller's next word into that cell; with it clear the
- * read leaves the cell alone.
+ * With miscellaneous control bit 1 set, a read by DSP 0 at X:0xc000 plus a
+ * column moves the controller's next word into that dynamic RAM cell. Column
+ * reads at 0xe000, which the audio loop makes meanwhile, move nothing.
  */
 static void test_scsi_dram(void)
 {
@@ -2998,6 +3593,7 @@ static void test_scsi_dram(void)
     wr(&b, CSR_MISC, 0x02);
     for (unsigned int col = 0; col < INQUIRY_LEN / 2; col++) {
         dram_get(&b, 0, col);
+        mon_read(&b, 0, false, 0xc000 + col);
     }
     wr(&b, CSR_MISC, 0);
     g_assert_cmpuint(sr(&b, S_TCL), ==, 0);
@@ -3044,7 +3640,7 @@ static void image_irqa(Image *i, unsigned ipr)
     put(i, JMP(i->pc));
 }
 
-static bool scsi_irqa_word(unsigned ipr)
+static bool scsi_irqa_word(unsigned ipr, void (*transfer)(Board *b))
 {
     Board b = board_start(" " S_DISK, false);
     Image img = { 0 };
@@ -3056,7 +3652,7 @@ static bool scsi_irqa_word(unsigned ipr)
     dsp_load(&b, 0, &img);
     settle(&b);
     g_assert_cmphex(isr(&b, 0) & ISR_RXDF, ==, 0);
-    scsi_inquiry(&b);
+    transfer(&b);
     settle(&b);
     got = isr(&b, 0) & ISR_RXDF;
     if (got) {
@@ -3066,10 +3662,52 @@ static bool scsi_irqa_word(unsigned ipr)
     return got;
 }
 
+/* What the library leaves for the host to fetch after DSP 0's last pair. */
+static void scsi_read_rest(Board *b)
+{
+    scsi_start_blocks(b, 0x28, 1, 384);
+}
+
 static void test_scsi_irqa(void)
 {
-    g_assert_true(scsi_irqa_word(0x01));
-    g_assert_false(scsi_irqa_word(0x00));
+    g_assert_true(scsi_irqa_word(0x01, scsi_read_block));
+    g_assert_false(scsi_irqa_word(0x00, scsi_read_block));
+    g_assert_false(scsi_irqa_word(0x01, scsi_inquiry));
+    /* An interrupt here would start the next transfer's first pair early. */
+    g_assert_false(scsi_irqa_word(0x01, scsi_read_rest));
+}
+
+/*
+ * The controller ends a read once the rest of it fits in the FIFO. The
+ * library waits for that before it has DSP 0 fetch the last words.
+ */
+static void test_scsi_read_tail(void)
+{
+    Board b = board_start("-global sgi-sonic-usp.dsp-thread=on " S_DISK, false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    put(&img, JMP(0x40));
+    img.pc = 0x40;
+    put_wait(&img, 0);
+    for (unsigned int i = 0; i < 96; i++) {
+        put(&img, MOVE_X(1, REG_A1, EA_ABS));
+        put(&img, 0xc000);
+    }
+    put(&img, JMP(img.pc));
+    dsp_load(&b, 0, &img);
+    settle(&b);
+    scsi_start_blocks(&b, 0x28, 3, 1024 + 192);
+    g_assert_cmphex(sr(&b, S_STAT) & 0x80, ==, 0);
+    send_word(&b, 0, 1);
+    settle(&b);
+    /* The board's thread does the rest, in its own time. */
+    for (unsigned int i = 0; i < 6000 && !(sr(&b, S_STAT) & 0x80); i++) {
+        g_usleep(10 * 1000);
+    }
+    g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_BS);
+    board_quit(&b);
 }
 
 int main(int argc, char **argv)
@@ -3086,9 +3724,14 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/unmodelled-window", test_unmodelled_window);
     qtest_add_func("/sgi-sonic-usp/narrow-access", test_narrow_access);
     qtest_add_func("/sgi-sonic-usp/dsp/reset-values", test_dsp_reset_values);
+    qtest_add_func("/sgi-sonic-usp/dsp/operating-mode",
+                   test_dsp_operating_mode);
     qtest_add_func("/sgi-sonic-usp/dsp/bootstrap", test_bootstrap_runs_program);
     qtest_add_func("/sgi-sonic-usp/dsp/bootstrap-early-end",
                    test_bootstrap_early_end);
+    qtest_add_func("/sgi-sonic-usp/dsp/host-poll", test_host_poll);
+    qtest_add_func("/sgi-sonic-usp/dsp/command-after-word",
+                   test_command_after_word);
     qtest_add_func("/sgi-sonic-usp/dsp/monitor", test_monitor);
     qtest_add_func("/sgi-sonic-usp/dsp/unknown-access",
                    test_dsp_unknown_access);
@@ -3105,11 +3748,21 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-interrupt", test_dsp_ssi_interrupt);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-tfs", test_dsp_ssi_tfs);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-tfs-wait", test_dsp_ssi_tfs_wait);
+    qtest_add_func("/sgi-sonic-usp/dsp/sci-transmit", test_dsp_sci_transmit);
     qtest_add_func("/sgi-sonic-usp/dsp/timer", test_dsp_timer);
     qtest_add_func("/sgi-sonic-usp/dsp/timer-ts", test_dsp_timer_ts);
     qtest_add_func("/sgi-sonic-usp/dsp/wake", test_dsp_wake);
+    qtest_add_func("/sgi-sonic-usp/dsp/wake-pulse", test_dsp_wake_pulse);
+    qtest_add_func("/sgi-sonic-usp/ssi/tde-within-a-run",
+                   test_ssi_tde_within_a_run);
+    qtest_add_func("/sgi-sonic-usp/ssi/tde-interrupt-rate",
+                   test_ssi_tde_interrupt_rate);
+    qtest_add_func("/sgi-sonic-usp/dsp/wake-stale-status",
+                   test_dsp_wake_stale_status);
     qtest_add_func("/sgi-sonic-usp/dsp/wake-stale-read",
                    test_dsp_wake_stale_read);
+    qtest_add_func("/sgi-sonic-usp/dsp/call-ends-loop",
+                   test_dsp_call_ends_loop);
     qtest_add_func("/sgi-sonic-usp/dsp/pin14", test_dsp_pin14);
     qtest_add_func("/sgi-sonic-usp/dsp/irqb-line", test_dsp_irqb_line);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-box", test_dsp_ssi_box);
@@ -3120,7 +3773,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/bcr-reset", test_dsp_bcr_reset);
     qtest_add_func("/sgi-sonic-usp/dsp/external-ram", test_dsp_external_ram);
     qtest_add_func("/sgi-sonic-usp/dsp/external-pram", test_dsp_external_pram);
-    qtest_add_func("/sgi-sonic-usp/dsp/update-code", test_dsp_update_code);
+    qtest_add_func("/sgi-sonic-usp/dsp/shared-spaces",
+                   test_dsp_shared_spaces);
     qtest_add_func("/sgi-sonic-usp/dsp/frame-clock", test_dsp_frame_clock);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-tx-slots", test_dsp_ssi_tx_slots);
     qtest_add_func("/sgi-sonic-usp/dsp/ssi-words", test_dsp_ssi_words);
@@ -3136,11 +3790,24 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/scsi/self-test", test_scsi_self_test);
     qtest_add_func("/sgi-sonic-usp/scsi/interrupt", test_scsi_interrupt);
     qtest_add_func("/sgi-sonic-usp/scsi/bus", test_scsi_bus);
+    qtest_add_func("/sgi-sonic-usp/scsi/status-by-transfer",
+                   test_scsi_status_by_transfer);
+    qtest_add_func("/sgi-sonic-usp/scsi/fifo", test_scsi_fifo);
+    qtest_add_func("/sgi-sonic-usp/scsi/write-ahead", test_scsi_write_ahead);
     qtest_add_func("/sgi-sonic-usp/scsi/data-port", test_scsi_data_port);
     qtest_add_func("/sgi-sonic-usp/scsi/irqa", test_scsi_irqa);
     qtest_add_func("/sgi-sonic-usp/scsi/dram", test_scsi_dram);
     qtest_add_func("/sgi-sonic-usp/dsp/static-ram", test_dsp_static_ram);
     qtest_add_func("/sgi-sonic-usp/reset", test_reset);
-    qtest_add_func("/sgi-sonic-usp/migration", test_migration);
+    if (engine_is_jit()) {
+        qtest_add_func("/sgi-sonic-usp/dsp/thread", test_dsp_thread);
+        qtest_add_func("/sgi-sonic-usp/dsp/thread-command",
+                       test_dsp_thread_command);
+        qtest_add_func("/sgi-sonic-usp/dsp/thread-pulse",
+                       test_dsp_thread_pulse);
+        qtest_add_func("/sgi-sonic-usp/scsi/read-tail", test_scsi_read_tail);
+    } else {
+        qtest_add_func("/sgi-sonic-usp/migration", test_migration);
+    }
     return g_test_run();
 }

@@ -442,10 +442,21 @@ base held in the board record. Every register is a byte at the first address of 
        :src:`sonic-usp-library-9.2.5 0x5df2f40`,
        :src:`sonic-usp-library-9.2.5 0x5d6a744`
    * - ``+0x7c``
-     - Bit 0 resets the DSPs and bit 2 the SCSI controller, from the
-       values the paths above write.
+     - Bit 0 resets the DSPs, from the values the paths above write.
      - *inferred*
      - The same addresses.
+   * - ``+0x7c``
+     - Bit 2 does not reset the SCSI controller. Smoke 4.0.3's library
+       pulses it after it has selected a disk and seen the data phase, and
+       then starts the transfer without selecting the disk again, which a
+       controller that had been reset would refuse. The pulse comes before
+       each transfer and while a hung bus is recovered, so it most likely
+       empties the FIFO between the controller and DSP 0.
+     - *inferred*
+     - Smoke 4.0.3's SCSI library pulses it for a hung bus at
+       ``0x5ffbc824`` and ``0x5ffe3a9c``. The pulse before a transfer:
+       observed 2026-12-31, Smoke 4.0.3 reading a disk on the model, IRIX
+       6.5 on an Octane. A board would settle it.
    * - ``+0x7c``
      - Bit 1 is written only as part of the value 7 and then 0 at board
        set-up, and the library never reads the register back.
@@ -1091,7 +1102,7 @@ Moving data
        interrupt runs the routine on two consecutive clicks (a flag,
        ``X:0x03`` bit 17, toggles at the end of each; the slice-wanted flag
        stays set after the first), and the table's count word counts such
-       pairs. A pair moves 32 words, 16 per slice. After the last pair the
+       pairs. A pair moves 64 words, 32 per slice. After the last pair the
        program restores its interrupt priority image from ``Y:0x3d`` and
        the default routine address from ``Y:0x3e``, clears busy and, if
        ``X:0x03`` bit 11 is set, sets bit 11 of the interrupt word
@@ -1099,7 +1110,7 @@ Moving data
        pairs remain it arms IRQA again after each pair.
      - *software expectation*
      - The same program, ``P:0xc6``, ``P:0x143`` to ``P:0x16d``
-   * - A slice reads or writes sixteen words through the port at
+   * - A slice reads or writes 32 words, in 16 passes of two, through the port at
        ``X:0xcfff`` for the static RAM routines (``X:0xc000`` for the
        host-command routines) and the static RAM through Y. The bus control
        register (``X:0xfffe``) is loaded from ``Y:0x39`` at the start of the
@@ -1150,10 +1161,13 @@ Moving data
      - :src:`ncr-53c90a-53c90b-datasheet-1991 printed p. 13`;
        :src:`sonic-usp-library-9.2.5 0x5d45390`,
        :src:`sonic-usp-library-9.2.5 0x5d47330`
-   * - Why a pair moves 32 words against a 16-byte FIFO, which signal asserts
-       IRQA and what the second slice's data does at the controller.
-     - *unknown*
-     - A schematic, or a trace of the IRQA input and the port across a pair.
+   * - A pair moves 64 words, 128 bytes, against the controller's own 16-byte
+       FIFO, and nothing is polled between the words. A larger FIFO must
+       therefore sit between the controller and the port, and its fill level
+       is what can hold IRQA asserted.
+     - *inferred*
+     - The rows above. A schematic, or a trace of the IRQA input and the port
+       across a pair, would settle it and give the FIFO's depth.
 
 Register self-test
 ------------------
@@ -1356,14 +1370,19 @@ is, in the images at :src:`sonic-usp-library-9.2.5 0x530248`.
        sync, are left unclocked.
      - *approximation*
      - The rows above.
-   * - While the frame clock runs, DSP 2 is scheduled in slices of at most one
-       microsecond of virtual time, and in 25 microsecond slices otherwise,
-       so a word it is waiting for is read before the next one arrives.
-       Limitation: a DSP is run in bursts that catch up to the virtual
-       clock, not cycle by cycle, so what it sees of an event is up to one
-       slice late, and a slice of one microsecond costs host time.
+   * - The board has one clock, and what happens on it (a serial word sent,
+       a slot, the on-chip timer, a fall of the port B pin 14 line) happens
+       in order and at its own time, however late the emulator is. Each DSP
+       runs on its own, and one that waits keeps its next event until the
+       others have come that far. When the board falls too far behind, its
+       clock slips, so it then plays slower than real time.
+       Limitation: a DSP may be up to 12 microseconds ahead of the slowest
+       one, so it can see what another one signals that much late. When one
+       has changed a shared word another waits on, its next write to that
+       word comes after the other has looked, where it can, so that a word
+       set and cleared again at once is not missed.
      - *approximation*
-     - The row above.
+     - A board capture of the DSPs' shared RAM traffic.
    * - The model plays output slots 0 and 1 as the left and right channels
        of a stereo 48 kHz stream to the host audio backend, one 24-bit
        sample shifted into a 32-bit one, and ignores slots 2 to 9. Slot n
@@ -2088,13 +2107,21 @@ board.
        there is *unknown*.
      - *unknown*
      - The same libraries.
-   * - In the first DSP's three final programs the Y data segment starts at
-       the word after the last program segment (``0xbe73``, ``0xbe88`` and
-       ``0xbecc``). That fits ``P:0x4000`` to ``0xbfff`` being the same cells
-       as X and Y there, which is *inferred*. Whether P aliases X or Y below
-       ``0x4000`` is *unknown*.
-     - *inferred*
+   * - ``P:0x4000`` to ``0xbfff`` is the same cells as X and Y there. The
+       third DSP's final program reads program words at ``Y:0x56ec`` to
+       ``0x56f3``, which the library loads only as ``P:0x56ec`` up, and
+       writes them over its own code at ``P:0xac``, ``0xad`` and ``0xca`` to
+       ``0xd9`` to choose how each channel is mixed (``P:0x5705``,
+       ``P:0x5723``, ``P:0x5741``, ``P:0x575f``). All four programs also
+       keep the two apart by hand: on each DSP the first data word the
+       library loads follows the last program word (``0xbe88``, ``0xbc71``,
+       ``0x5f00`` and ``0x9f9e``, and ``0x9eee``). That one RAM serves all
+       three spaces is *inferred*.
+     - *software expectation* for the reads
      - :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
+   * - Whether P aliases X or Y below ``0x4000``.
+     - *unknown*
+     - A program that depends on it, or a schematic.
    * - "Processor 0 dead entering getBBLinkage" comes after the board
        routine's first write (``X:0xffe4``) fails, and -550 is loaded in
        the memory-write routine's wait to send the third word. That fits a
@@ -2102,30 +2129,19 @@ board.
        instructions from empty program memory causes it is *inferred*.
      - *inferred*
      - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ffbd9e0 0x5ffbda80 0x5ff90cc0`
-   * - The model gives each DSP its own program RAM from ``P:0x0200`` to
-       ``0xffff``, separate from its data RAM. The ``0x0200`` floor and the
-       lack of aliasing between P and X or Y are implementation choices, not
-       board facts: only ``P:0x3040`` to ``0x3371`` and ``P:0x4000`` to
-       ``0xbecb`` are required. Limitation: RAM answers at ``P:0x0200`` to
-       ``0x303f``, ``0x3372`` to ``0x3fff`` and ``0xbecc`` to ``0xffff``
-       although nothing shows it does, and a program that relied on P sharing
-       cells with X and Y at ``0x4000`` to ``0xbfff`` would see them apart,
-       except in the update ranges of the next row.
+   * - The model gives each DSP one RAM at ``0x4000`` to ``0xbfff`` in P, X
+       and Y, and separate program RAM at ``P:0x0200`` to ``0x3fff`` and
+       ``P:0xc000`` up. Limitation: of the separate part only ``P:0x3040`` to
+       ``0x3371`` is required, and the rest answers although nothing shows it
+       does.
      - *approximation*
      - The rows above.
    * - The host queues update nodes for a DSP: it writes each node into Y
        memory and links it from the queue head at ``Y:0x5f``, and the DSP's
        update routine (``P:0x9ca8``, calling the node at ``P:0x9cbf`` on the
-       third DSP) runs the node's code as program words. That needs P to
-       show those Y cells. The model makes ``P:0xb000`` to ``0xb7ff`` on the
-       first DSP, ``P:0x7a00`` to ``0x7eff`` on the second and ``P:0x9800``
-       to ``0x9bff`` on the third and fourth the same words as the data RAM
-       at those addresses. The ranges are the library's update memory
-       (``Y:0x50`` holds the end of the third DSP's), and the fourth DSP's is
-       taken to match the third. How the board wires P to the data RAM
-       there is *unknown*. Limitation: P and data stay apart everywhere
-       else, and a node outside these ranges would not run.
-     - *approximation*
+       third DSP) runs the node's code as program words, which the one RAM
+       above allows.
+     - *software expectation*
      - The library's update-node routines and the update routine in the
        third DSP's final program, the resource at
        :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
@@ -2177,29 +2193,47 @@ serial-port chapter).
        ``0x3900``.
      - *software expectation*
      - The same program and library routines
-   * - The serial communication interface (``X:0xfff0`` to ``0xfff2``) is
-       written and nothing waits on it.
-     - *inferred*
-     - The program's use of the three registers
-   * - The model stores what is written to the serial communication
-       interface registers (``X:0xfff0`` and ``0xfff2``) and reads it back,
-       and logs each access as unimplemented. The interface does nothing.
-       Limitation: a program that waited on it would not be served.
+   * - Play in Smoke 4.0.3 uses DSP 2's serial communication interface to send
+       time code. The host stores a routine's address at ``P:0x19``, the
+       second word of the transmit interrupt's vector, a ten-byte frame at
+       ``X:0x5460`` that ends in ``0xfc`` and ``0xbf``, the divider ``0x06b7``
+       in ``X:0xfff2`` and then ``0x1200`` (transmitter and its interrupt on,
+       8-bit synchronous words) in ``X:0xfff0``, and sets bit 1 of port C's
+       control register, which gives the pin to the interface. It then reads
+       the frame back every video frame. At 66 MHz that divider sends 4796
+       bits a second, twice the 80 bits of a time code frame at
+       29.97 frames a second. That the two last bytes are the sync word of
+       longitudinal time code is *inferred*.
+     - *software expectation*
+     - Observed 2027-01-01: the host port while Smoke 4.0.3 plays a clip on
+       the model, IRIX 6.5 on an Octane;
+       :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 11-11 to 11-24`
+   * - The model has the interface's transmitter: a byte written to ``X:0xfff3``
+       to ``0xfff6`` goes out at the rate the clock register gives, TDRE is set
+       again in the middle of its second bit (two sixteenths into the first
+       data bit in the asynchronous modes), and the interrupt at ``P:0x18`` is
+       pending while TDRE and TIE are set and IPR bits 15:14 are not 0.
+       Limitation: the bytes go nowhere, nothing is ever received, and the
+       interface's timer interrupt and a clock from the pin are logged as
+       unimplemented.
      - *approximation*
-     - The row above
+     - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 11-11 to 11-24`.
+       A schematic would show what the pin drives.
    * - The model gives each DSP the DSP56001's serial port registers:
        CRA, CRB, the status register, the transmit register and the
        receive register, with the control registers read back as written.
        TDE is set by a reset. A write to the transmit register clears TDE,
-       and sets it again one time slot later, 64 DSP cycles (1.92
-       microseconds), which is an arbitrary choice. TE and RE
+       and sets it again one word later, by default 64 DSP cycles (1.92
+       microseconds), which is an arbitrary choice; the exception is at the
+       end of this row. TE and RE
        gate neither the flags nor the interrupts, which follow TDE and RDF
        alone, as the manual gives. A write with TE clear also clears TDE and sets it
        again; the manual leaves TDE clear then, so that is the model's own
        choice. RFS goes with the word in the receive register and stays until the
        next word replaces it, as the manual has it
        (:src:`motorola-dsp56002-users-manual-1993 section 6.4.2.3.4`): it is set
-       for a word from a frame's first slot on DSP 2's frame clock and for
+       for a word from a frame's first slot on DSP 2's frame clock, which comes
+       when that slot is over, and for
        every word an audio box answers with; TFS is described in the next
        row. The receive register takes a word from a device on the port, when RE is set at the time;
        a word that arrives while RDF is set is dropped and sets ROE. A
@@ -2212,9 +2246,13 @@ serial-port chapter).
        only when IPR's field for the port (bits 13:12) is not 0 and at the
        level that field gives; a word that was already waiting interrupts
        when IPR changes to allow it. Transmit underrun (bit 4) never sets,
-       the port's clocks are not modelled and the serial communication
-       interface's registers keep what is written. Limitation: a program
-       that measures the port's timing sees one fixed word period, and
+       and the port's clocks are not modelled. A word takes 64 DSP
+       cycles, except in normal mode with the clock from the pin, which is
+       how DSPs 0 and 1 use it: there it takes a sixth of a 48 kHz frame,
+       since the converter sets the pace and the six-word ring of the final
+       programs holds one of its frames (*inferred*).
+       Limitation: six words and 48 kHz are fixed, though the ring can have
+       two or five words and the clock source can give another rate, and
        outside DSP 2's frame clock and the box replies no word sets RFS.
      - *approximation*
      - The rows above and the user's manual
@@ -2230,7 +2268,8 @@ serial-port chapter).
        counts slots of 64 DSP cycles on the DSP's own time, so TFS is set
        while the slot number is a multiple of DC + 1, and a read in network
        mode wakes the DSP at the next slot if it has gone idle on a flag
-       loop. Limitation: the slot length is the model's choice, 64 cycles,
+       loop. While DSP 2's frame clock runs, TFS follows its slots instead.
+       Limitation: the slot length is the model's choice, 64 cycles,
        not a rate derived from the clock registers, and slots keep counting
        whether or not TE or RE is set.
      - *approximation*
@@ -2622,6 +2661,12 @@ if the numbers are K words. That unit is *inferred*. The probe is
    * - Fact
      - Rating
      - Source
+   * - When all three bytes agree, the library keeps the size and sets the
+       number of disk channels from it: none below 1024, 8 from 1024, and
+       16 or more from 4096, by the board's mode. A play that finds no free
+       disk channel fails with error -6342.
+     - *software expectation*
+     - :src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff836cc 0x5ff84b0c-0x5ff84c14 0x5ff85dbc`
    * - The size counter starts at 256 and is shifted left by 2 after each
        row that did not alias, giving 256, 1024 and 4096, while the row
        counter doubles from 512 to 2048. An alias at 512, 1024 or 2048
@@ -2696,8 +2741,8 @@ The model
 
 ``sgi-sonic-usp`` is a PCI device with one function. It carries the
 identity, the memory window, the control block, the four DSPs and a SCSI
-controller above. The EPROM and the controller's data path to the DSPs are
-not modelled, so the board cannot yet move bulk data to a disk. Every choice the model makes where the page above leaves a fact
+controller above. The EPROM is not modelled. Every choice the model makes
+where the page above leaves a fact
 *unknown* is an *approximation*, listed here with what would settle it.
 
 .. list-table::
@@ -2753,9 +2798,9 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        clock source bits have no effect. Reset control bit 0 holds the four DSPs in reset while
        it is set and releases them into their bootstrap when it clears
        (:ref:`below <sgi-sonic-usp-model-dsp>`). Bit 1 is stored and has no
-       effect, and is not logged, as nothing shows what it does. Bit 2 going
-       from 0 to 1 resets the SCSI controller, which clears its registers and
-       FIFO and releases its interrupt.
+       effect, and is not logged, as nothing shows what it does. Bit 2
+       empties the board's FIFO to DSP 0; the controller keeps its registers and its
+       connection.
        The library and the driver write each register before reading it,
        so the model's read-back of a written byte follows their use, but a
        register that does not read back is not excluded.
@@ -2801,8 +2846,7 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - The library's use of the read, in the register table above.
    * - The SCSI controller is the tree's 53C9x model (``esp``), with the
        registers of the page's table at ``0xa0080 + 4 * n``, one byte in
-       bits 7:0 and reset on the rising edge of reset control bit 2. It
-       has a SCSI bus on which disks can be attached. Its third transfer
+       bits 7:0. It has a SCSI bus on which disks can be attached. Its third transfer
        count byte reads
        back what was last loaded by a DMA command, as the other count
        bytes do, and the byte is the count and not a chip identity. The
@@ -2827,26 +2871,39 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - *software expectation*
      - DSP 0's final program, the resource at
        :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
-   * - The model gives DSP 0 the controller's pseudo-DMA port at
-       ``X:0xc000``: a read takes two bytes into bits 23:8 and a write sends
-       bits 23:8, as above. The controller's DMA request holds IRQA of DSP 0
-       asserted at the level set by that DSP's priority register, and
-       nothing on the board gates the controller's DMA, so DMA is always
-       enabled. That the request is IRQA is *inferred* from the program
-       waiting on that level. An edge-triggered IRQA is treated as level.
+   * - The model puts a 1024-byte FIFO between the controller's DMA port and
+       DSP 0, which reaches it at ``X:0xc000`` and at ``X:0xcfff``, the two
+       addresses the programs use; the static RAM answers in X between them.
+       A read takes two bytes into bits 23:8 and a write sends bits 23:8, as
+       above. IRQA of DSP 0 is asserted while a data-in phase has left the
+       FIFO at least half full, and while a data-out phase finds it at most
+       half full and the controller has more to take than the FIFO holds.
+       The library starts DSP 0 on a write before the controller, so IRQA
+       has to wait for the transfer count. The size is *inferred*: for reads
+       of 512, 1024 and 4096 bytes the library, as observed on the model,
+       gives DSP 0 1, 5 and 29 pairs of 128 bytes and has the host fetch the
+       last 384, and that is every pair that starts with at least 512 bytes to come. A pair's end arms
+       IRQA once more before the program sees that there is no other, so a
+       line still up at 384 bytes leaves the slice-wanted flag set and the
+       next transfer starts before its data. Limitation: any level above 384
+       and up to 512 bytes fits, and no document gives the part. Nothing on the board gates the controller's DMA, so DMA is
+       always enabled. An edge-triggered IRQA is treated as level.
        The controller's bus is named ``scsi.0`` in QEMU (``bus=scsi.0`` on a
        disk), and a board after the first gets the next number.
      - *approximation*
      - The rows above.
-   * - The program's slices make a column access of the dynamic RAM for each
-       word in both directions and discard what it reads; the controller
-       never moves data alone. That miscellaneous control bit 1 makes those
-       reads a transfer between the controller and the addressed cell is
-       *inferred*. The model does that for a read by DSP 0 at ``X:0xe000``
-       or ``Y:0xe000`` plus the column, while bit 1 is set and the
-       controller's request is asserted: with data-in phase the cell takes
-       the controller's next two bytes in bits 23:8, with data-out phase the
-       controller takes the cell's bits 23:8. The read returns the cell as
+   * - For a transfer straight to dynamic RAM the program latches the row at
+       ``0xd000``, then reads ``X:0xc000`` plus the column once for each
+       word and discards what it reads; the controller never moves data
+       alone. A channel's words are 32 columns apart and a row holds 64 of
+       them, which is how the audio loop reads them back at ``Y:0xe000``.
+       That miscellaneous control bit 1 makes those reads a transfer between
+       the controller and the addressed cell is *inferred*. The model does
+       that for a read by DSP 0 at ``X:0xc000`` to ``X:0xcfff`` while bit 1
+       is set, and such a read then reaches neither the data port nor the
+       static RAM: with data-in phase
+       the cell takes the FIFO's next two bytes in bits 23:8, with data-out
+       phase the FIFO takes the cell's bits 23:8. The read returns the cell as
        it stands afterwards. Limitation: no other column access moves data,
        the direction comes from the controller's phase, and the timing is
        not modelled.
@@ -2854,7 +2911,8 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - DSP 0's final program, the resource at
        :src:`sonic-usp-library-smoke-4.0.3 0x45f60`
    * - DSP 0 has a 4096-word static RAM at ``0xc000`` to ``0xcfff``, one set
-       of cells in X and in Y, except ``X:0xc000``, which is the data port.
+       of cells in X and in Y, except ``X:0xc000`` and ``X:0xcfff``, which are
+       the data port.
        The other DSPs have none (the older generation's program writes
        ``Y:0xc000`` on all four, which is not modelled).
      - *approximation*
@@ -2892,6 +2950,40 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
      - *approximation*; each difference is *established* from the manual
      - A DSP56001 or DSP56002 decoder checked against the shipped
        programs, and the part's marking.
+   * - Both engines count an instruction's clocks by the DSP56000 family's own
+       timing tables (A-6 to A-13), not the DSP56300's shorter ones.
+       Limitation: an instruction those tables do not list keeps the
+       DSP56300's time.
+     - *approximation*
+     - :src:`motorola-dsp56000-family-manual-1992 printed pp. A-301 to A-304`
+   * - ``dsp-engine=jit`` runs the DSPs on compiled code instead, with the
+       same peripherals; the interpreter is the default. A snapshot cannot
+       be taken with it. ``dsp-thread`` gives each DSP a thread of its
+       own, or all four one thread on a host with fewer than six processors.
+       That is what the JIT does unless the clock counts instructions
+       (``-icount``). With four threads, a read of the interrupt status,
+       the command vector or the upper two receive bytes, and a write of the
+       upper two transmit bytes, do not stop the DSP: the host gets what the
+       DSP last showed, which can be behind the present by as much as the
+       thread is. A read of the command vector that finds a command waiting,
+       and every interrupt status read right after another, last until the value
+       changes, until the DSP has come to the time of the read and a
+       microsecond has passed, or 100 microseconds of the host's time. The
+       library gives up a command that is not taken in time
+       (:src:`sonic-usp-ssp-library-smoke-4.0.3 0x5ff8bb40`).
+     - *approximation*
+     - A run of the shipped programs on both engines from the same host
+       traffic.
+   * - The threads sleep for up to 200 microseconds when they have caught up
+       with the virtual clock. For 500 microseconds after each host command
+       they stay awake instead, which costs host CPU. The library stops the
+       sample clock while it sends the converter some 550 words, a command or
+       two each, and then checks the sample rate over the last 1.45 seconds;
+       with a slow answer to each command it found the rate wrong, set the
+       converter up again, and never ended.
+     - *approximation*
+     - Observed 2027-01-01: Smoke 4.0.3 on the model, IRIX 6.5 on an
+       Octane. Nothing about the hardware depends on it.
    * - The model runs each DSP until it waits: a tight loop that changes
        nothing puts the DSP to sleep, and a fall of the pin 14 line, a host
        access, an interrupt or a write by another DSP to the shared RAM or
@@ -2911,9 +3003,10 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        :ref:`the host port reset table <sgi-sonic-usp-host-reset>`. The DMA mode (ICR
        bits 6:5) is stored and logged as unimplemented. INIT executes what
        TREQ and RREQ select and clears itself, so it reads back 0. A host
-       command whose vector is the host receive or transmit interrupt's
-       (HV 0x10 and 0x11) stays pending and is logged as unimplemented,
-       since the interpreter keeps one request per vector.
+       command whose vector is that of IRQA, IRQB, the serial port, the host
+       port, the SCI transmitter or the timer (HV 4 to 9, 0x0c, 0x10, 0x11 and
+       0x1e) stays pending and is
+       logged as unimplemented, since the model keeps one request per vector.
      - *established* for the chip; *approximation* for the vector clash
      - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 10-10 to 10-27`;
        INIT at printed pp. 10-21 and 10-37
@@ -2952,16 +3045,13 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        program RAM from ``P:0x0200`` to ``0xffff`` (the subsection above
        gives what is required of it), and one 32768-word
        external data RAM per DSP. That RAM answers at ``0x4000`` to
-       ``0xbfff`` in X and Y alike. X at ``0x0800`` to ``0x3fff`` reaches
+       ``0xbfff`` in X, Y and P alike, so a program there is data too. X at ``0x0800`` to ``0x3fff`` reaches
        it ``0x8000`` higher and Y ``0x4000`` higher, as the diagnostic
        program's alias test requires, so X and Y stay apart at ``0x3000``.
        Every other address, and every on-chip peripheral address the
        programs do not touch, reads zero, keeps no write and is logged as
        unimplemented. The memory is built to what the program requires and
-       the board's decoding is not known. There is no program RAM below
-       ``P:0x4000``, so the second-stage monitor written to ``P:0x3040`` to
-       ``0x3371`` is lost and a Smoke 4.0.3 run stops at the first call into
-       it.
+       the board's decoding is not known.
      - *approximation*
      - The program range ``P:0x00ab`` to ``P:0x0183`` of the first
        diagnostic program, and a board schematic.
@@ -2986,8 +3076,9 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
        at the columns, so the model decodes by address alone. A square array: the row
        and the column are taken modulo the row count, 512, 1024, 2048 or
        4096, for 256, 1024, 4096 or 16384 K words, set by the
-       ``dram-kwords`` property. The default is 256, which is the smallest
-       and has no basis in the board. The library's probe reads row 512,
+       ``dram-kwords`` property. The default is 4096, modules of 4 MB: the
+       library gives a board with 256 no disk channels, so it plays
+       nothing. What SGI or Discreet fitted is not known. The library's probe reads row 512,
        1024 or 2048 aliasing row 0 as the size. A read of the row window
        is logged as unimplemented. A reset does not clear the RAM, and
        the cells are not per byte lane, so a board that mixes sizes across
@@ -3034,7 +3125,12 @@ not modelled, so the board cannot yet move bulk data to a disk. Every choice the
    * - Within one interrupt priority level the order is IRQA, IRQB, host
        command, host receive, host transmit, then the SSI and the timer.
        A host command and a received word pending together run the
-       command first.
+       command first. As observed on the model, the library writes a command's
+       words and then the command, whose handler takes the words from a ring the receive
+       interrupt fills, so the last word must be stored by then. The model
+       delays a command by 1 us when a word is still to be taken, about a bus
+       write (*approximation*). A DSP that keeps the receive interrupt
+       masked for longer than that runs the command first.
      - *established* for the chip
      - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-17`,
        Table 8-6; :src:`motorola-dsp56002-users-manual-1993 printed p. 3-15`,
@@ -3201,14 +3297,13 @@ test head and checks that:
 - the shared RAM, a dynamic RAM cell, a row latch and an EEPROM cell survive
   a migration;
 - the SCSI controller's initialisation and configuration 3 probe, its
-  three transfer count bytes and the reset on the rising edge of reset
-  control bit 2, and not on a write that leaves it set;
+  three transfer count bytes, none of which reset control bit 2 touches;
+- a command ended with plain transfers of the status and message bytes;
 - the register self-test, with 15 bytes counted in and out in order;
 - a bus reset raises interrupt status bit 4 and the board line unless
   configuration 1 bit 6 disables the report, and reading the controller's
   interrupt register releases both;
-- a selection finds a disk on a bus ID and times out on an empty one, and
-  a DMA command is logged;
+- a selection finds a disk on a bus ID and times out on an empty one;
 - a controller register and a FIFO byte survive a migration;
 - each DSP's host registers read the reset values the page gives, a
   bootstrap image written through the host port runs and answers, an early
@@ -3231,7 +3326,20 @@ test head and checks that:
 - the on-chip timer takes its interrupt at the level IPR's field gives and
   none when the field is 0, sets TS when polled, clears TS on a read and
   on the interrupt, and stops in mode 1 and restarts in mode 0, and a DSP
-  waiting for TFS in network mode wakes at the next slot.
+  waiting for TFS in network mode wakes at the next slot;
+- a command sent after a word runs after the word is stored, a cell that
+  one DSP sets and clears at once is seen by a DSP that waits on it, and
+  the serial port and the SCI transmitter take their words at the page's
+  rates;
+- the SCSI FIFO holds what the page gives, drives IRQA and takes a write
+  ahead of the controller.
+
+``sgi-sonic-usp-test-jit`` runs these on the JIT, but for migration, and
+checks there too that:
+
+- a disk read ends before DSP 0 has it all;
+- with a thread for each DSP, words, commands and the set-and-clear cell
+  give the same results, across a stop and a continue of the machine.
 
 The ``sonic-usp`` cases of ``octane-pci-boards-test`` place the board in
 the first slot of the Octane PCI module and of the PCI-XTALK adapter, on

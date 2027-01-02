@@ -146,6 +146,7 @@ slow_qtests = {
   'sgi-sonic-hdsp-test-jit': 1320,
   'sgi-sonic-hdsp-test-exact': 1320,
   'sgi-sonic-hdsp-test-exact-workers': 1320,
+  'sgi-sonic-usp-test-jit': 300,
   'sgi-mgras-board-test': 670,
   'sgi-mgras-migration-test': 150,
   # About 250 s with the Origin 3000 cases, up to 335 s on a loaded host;
@@ -1560,6 +1561,22 @@ foreach dir : target_dirs
              priority: slow_qtests.get(test + '-' + variant),
              suite: test_suites + ['slow'])
       endforeach
+    endif
+
+    # The Sonic USP cases again on the JIT.
+    if target_base == 'mips64' and test == 'sgi-sonic-usp-test' and \
+       dsp56300_jit.found()
+      usp_env = qtest_env
+      usp_env.set('SONIC_USP_ENGINE', 'jit')
+      test('qtest-@0@/@1@-jit'.format(target_base, test),
+           qtest_executables[test],
+           depends: [test_deps, qtest_emulator, emulator_modules],
+           env: usp_env,
+           args: test_args,
+           protocol: 'tap',
+           timeout: slow_qtests.get(test + '-jit'),
+           priority: slow_qtests.get(test + '-jit'),
+           suite: test_suites)
     endif
   endforeach
 endforeach
