@@ -1683,6 +1683,10 @@ Each frame is read from board memory as drawing leaves it, without waiting
 for drawing in flight, so one can show a primitive part drawn or lack queued
 work until the next frame repairs it. Whether the board's video output can
 tear this way is *unknown*; the model's behaviour is an *approximation*.
+A real board reads its output at the video rate and does not depend on the
+host's speed. In the model, when a frame is not composed by the next frame
+period, the sink gets the previous picture again and the composed one a period
+later (*approximation*).
 The picture is 10-bit planar 4:2:2, limited range, from the head's wide
 pixels, which carry ten of the gamma RAM's twelve bits for the GVO head. The
 matrix is

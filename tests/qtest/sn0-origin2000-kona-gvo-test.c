@@ -575,23 +575,26 @@ static void test_wide_frame_only_for_the_tap(void)
 }
 
 /*
- * Two GVO frames due behind one slow compose both reach the sink: the
- * first goes out before the second is taken.
+ * Two GVO frames due behind one slow compose both reach the sink, and the
+ * second frame start repeats the last picture rather than wait for it.
  */
 static void test_two_frames_behind_one_compose(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sn0-kona-gvo-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "gvo.y4m", NULL);
     QTestState *s = start_gvo_with(path, "");
-    int64_t sent;
+    int64_t sent, t0;
 
     kona_fence_at(s, KONA_QOM_PATH);
     align_to_frame(s);
     sent = qom_int(s, GVO_QOM_PATH, "frames");
-    set_delay(s, 80);
+    set_delay(s, 500);
     draw_box(s, 0x80);
+    kona_fence_at(s, KONA_QOM_PATH);
     /* Two frame periods at 30 Hz: exactly two frame starts. */
+    t0 = g_get_monotonic_time();
     qtest_clock_step(s, 66666667);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 400000);
     wait_frames(s, sent + 2);
     wait_sink(s, sent + 2);
     set_delay(s, 0);

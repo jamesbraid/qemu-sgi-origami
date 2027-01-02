@@ -113,7 +113,10 @@ typedef struct SGIHeadOps {
                              void *done_opaque);
     /* Use pre_update_async for a console update too, as a GPU family does. */
     bool async_console;
-    /* Use pre_update_async for a tap's frame too; it goes out at done(). */
+    /*
+     * Use pre_update_async for a tap's frame too; it goes out at done(), or as
+     * the last picture again if the next tap frame comes first.
+     */
     bool async_tap;
 
     /*

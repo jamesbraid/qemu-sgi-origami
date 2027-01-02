@@ -717,7 +717,7 @@ void sgi_scanout_tap_remove(SGIScanout *s, SGIScanoutTap *tap)
 
 /* A frame already resolved, to every tap that wants its retrace. */
 static void sgi_scanout_tap_deliver(SGIScanout *s, SGIScanoutFrame f,
-                                    bool wide)
+                                    bool wide, bool resolve)
 {
     SGIScanoutTap *tap, *next;
 
@@ -725,7 +725,7 @@ static void sgi_scanout_tap_deliver(SGIScanout *s, SGIScanoutFrame f,
         return;
     }
     wide = wide && s->ops->resolve_row10;
-    if (wide) {
+    if (wide && resolve) {
         sgi_scanout_resolve_wide(s);
     }
     f.width = s->mode.width;
@@ -756,7 +756,7 @@ static void sgi_scanout_tap_now(SGIScanout *s)
 {
     s->tap_due = s->tap_started = false;
     sgi_scanout_update(s);
-    sgi_scanout_tap_deliver(s, s->tap_frame, s->tap_wide);
+    sgi_scanout_tap_deliver(s, s->tap_frame, s->tap_wide, true);
 }
 
 /* The retrace's picture to every tap that wants this retrace. */
@@ -778,7 +778,12 @@ static void sgi_scanout_tap_frames(SGIScanout *s)
     }
     /* One frame waits at most: the one before goes out first. */
     if (s->tap_due) {
-        sgi_scanout_tap_now(s);
+        if (s->rb_busy && (!s->tap_wide || s->frame10)) {
+            /* Its compose is late: repeat the last picture, don't wait. */
+            sgi_scanout_tap_deliver(s, s->tap_frame, s->tap_wide, false);
+        } else {
+            sgi_scanout_tap_now(s);
+        }
     }
     s->tap_frame = (SGIScanoutFrame) {
         .retrace = s->frames,
@@ -1054,7 +1059,7 @@ static void sgi_scanout_rb_done(void *opaque)
     if (s->tap_due && s->tap_started) {
         s->tap_due = s->tap_started = false;
         sgi_scanout_resolve_dirty(s);
-        sgi_scanout_tap_deliver(s, s->tap_frame, s->tap_wide);
+        sgi_scanout_tap_deliver(s, s->tap_frame, s->tap_wide, true);
     }
     if (finish) {
         dshm_head_sample_resume(s->dshm, finish, s);

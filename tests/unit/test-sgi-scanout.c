@@ -1761,7 +1761,7 @@ static const SGIHeadOps async_tap_ops = {
 /*
  * An async_tap family's tap frame goes out when its compose is done, with
  * the asking retrace's number. One still due at the next tap retrace goes
- * out first, composed here; the next waits behind the compose out.
+ * out then as the last picture; the compose out delivers the next.
  */
 static void test_async_tap(void)
 {
@@ -1782,19 +1782,18 @@ static void test_async_tap(void)
     g_assert_cmpuint(frames.last.retrace, ==, 2);
     g_assert_cmpint(frames.last.time_ns, ==, sgi_scanout_retrace_time(s, 2));
 
-    /* 4's compose is out when 6 is due: 4 goes first, 6 waits behind. */
+    /* 4's compose is out when 6 is due: 4 goes unresolved, 6 takes it. */
     g_string_truncate(h->events, 0);
     run_to(sgi_scanout_retrace_time(s, 4));
     g_assert_cmpuint(reads, ==, 2);
     run_to(sgi_scanout_retrace_time(s, 6));
-    g_assert_cmpuint(sync_updates, ==, 1);
+    g_assert_cmpuint(sync_updates, ==, 0);
     g_assert_cmpuint(reads, ==, 2);
     g_assert_cmpstr(h->events->str, ==,
                     "retrace:3 retrace:4 retrace:5 retrace:6 tap:4:0 ");
     read_finish();
-    g_assert_cmpuint(reads, ==, 3);
-    g_assert_cmpuint(frames.frames, ==, 2);
-    read_finish();
+    g_assert_cmpuint(reads, ==, 2);
+    g_assert_cmpuint(frames.frames, ==, 3);
     g_assert_cmpstr(h->events->str, ==,
                     "retrace:3 retrace:4 retrace:5 retrace:6 tap:4:0 "
                     "tap:6:0 ");
